@@ -1,0 +1,13 @@
+# 运行时产物：链路追踪导出（internal/observability/trace.go）
+.claw/traces/
+
+# 评测运行时创建的工作区（internal/eval 每条 case 一个 <ID>_<unix> 目录）
+workspace/*_[0-9]*/
+
+# 编译产物
+/bin/
+/claw
+/agentops
+/bench
+
+.DS_Store
