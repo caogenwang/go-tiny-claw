@@ -12,6 +12,7 @@ import (
 
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
@@ -83,7 +84,11 @@ func main() {
 	// 因此这里暂时不挂载 Feishu 审批 Middleware。
 
 	// 4. 初始化核心引擎 (组装器内部会自动加载 Composer, Compactor, Recovery, Reminders)
-	opts := []engine.EngineOption{engine.WithMaxTurns(*maxTurnsPtr)}
+	opts := []engine.EngineOption{
+		engine.WithMaxTurns(*maxTurnsPtr),
+		// CLI 是本地全权执行：这里显式声明「没有需要保护的边界」。
+		engine.WithPolicy(policy.AllowAll),
+	}
 	if *maxTokensPtr > 0 {
 		opts = append(opts, engine.WithMaxTokens(*maxTokensPtr))
 	}

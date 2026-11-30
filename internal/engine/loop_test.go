@@ -15,6 +15,7 @@ import (
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
@@ -35,17 +36,22 @@ func newTestSession(t *testing.T, id string) *session.Session {
 // scriptedProvider 前 toolTurns 轮各请求一次工具调用，之后返回纯文本结束任务。
 type scriptedProvider struct {
 	toolTurns int
+	toolName  string // 为空时请求 noop
 	calls     int32
 }
 
 func (p *scriptedProvider) Generate(context.Context, []schema.Message, []schema.ToolDefinition) (*schema.Message, error) {
 	n := atomic.AddInt32(&p.calls, 1)
 	if int(n) <= p.toolTurns {
+		name := p.toolName
+		if name == "" {
+			name = "noop"
+		}
 		return &schema.Message{
 			Role: schema.RoleAssistant,
 			ToolCalls: []schema.ToolCall{{
 				ID:        fmt.Sprintf("call-%d", n),
-				Name:      "noop",
+				Name:      name,
 				Arguments: json.RawMessage(`{}`),
 			}},
 		}, nil
@@ -61,6 +67,7 @@ type slowRegistry struct {
 func (r *slowRegistry) Register(tools.BaseTool)                    {}
 func (r *slowRegistry) Use(tools.MiddlewareFunc)                   {}
 func (r *slowRegistry) GetAvailableTools() []schema.ToolDefinition { return nil }
+func (r *slowRegistry) Spec(string) (tools.ToolSpec, bool)         { return tools.ToolSpec{}, false }
 
 func (r *slowRegistry) Execute(_ context.Context, call schema.ToolCall) schema.ToolResult {
 	time.Sleep(r.delay)
@@ -404,5 +411,114 @@ func TestRunStopsAtWallClockBudget(t *testing.T) {
 	}
 	if want := []errkind.Kind{errkind.Timeout}; !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("失败分类 = %v，期望 %v", kinds, want)
+	}
+}
+
+// fakeRegistry 让测试控制工具的副作用声明，并统计工具实现是否真的被执行。
+type fakeRegistry struct {
+	specs    map[string]tools.ToolSpec
+	executed int32
+}
+
+func (r *fakeRegistry) Register(tools.BaseTool)                    {}
+func (r *fakeRegistry) Use(tools.MiddlewareFunc)                   {}
+func (r *fakeRegistry) GetAvailableTools() []schema.ToolDefinition { return nil }
+
+func (r *fakeRegistry) Spec(name string) (tools.ToolSpec, bool) {
+	spec, ok := r.specs[name]
+	return spec, ok
+}
+
+func (r *fakeRegistry) Execute(_ context.Context, call schema.ToolCall) schema.ToolResult {
+	atomic.AddInt32(&r.executed, 1)
+	return schema.ToolResult{ToolCallID: call.ID, Output: "已执行"}
+}
+
+// I5：删掉业务策略后，有副作用的工具必须自动被拒——默认值是拒绝，不是放行。
+// 拒绝要可见：tool/result 带 denied 回到模型，policy/decision 留在日志里。
+func TestDefaultPolicyDeniesSideEffectTools(t *testing.T) {
+	sess := newTestSession(t, "test-i5")
+	r := &fakeRegistry{specs: map[string]tools.ToolSpec{
+		"write_file": {SideEffect: true},
+		"read_file":  {},
+	}}
+
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 1, toolName: "write_file"}, r, false, false)
+	if err := eng.Run(context.Background(), sess, "写个文件", nil); err != nil {
+		t.Fatalf("工具被拒不是任务失败，不应报错: %v", err)
+	}
+	if got := atomic.LoadInt32(&r.executed); got != 0 {
+		t.Fatalf("有副作用的工具被执行了 %d 次", got)
+	}
+
+	events, err := session.Read(sess.Path())
+	if err != nil {
+		t.Fatalf("读取事件日志: %v", err)
+	}
+	var decisions []string
+	var result *session.ToolResult
+	for _, ev := range events {
+		switch ev.Type {
+		case session.TypePolicyDecision:
+			var d session.PolicyDecision
+			if err := ev.Decode(&d); err != nil {
+				t.Fatalf("解析 policy/decision: %v", err)
+			}
+			decisions = append(decisions, d.Decision)
+		case session.TypeToolResult:
+			var d session.ToolResult
+			if err := ev.Decode(&d); err != nil {
+				t.Fatalf("解析 tool/result: %v", err)
+			}
+			result = &d
+		}
+	}
+	if !reflect.DeepEqual(decisions, []string{string(policy.Deny)}) {
+		t.Fatalf("策略判定 = %v，期望一次 deny", decisions)
+	}
+	if result == nil || !result.IsError || result.ErrorKind != errkind.Denied {
+		t.Fatalf("被拒结果未记为 denied: %#v", result)
+	}
+	if !strings.Contains(result.Output, "策略拒绝") {
+		t.Fatalf("拒绝理由没有回到模型: %q", result.Output)
+	}
+
+	// 拒绝事件不能破坏派生：模型输入仍然等于当时的日志前缀。
+	if _, err := sess.Messages(session.DeriveOptions{IncludeSystemPrompt: true}); err != nil {
+		t.Fatalf("含策略事件的日志派生失败: %v", err)
+	}
+}
+
+// 同一份日志里：只读工具默认放行，显式授予后写工具才执行。
+func TestPolicyGrantsAndReadOnlyDefaults(t *testing.T) {
+	cases := []struct {
+		name   string
+		tool   string
+		policy EngineOption
+		want   int32
+	}{
+		{"只读默认放行", "read_file", nil, 1},
+		{"写工具显式授予后执行", "write_file", WithPolicy(policy.AllowAll), 1},
+		{"写工具未授予则拒绝", "write_file", nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newTestSession(t, "test-policy-grant")
+			r := &fakeRegistry{specs: map[string]tools.ToolSpec{
+				"write_file": {SideEffect: true},
+				"read_file":  {},
+			}}
+			var opts []EngineOption
+			if tc.policy != nil {
+				opts = append(opts, tc.policy)
+			}
+			eng := NewAgentEngine(&scriptedProvider{toolTurns: 1, toolName: tc.tool}, r, false, false, opts...)
+			if err := eng.Run(context.Background(), sess, "测试任务", nil); err != nil {
+				t.Fatalf("运行失败: %v", err)
+			}
+			if got := atomic.LoadInt32(&r.executed); got != tc.want {
+				t.Fatalf("工具执行 %d 次，期望 %d", got, tc.want)
+			}
+		})
 	}
 }

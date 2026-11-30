@@ -11,15 +11,20 @@ import (
 )
 
 type stubTool struct {
-	name   string
-	output string
-	err    error
+	name       string
+	output     string
+	err        error
+	sideEffect bool
 }
 
 func (s *stubTool) Name() string { return s.name }
 
 func (s *stubTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{Name: s.name, Description: "stub"}
+}
+
+func (s *stubTool) Spec() ToolSpec {
+	return ToolSpec{SideEffect: s.sideEffect}
 }
 
 func (s *stubTool) Execute(context.Context, json.RawMessage) (string, error) {

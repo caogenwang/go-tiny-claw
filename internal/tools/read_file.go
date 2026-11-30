@@ -23,6 +23,9 @@ func (t *ReadFileTool) Name() string {
 	return "read_file"
 }
 
+// Spec 声明该工具只读，默认策略放行。
+func (t *ReadFileTool) Spec() ToolSpec { return ToolSpec{} }
+
 func (t *ReadFileTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),

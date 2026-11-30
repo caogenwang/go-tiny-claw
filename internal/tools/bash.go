@@ -29,6 +29,9 @@ func (t *BashTool) Name() string {
 	return "bash"
 }
 
+// Spec 声明副作用：该工具会改变工作区，默认被内核拒绝。
+func (t *BashTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
+
 func (t *BashTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),

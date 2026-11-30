@@ -23,6 +23,9 @@ func (t *EditFileTool) Name() string {
 	return "edit_file"
 }
 
+// Spec 声明副作用：该工具会改变工作区，默认被内核拒绝。
+func (t *EditFileTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
+
 func (t *EditFileTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),

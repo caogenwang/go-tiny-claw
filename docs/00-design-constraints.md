@@ -230,7 +230,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | `schema/message.go` | 44 | **保留**，补字段 | 加 `Usage`；`Message` 加轮次字段便于投影 |
 | `provider/interface.go` | 14 | **保留** | 单方法接口是最干净的设计，无需改动 |
 | `provider/{claude,openai}.go` | 284 | **保留**，补用量归一 | 两个实现正好证明接口够用；重试上移到独立层，不放 provider 内 |
-| `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；补 `SideEffect`/`Timeout`/`OutputLimit` |
+| `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；已补 `Spec().SideEffect` 与输出上限；`Timeout` 仍是各工具字段（bash 已有），没有再抽一层 |
 | `tools/paths.go` | 64 | **保留** | 路径收敛是内核级安全不变量，与业务无关 |
 | `tools/{bash,read_file,write_file,edit_file}.go` | 410 | **保留实现**，改造契约 | 补 `ErrorKind`；bash 截断改按 rune + 全文落盘；`read_file` 的字节截断同样处理 |
 | `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 在阶段 5 接线 |
@@ -266,6 +266,8 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | 失败分类是闭集，`canceled` 单列 | 复用 `timeout` 表达主动终止 | 超时可以重试、主动终止不能；混在一起让重试策略必然出错 |
 | 分类随错误对象传播 | 每处调用点各自猜测 | `errkind.Of` 是唯一入口，未分类错误落 `internal`，不会空分类写进日志 |
 | 三个注册点 | 通用插件系统（事件 + effect + 生命周期） | 插件系统的语义成本远超收益，且正是"极简长成框架"的入口 |
+| 默认拒绝由内核判定，业务只授予 | 业务各自写黑名单，内核默认放行 | 黑名单永远漏项；删掉业务策略后写与执行必须自动停下 |
+| `ask` 在没有审批通道时按拒绝处理 | 先放行、等审批通道接上再收紧 | 放行一个没人批准的请求，比拒绝一个本该批准的请求贵得多 |
 | 冻结事件格式并留版本位 | 先自由演进，出问题再补 | 有用户后每个字段都改不动；成本前置极低 |
 
 ---

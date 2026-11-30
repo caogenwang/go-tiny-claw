@@ -197,6 +197,12 @@ func (s *Session) AppendToolResult(res schema.ToolResult, name string, durationM
 	})
 }
 
+// AppendPolicyDecision 记录一次策略判定。
+// 被拒绝的调用随后仍会写 tool/result：拒绝理由通过它回到模型，这条事件只用于投影与审计。
+func (s *Session) AppendPolicyDecision(callID, decision, reason string) error {
+	return s.append(TypePolicyDecision, PolicyDecision{CallID: callID, Decision: decision, Reason: reason})
+}
+
 // AppendTurnEnd 记录一轮的结束原因。
 func (s *Session) AppendTurnEnd(turn int, reason string) error {
 	return s.append(TypeTurnEnd, TurnEnd{Turn: turn, Reason: reason})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
@@ -160,7 +161,8 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 	registry.Register(tools.NewBashTool(workDir))
 	registry.Register(tools.NewEditFileTool(workDir))
 
-	var opts []engine.EngineOption
+	// 跑分要在真实工作区里写文件、执行命令，因此显式授予全部权限。
+	opts := []engine.EngineOption{engine.WithPolicy(policy.AllowAll)}
 	if tc.MaxTurns > 0 {
 		opts = append(opts, engine.WithMaxTurns(tc.MaxTurns))
 	}

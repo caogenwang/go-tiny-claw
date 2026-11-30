@@ -23,6 +23,9 @@ func (t *WriteFileTool) Name() string {
 	return "write_file"
 }
 
+// Spec 声明副作用：该工具会改变工作区，默认被内核拒绝。
+func (t *WriteFileTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
+
 func (t *WriteFileTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),

@@ -9,6 +9,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/feishu"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
@@ -73,7 +74,8 @@ func main() {
 		trackedProvider := observability.NewCostTracker(llmProvider, modelName)
 
 		// 返回一个新组装的 Engine 实例
-		return engine.NewAgentEngine(trackedProvider, registry, false, false)
+		// 运维入口的危险命令仍由注册表中间件转人工审批；放行其余调用。
+		return engine.NewAgentEngine(trackedProvider, registry, false, false, engine.WithPolicy(policy.AllowAll))
 	}
 
 	// 5. 初始化飞书 Bot 调度中心

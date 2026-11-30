@@ -11,6 +11,7 @@ import (
 	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
@@ -39,6 +40,16 @@ func WithMaxTurns(n int) EngineOption {
 	return func(e *AgentEngine) {
 		if n > 0 {
 			e.maxTurns = n
+		}
+	}
+}
+
+// WithPolicy 设置业务策略；未设置时用 policy.Default（有副作用的工具一律拒绝）。
+// 传 nil 不生效：策略不能因为装配疏忽而退化成放行。
+func WithPolicy(f policy.Func) EngineOption {
+	return func(e *AgentEngine) {
+		if f != nil {
+			e.policyFn = f
 		}
 	}
 }
@@ -74,6 +85,7 @@ type AgentEngine struct {
 	compactor      *ctxpkg.Compactor
 	recovery       *ctxpkg.RecoveryManager
 	injector       *ReminderInjector // 【新增】提醒注入器
+	policyFn       policy.Func
 }
 
 func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking bool, planMode bool, opts ...EngineOption) *AgentEngine {
@@ -86,6 +98,7 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking boo
 		compactor:      ctxpkg.NewCompactor(200000, 6),
 		recovery:       ctxpkg.NewRecoveryManager(),
 		injector:       NewReminderInjector(), // 【初始化注入器】
+		policyFn:       policy.Default,
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -288,6 +301,15 @@ func (e *AgentEngine) runTurn(
 		appendEr = sess.AppendToolResult(res, name, durMS)
 	}
 
+	recordPolicy := func(callID string, v policy.Verdict) {
+		appendMu.Lock()
+		defer appendMu.Unlock()
+		if appendEr != nil {
+			return
+		}
+		appendEr = sess.AppendPolicyDecision(callID, string(v.Decision), v.Reason)
+	}
+
 	var (
 		failedMu sync.Mutex
 		failed   []failedCall
@@ -303,10 +325,17 @@ func (e *AgentEngine) runTurn(
 				reporter.OnToolCall(turnCtx, call.Name, string(call.Arguments))
 			}
 
+			// 策略判定在执行之前：拒绝的调用不会碰到工具实现，也不会产生副作用。
+			verdict := e.decide(turnCtx, call)
+			recordPolicy(call.ID, verdict)
+
 			// 此时，传给 Registry 的 ctx 是带有当前 Turn 的上下文。
 			// 并且由于是并发执行，多个工具的 Span 会平行地挂在 Turn 节点下！
 			started := time.Now()
-			result := e.registry.Execute(turnCtx, call)
+			result := deniedResult(call.ID, verdict)
+			if verdict.Decision == policy.Allow {
+				result = e.registry.Execute(turnCtx, call)
+			}
 			durationMS := time.Since(started).Milliseconds()
 
 			finalOutput := result.Output
@@ -362,6 +391,50 @@ func (e *AgentEngine) runTurn(
 	}
 
 	return false, e.endTurn(sess, turn, session.ReasonContinue)
+}
+
+// decide 执行一次策略判定。
+//
+// 非法取值与 ask 都按拒绝处理：前者是策略实现的 bug，后者需要有审批通道才能放行，
+// 在通道接入之前放行等于跳过审批。
+func (e *AgentEngine) decide(ctx context.Context, call schema.ToolCall) policy.Verdict {
+	spec, known := e.registry.Spec(call.Name)
+	verdict := e.policyFn(ctx, policy.Call{
+		Tool:       call.Name,
+		SideEffect: spec.SideEffect,
+		Known:      known,
+		Arguments:  call.Arguments,
+	})
+	switch verdict.Decision {
+	case policy.Allow, policy.Deny:
+		return verdict
+	case policy.Ask:
+		verdict.Decision = policy.Deny
+		verdict.Reason = "需要人工审批，当前入口没有审批通道：" + verdict.Reason
+		return verdict
+	default:
+		return policy.Verdict{
+			Decision: policy.Deny,
+			Reason:   fmt.Sprintf("策略返回了非法判定 %q，按拒绝处理", verdict.Decision),
+		}
+	}
+}
+
+// deniedResult 把拒绝理由变成回给模型的工具结果；放行时返回零值，由调用处执行工具。
+func deniedResult(callID string, v policy.Verdict) schema.ToolResult {
+	if v.Decision == policy.Allow {
+		return schema.ToolResult{}
+	}
+	reason := v.Reason
+	if reason == "" {
+		reason = "策略未给出理由"
+	}
+	return schema.ToolResult{
+		ToolCallID: callID,
+		Output:     "执行被策略拒绝：" + reason,
+		IsError:    true,
+		ErrorKind:  errkind.Denied,
+	}
 }
 
 // failTurn 记录一次失败的模型调用并结束本轮。

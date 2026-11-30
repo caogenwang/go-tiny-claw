@@ -11,9 +11,18 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
+// ToolSpec 是工具的调度与安全属性。
+// 策略层据此判定，工具自己声明，业务不得在运行时改写。
+type ToolSpec struct {
+	// SideEffect 为真表示调用会改动工作区或执行命令。
+	// 内核默认策略拒绝这类工具：能力必须由业务显式授予。
+	SideEffect bool
+}
+
 type BaseTool interface {
 	Name() string
 	Definition() schema.ToolDefinition
+	Spec() ToolSpec
 	Execute(ctx context.Context, args json.RawMessage) (string, error)
 }
 
@@ -25,6 +34,8 @@ type Registry interface {
 	Register(tool BaseTool)
 	Use(mw MiddlewareFunc) // 【新增】全局 Middleware 挂载点
 	GetAvailableTools() []schema.ToolDefinition
+	// Spec 返回已注册工具的属性；第二个返回值为假表示工具不存在。
+	Spec(name string) (ToolSpec, bool)
 	Execute(ctx context.Context, call schema.ToolCall) schema.ToolResult
 }
 
@@ -68,6 +79,15 @@ func (r *registryImpl) GetAvailableTools() []schema.ToolDefinition {
 		defs = append(defs, r.tools[name].Definition())
 	}
 	return defs
+}
+
+// Spec 返回已注册工具的属性，供策略层判定。
+func (r *registryImpl) Spec(name string) (ToolSpec, bool) {
+	tool, ok := r.tools[name]
+	if !ok {
+		return ToolSpec{}, false
+	}
+	return tool.Spec(), true
 }
 
 func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema.ToolResult {

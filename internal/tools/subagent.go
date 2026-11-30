@@ -32,6 +32,9 @@ func (t *SubagentTool) Name() string {
 	return "spawn_subagent"
 }
 
+// Spec 声明副作用：它会拉起子智能体并消耗模型调用，默认被内核拒绝。
+func (t *SubagentTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
+
 func (t *SubagentTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),
