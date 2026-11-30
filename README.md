@@ -13,6 +13,14 @@
 3. **手脚 (Tool Registry)**: 支持并发执行的动态工具集。
 4. **神经元 (Reporter)**: 已成功接入飞书群聊事件流。
 
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 现有实现的结构与已知问题清单 |
+| [docs/00-design-constraints.md](docs/00-design-constraints.md) | 目标架构的验收标准：八条不变量、事件模型、三个注册点、迁移判据 |
+| [BASELINE.md](BASELINE.md) | 每个已知问题在哪个阶段修，以及已完成的验收记录 |
+
 ---
 > "在大模型时代，每一位工程师都应该拥有属于自己的 Agent 驱动引擎。"
 

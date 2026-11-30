@@ -1,0 +1,291 @@
+# 00 · 设计约束：极简 harness 的八条不变量
+
+> 这份文件是 `go-tiny-claw` 重构成「可迁移极简 harness」的**唯一验收标准**。
+> 施工路线见 `../../deepseek-harness/notes/go-tiny-claw-roadmap.zh.md`，当前修复状态见 [`../BASELINE.md`](../BASELINE.md)。
+>
+> 规则：先读它再改内核。与它冲突的改动，先改这份文件并说明理由——不允许"代码先走一步"。
+
+---
+
+## 0. 目标与非目标
+
+**目标**：一个业务无关的 agent 内核，约 4 千行。换业务只改三个注册点，不改内核。
+
+**目标是"完备"，不是"强大"。** 完备的判据是第 3 节的八条不变量，全部可测；功能多少不是判据。
+
+### 非目标（第一版明确不做）
+
+| 不做 | 理由 |
+|---|---|
+| 多租户、配额、审计 | 内核交付的是库，不是服务 |
+| Web / Desktop / IDE 界面 | 输出通道通过 `Reporter` 外挂，不进内核 |
+| MCP、LSP、computer-use、browser-use | 都是新工具来源，用注册点接入即可，不需要内核知道 |
+| 向量检索 | 当前规模 grep/find 足够；先证明需要 |
+| OS 级沙箱（容器 / seatbelt） | 第一版做路径 + 命令级隔离，剩余风险写进安全文档 |
+| 跨进程 / 跨产品的子 agent | 保留 `subagent` 一个工具位，不实现多种实现 |
+| 与会话格式的向后兼容迁移 | 见 §2.5：第一个外部用户之前允许改格式，之后再冻结 |
+
+---
+
+## 1. 结构：一个根，四个派生
+
+```text
+                     ┌──────────────┐
+   一次任务 ─────────▶│  Event Log   │  只追加，唯一真相源
+                     └──────┬───────┘
+                            │
+        ┌───────────────┬───┴────┬──────────────┐
+        ▼               ▼        ▼              ▼
+  deriveMessages   trace      metrics       replay/eval
+   （模型输入）    （归因）   （成本/延迟）   （回归）
+```
+
+四条派生规则：
+
+1. **派生是只读的纯函数**：输入事件切片，输出结果；不读时钟、不读文件、不调模型。
+2. **不允许双写**：没有任何数据同时存在于事件日志之外（trace 文件、内存计数器都是派生产物，丢了可以重算）。
+3. **模型可见的内容必须来自事件**。代码里不存在"拼好了但没记"的输入。
+4. **写事件成功才继续**。追加失败视为致命错误，不是警告。
+
+---
+
+## 2. 事件模型
+
+格式在这里冻结。改动它需要 §2.5 的流程。
+
+### 2.1 事件信封
+
+```go
+type Event struct {
+    Seq  int64           `json:"seq"`  // 会话内单调递增，从 1 开始，不跳号
+    Type string          `json:"type"` // 判别式，见 2.2
+    TS   time.Time       `json:"ts"`
+    Data json.RawMessage `json:"data"` // 按 Type 解析
+}
+```
+
+`Seq` 连续不跳号是**崩溃恢复的判据**：读到第 N 条后进程被杀，重读必须得到 1..N。
+
+### 2.2 十种事件
+
+| Type | 写入时机 | 必需字段 | 消费方 |
+|---|---|---|---|
+| `session/start` | 会话创建 | `id`, `workdir`, `model`, `format_version` | 模型可见（工作区路径进提示） |
+| `turn/start` | 每轮开始 | `turn` | 仅投影 |
+| `user/message` | 外部输入进入 | `content` | 模型可见 |
+| `assistant/message` | 模型回复到达 | `content`, `tool_calls[]`（可为空） | 模型可见 |
+| `assistant/error` | 模型调用失败 | `turn`, `phase`(`thinking`\|`action`), `error_kind`, `error` | 仅投影 |
+| `tool/result` | 单次工具执行结束 | `call_id`, `name`, `output`, `is_error`, `error_kind`, `duration_ms` | 模型可见 |
+| `policy/decision` | 策略判定 | `call_id`, `decision`(`allow`\|`deny`\|`ask`), `reason` | 仅投影（拒绝理由通过 `tool/result` 回给模型） |
+| `context/compacted` | 压缩发生 | `before_tokens`, `after_tokens`, `dropped[]` | 仅投影 |
+| `turn/end` | 每轮结束 | `turn`, `reason`(`model_stopped`\|`max_turns`\|`error`\|`budget`) | 仅投影 |
+| `session/end` | 会话结束 | `reason`, `usage`(`prompt_tokens`, `completion_tokens`, `cost`) | 仅投影 |
+
+**没有 `tool/call` 事件。** 工具调用是 `assistant/message.tool_calls` 的一部分，`tool/result` 用 `call_id` 指回它。同一个事实只有一个存放处。
+
+**`tool/result` 自带 `name`**，虽然能从 `call_id` 反查。目的是让结果自包含：只读 `tool/result` 就能做工具维度的统计，不必联表。
+
+**`assistant/error` 是独立事件**，不塞进 `assistant/message`。失败的尝试不是回复，混在一起会让 `deriveMessages` 需要判断"这条消息有效吗"，而这个判断正是 bug 的来源。
+
+### 2.3 `deriveMessages` 的契约
+
+```go
+// DeriveMessages 是唯一允许构造模型输入的函数。
+// 纯函数：同样的前缀事件必然得到相同的消息序列。
+func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error)
+```
+
+必须满足：
+
+- 遇到不认识的事件 `Type` 直接报错，不跳过（静默跳过会让新事件类型在老代码里无声丢失）。
+- `tool_calls` 与 `tool/result` 的配对必须完整；孤儿结果报错，孤儿调用补一条显式的"未执行"结果。
+- 不读时钟、不读文件、不访问网络。
+
+### 2.4 `ErrorKind` 闭集
+
+失败的可分类性（I3）依赖一张固定的表。**新增取值必须同时改这张表和 §2.2**，不允许在代码里临时加字符串。
+
+| `error_kind` | 产生者 | 含义 | 默认处理 |
+|---|---|---|---|
+| `invalid_args` | 工具 | 模型给的参数没通过校验 | 回给模型，允许改参数重试 |
+| `not_found` | 工具 | 目标路径或资源不存在 | 回给模型 |
+| `denied` | policy | 策略拒绝（含重复调用、越权） | 回给模型，不重试同一参数 |
+| `timeout` | 工具 / provider | 超时 | 允许有限重试 |
+| `exit_code` | 工具 | 命令非零退出 | 回给模型，附 stderr |
+| `rate_limit` | provider | 限流 | 退避重试 |
+| `auth` | provider | 凭证无效 | 立即终止，不重试 |
+| `context_overflow` | provider | 超出上下文窗口 | 触发压缩后重试一次 |
+| `network` | provider | 连接失败 | 有限重试 |
+| `internal` | harness | 不应发生的 bug | 终止并报出，不重试 |
+
+`internal` 的存在让「不该失败的东西失败了」和「预期内的失败」永远可区分——这是归因的底线。
+
+### 2.5 格式版本规则
+
+- `format_version` 写进 `session/start`。
+- **第一个外部用户之前**：改格式直接改，不做迁移（此时没有别人的日志）。
+- **之后**：只允许「新增可选事件类型」和「新增可选字段」。任何破坏性改动必须新增 `format_version` 并在读取时按版本分支，不允许原地改写。
+- 这条规则的成本只有在有用户后才显现，所以用一句话代替四个迁移包（对照 dsh 的 `session-format-v0-to-v1` 到 `v3-to-v4`）。
+
+---
+
+## 3. 八条不变量
+
+每条都附带判据。**判据不通过 = 不具备该能力**，不看功能清单。
+
+| # | 不变量 | 判据 | 违反时的症状 |
+|---|---|---|---|
+| **I1** | 可重建 | 取任意事件前缀，`DeriveMessages` 的输出与当时实际发给模型的消息逐字段相等 | 出问题时无法复现，只能猜 |
+| **I2** | 单一真相 | 全仓只有 `DeriveMessages` 内部构造 `[]schema.Message`（`archtest` 强制） | 模型看到过的东西日志里没有；审计失效 |
+| **I3** | 失败可分类 | `is_error` 为真时 `error_kind` 必须属于 §2.4 的闭集；空值或集外值被当作 harness bug 报错 | 归因只能到"失败了"，重试/审批策略无法分叉 |
+| **I4** | 终止可解释 | 每次 `session/end` 之前必有 `turn/end`；`reason` 覆盖四种取值 | 任务莫名中断，无法区分"模型停了"和"被上限截断" |
+| **I5** | 默认拒绝 | 删除全部业务策略后，写/执行类工具一律被拒 | 新业务默认拿到过宽的权限 |
+| **I6** | 换业务不改内核 | 接入新业务的 `git diff` 中，内核目录为空 | 内核逐渐长出业务词汇，最后无法复用 |
+| **I7** | 崩溃可恢复 | `kill -9` 后重读日志，得到连续 `seq` 前缀；尾部残行被丢弃且不报错 | 一次异常退出毁掉整个会话 |
+| **I8** | 指标可追溯 | 任一指标值都能落到一段事件区间；不存在只打日志不写事件的观测 | 成本涨了却查不出是哪一轮 |
+
+### 判据的测试位置
+
+| 不变量 | 测试 |
+|---|---|
+| I1 | `internal/harness/derive_test.go`：固定事件序列 → 固定消息序列的黄金用例 |
+| I2 | `internal/archtest/single_truth_test.go`：用 `go/ast` 扫描全仓，`[]schema.Message` 的构造只允许出现在 `DeriveMessages` 内 |
+| I3 | 工具契约测试：每个工具每种 `ErrorKind` 至少一例 |
+| I4 | 循环测试：四种终止原因各一例，断言 `turn/end.reason` |
+| I5 | 策略测试：空策略下写工具被拒 |
+| I6 | 手动：接一个最小业务，`git diff --stat` 内核目录为空（写进 PR 模板） |
+| I7 | 崩溃测试：写 N 条后强杀，重开读回 N 条 |
+| I8 | 投影测试：从事件算出指标，与运行结果比对 |
+
+---
+
+## 4. 三个注册点
+
+业务只能通过这三个口接入。任何一个需求无法用它们表达，说明**注册点设计错了**——回去改注册点，不要往内核加东西。
+
+```go
+// 一个业务提供的全部内容。除此之外，业务代码不进入内核。
+type Business struct {
+    Name   string
+    Tools  []tools.Tool     // 1. 这个业务能做什么
+    Prompt PromptLayers     // 2. 这个业务的分层提示，L0 由内核固定
+    Policy policy.Func      // 3. 这个业务允许什么
+}
+
+// 三个可覆盖的层。L0（harness 身份与硬规则）不在其中，业务改不了。
+type PromptLayers struct {
+    Role     string             // L1 这个 agent 是谁
+    Playbook string             // L2 静态方法、技能正文
+    Dynamic  func(State) string // L3 随轮次变化的内容，可为 nil
+}
+```
+
+| 注册点 | 边界规则 |
+|---|---|
+| `Tools` | 工具自带 schema、副作用声明、超时、输出上限；内核只负责调度与记录 |
+| `Prompt` | 只提供**分层内容**，分层结构与拼接顺序由内核决定；业务不得控制 L0 身份层 |
+| `Policy` | 输入是一次调用，输出是 allow/deny/ask + 理由；不得读写会话以外的东西 |
+
+**装配入口**：
+
+```go
+func Run(ctx context.Context, b Business, opts Options) (*Result, error)
+```
+
+`Options` 只含运行参数（工作区、模型、预算、轮数上限、存储路径），不含业务语义。
+
+---
+
+## 5. 四条迁移判据
+
+「迁移快」必须可测，不用感觉：
+
+1. 接一个新业务，`git diff` 中内核目录为空
+2. `grep -r` 内核代码，搜不到任何业务词汇（"运维""工单""报告""飞书"）
+3. 新业务第一天就能跑 eval，不需要先改内核
+4. 下掉一个业务，内核不需要新增任何 flag
+
+第 4 条最容易被违反，也最值得守：一个 `if business == "ops"` 就宣告迁移性破产。
+
+---
+
+## 6. 现有代码的命运
+
+以当前工作树为基准：28 个源文件、2721 行。下表覆盖全部文件，没有"其余照旧"。
+
+| 现有 | 行数 | 命运 | 说明 |
+|---|---|---|---|
+| `schema/message.go` | 44 | **保留**，补字段 | 加 `Usage`；`Message` 加轮次字段便于投影 |
+| `provider/interface.go` | 14 | **保留** | 单方法接口是最干净的设计，无需改动 |
+| `provider/{claude,openai}.go` | 284 | **保留**，补用量归一 | 两个实现正好证明接口够用；重试上移到独立层，不放 provider 内 |
+| `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；补 `SideEffect`/`Timeout`/`OutputLimit` |
+| `tools/paths.go` | 64 | **保留** | 路径收敛是内核级安全不变量，与业务无关 |
+| `tools/{bash,read_file,write_file,edit_file}.go` | 410 | **保留实现**，改造契约 | 补 `ErrorKind`；bash 截断改按 rune + 全文落盘；`read_file` 的字节截断同样处理 |
+| `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 在阶段 5 接线 |
+| `context/session.go` | 96 | **删除** → 事件日志 | 唯一的结构性改造 |
+| `context/composer.go` | 87 | **删除** → `PromptLayers` | 业务提示词写死在代码里，是"不可迁移"的典型 |
+| `context/skill.go` | 88 | **移出内核**，降级为 L2 的示例加载器 | 内核只认"L2 自由文本"，不认识"技能"这个概念 |
+| `context/compactor.go` | 85 | **重写** | 按字符数触发不可解释；改为按 token + 保护锚点，压缩结果写事件 |
+| `context/recovery.go` | 58 | **删除** | 靠中文报错字符串匹配；`ErrorKind` 替代 |
+| `engine/loop.go` | 351 | **保留形状，重写实现** | 退出条件、并发工具、状态外化都对；消息组装移入 `DeriveMessages` |
+| `engine/reminder.go` | 66 | **删除** → policy 规则 | 「同参重复失败」是策略判定，不是提示注入；命中后 `decision=deny`，理由经 `tool/result` 回到模型 |
+| `engine/reporter.go` | 10 | **保留接口**，改为事件订阅者 | 循环不再手调 Reporter；否则存在"输出过但没记录"的路径，I2/I8 立刻不成立 |
+| `engine/terminal_reporter.go` | 47 | **保留为示例订阅者** | 与上一条同改 |
+| `eval/benchmark.go` | 140 | **保留骨架**，扩断言 | 沙箱目录 + 校验脚本的机制在；补失败分类与 `MaxTurns` |
+| `observability/{trace,tracker}.go` | 143 | **重写** | 手埋 Span 改为从事件派生 |
+| `feishu/{bot,approval}.go` | 292 | **降级为示例连接器** | 审批属 policy，不属于 IM；飞书只是一个订阅者 + 一个 `Policy` 实现 |
+| `cmd/{claw,agentops,bench}/main.go` | 232 | **改为装配函数** | 三个入口正好验证注册点是否够用 |
+
+关于复用率的准确说法：**现有 2721 行里约 1350 行能留下（50%）**；但新内核约 4000 行，所以**内核里只有约 35% 来自旧代码**，其余是事件日志、策略层、分层上下文这些当前完全不存在的东西。
+
+---
+
+## 7. 决策记录
+
+| 选择 | 放弃的做法 | 理由 |
+|---|---|---|
+| 只追加事件日志 | 每轮保存完整消息快照 | 快照能恢复状态，但不能回答"为什么"。归因、eval、回放都需要因果链 |
+| `tool/call` 不是事件 | 调用与结果各一条事件 | 两处真相必然漂移；`assistant/message` 已经完整记录了调用 |
+| `assistant/error` 独立 | 把失败当一条空回复 | 混进去会让 `DeriveMessages` 需要判断有效性，判断逻辑就是 bug 温床 |
+| trace / metrics 派生 | 运行时双写 trace 与计数器 | 双写会不一致，而且丢一次就永久丢失 |
+| policy 在内核 | 每个工具内部自行检查 | 跨工具语义会分叉；"默认拒绝"必须是一处实现 |
+| 三个注册点 | 通用插件系统（事件 + effect + 生命周期） | 插件系统的语义成本远超收益，且正是"极简长成框架"的入口 |
+| 冻结事件格式并留版本位 | 先自由演进，出问题再补 | 有用户后每个字段都改不动；成本前置极低 |
+
+---
+
+## 8. 落地顺序
+
+### 行数预算
+
+预算不是装饰：**超预算就是这个模块在偷偷干别的事**，先找出来砍掉再继续。
+
+| 模块 | 预算（行） | 为什么是这个量级 |
+|---|---|---|
+| 事件日志 + `DeriveMessages` | 600–900 | 十种事件的编解码与投影 |
+| 循环 | 200–300 | 骨架就是"组装 → 调用 → 执行 → 记录" |
+| 工具运行时（注册、并发、契约校验） | 500–700 | 4 个工具的实现另计 |
+| 上下文（分层、压缩、锚点） | 500–800 | 压缩是最容易失控的部分 |
+| 策略层 | 150–250 | 判定 + 默认拒绝 |
+| Provider（接口、重试、用量） | 400–600 | 适配器本身很薄 |
+| 装配 | 300–500 | `Run` 与 `Business` 接线 |
+| 可观测（全为派生） | 200–400 | 没有任何手埋点 |
+| **合计** | **2850–4450** | 与 §0 的"约 4 千行"一致 |
+
+测试另计，预期 8–12k 行：I1–I8 每条都要有独立证据，加上工具契约的矩阵测试。
+
+### 顺序
+
+改根优先，其余按依赖推进。反过来做，每个模块都要返工一次。
+
+| 步 | 内容 | 完成标志 |
+|---|---|---|
+| 1 | 事件日志 + `DeriveMessages` + 崩溃恢复 | I1、I2、I7 通过 |
+| 2 | 循环改为读事件、写事件 | I4 通过；`session.go` 被删除 |
+| 3 | 工具契约（`ErrorKind` / timeout / 输出上限 / 副作用） | I3 通过 |
+| 4 | 策略层 + 三个注册点 | I5、I6 通过 |
+| 5 | 上下文分层 + 压缩（事件化） | `context/compacted` 可派生 |
+| 6 | 指标与 trace 改为派生 | I8 通过；`observability` 手埋 Span 删除 |
+| 7 | 接一个真实业务 + eval | 四条迁移判据通过 |
+
+与 `../BASELINE.md` 的关系：BASELINE 记录「已知问题在哪个阶段修」，本文件记录「改成什么样算完成」。两者冲突时以本文件为准，并回改 BASELINE。
