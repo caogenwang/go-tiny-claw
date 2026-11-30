@@ -34,7 +34,7 @@ func main() {
 	modelName := "glm-4.5-air"
 	llmProvider := provider.NewZhipuOpenAIProvider(modelName)
 
-	registry := tools.NewRegistry()
+	registry := tools.NewRegistry(workDir)
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewWriteFileTool(workDir))
 	registry.Register(tools.NewEditFileTool(workDir))

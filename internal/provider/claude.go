@@ -3,11 +3,11 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
@@ -113,7 +113,7 @@ func (p *ClaudeProvider) Generate(ctx context.Context, msgs []schema.Message, av
 
 	resp, err := p.client.Messages.New(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("Claude/Zhipu API 请求失败: %w", err)
+		return nil, errkind.Errorf(Classify(err), "Claude/Zhipu API 请求失败: %w", err)
 	}
 
 	resultMsg := &schema.Message{

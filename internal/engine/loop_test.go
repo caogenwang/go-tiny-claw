@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
@@ -209,13 +210,25 @@ func TestSessionEndReasons(t *testing.T) {
 		t.Fatalf("期望正常结束，实际报错: %v", err)
 	}
 
-	events, err := session.Read(sess.Path())
+	turnReasons, endReason := readReasons(t, sess.Path())
+
+	want := []string{session.ReasonContinue, session.ReasonContinue, session.ReasonModelStopped}
+	if !reflect.DeepEqual(turnReasons, want) {
+		t.Fatalf("turn/end 原因 = %v，期望 %v", turnReasons, want)
+	}
+	if endReason != session.ReasonModelStopped {
+		t.Fatalf("session/end 原因 = %q，期望 %q", endReason, session.ReasonModelStopped)
+	}
+}
+
+// readReasons 从事件日志读出每轮的结束原因与会话的结束原因。
+// 顺带充当 I4 的判据：session/end 之前必须有 turn/end。
+func readReasons(t *testing.T, path string) (turnReasons []string, endReason string) {
+	t.Helper()
+	events, err := session.Read(path)
 	if err != nil {
 		t.Fatalf("读取事件日志: %v", err)
 	}
-
-	var turnReasons []string
-	var endReason string
 	for _, ev := range events {
 		switch ev.Type {
 		case session.TypeTurnEnd:
@@ -235,14 +248,7 @@ func TestSessionEndReasons(t *testing.T) {
 			endReason = d.Reason
 		}
 	}
-
-	want := []string{session.ReasonContinue, session.ReasonContinue, session.ReasonModelStopped}
-	if !reflect.DeepEqual(turnReasons, want) {
-		t.Fatalf("turn/end 原因 = %v，期望 %v", turnReasons, want)
-	}
-	if endReason != session.ReasonModelStopped {
-		t.Fatalf("session/end 原因 = %q，期望 %q", endReason, session.ReasonModelStopped)
-	}
+	return turnReasons, endReason
 }
 
 // TestResumeContinuesTurns U2/I7：同一份日志续跑时接着编号，历史不丢。
@@ -304,5 +310,99 @@ func TestResumeContinuesTurns(t *testing.T) {
 	}
 	if users != 2 {
 		t.Fatalf("续跑后用户消息条数 = %d，期望 2（历史 + 新任务）", users)
+	}
+}
+
+// usageProvider 在脚本化回复上附加固定用量，模拟真实 provider 的 token 计量。
+type usageProvider struct {
+	scriptedProvider
+	usage schema.Usage
+}
+
+func (p *usageProvider) Generate(ctx context.Context, msgs []schema.Message, defs []schema.ToolDefinition) (*schema.Message, error) {
+	msg, err := p.scriptedProvider.Generate(ctx, msgs, defs)
+	if msg != nil {
+		u := p.usage
+		msg.Usage = &u
+	}
+	return msg, err
+}
+
+// blockingProvider 一直等到墙钟到点，模拟一次跑不完的模型调用。
+type blockingProvider struct {
+	delay time.Duration
+}
+
+func (p *blockingProvider) Generate(ctx context.Context, _ []schema.Message, _ []schema.ToolDefinition) (*schema.Message, error) {
+	select {
+	case <-time.After(p.delay):
+		return &schema.Message{Role: schema.RoleAssistant, Content: "任务完成"}, nil
+	case <-ctx.Done():
+		// provider 的契约是「错误已分类」，这里按真实适配器的做法包装。
+		return nil, errkind.Wrap(errkind.Timeout, ctx.Err())
+	}
+}
+
+// 三闸中的 token 闸：累计用量到线后在下一轮开始前停下，结束原因是 budget。
+func TestRunStopsAtTokenBudget(t *testing.T) {
+	sess := newTestSession(t, "test-token-budget")
+	p := &usageProvider{
+		scriptedProvider: scriptedProvider{toolTurns: 100},
+		usage:            schema.Usage{PromptTokens: 400, CompletionTokens: 100},
+	}
+	eng := NewAgentEngine(p, &slowRegistry{}, false, false, WithMaxTokens(1000))
+
+	err := eng.Run(context.Background(), sess, "测试任务", nil)
+	if !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("期望 ErrBudgetExceeded，实际: %v", err)
+	}
+
+	turnReasons, endReason := readReasons(t, sess.Path())
+	if endReason != session.ReasonBudget {
+		t.Fatalf("session/end 原因 = %q，期望 %q", endReason, session.ReasonBudget)
+	}
+	// 每次调用消耗 500，上限 1000：前两轮正常结束，第三轮开始前停下。
+	if want := []string{session.ReasonContinue, session.ReasonContinue}; !reflect.DeepEqual(turnReasons, want) {
+		t.Fatalf("turn/end 原因 = %v，期望 %v", turnReasons, want)
+	}
+}
+
+// 三闸中的墙钟闸：到点后当前轮被取消，turn/end 与 session/end 都记 budget，
+// 失败的那次调用按 I3 记为 timeout（是到点，不是崩溃）。
+func TestRunStopsAtWallClockBudget(t *testing.T) {
+	sess := newTestSession(t, "test-wallclock-budget")
+	eng := NewAgentEngine(&blockingProvider{delay: 5 * time.Second}, &slowRegistry{}, false, false,
+		WithMaxDuration(50*time.Millisecond))
+
+	err := eng.Run(context.Background(), sess, "测试任务", nil)
+	if !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("期望 ErrBudgetExceeded，实际: %v", err)
+	}
+
+	turnReasons, endReason := readReasons(t, sess.Path())
+	if endReason != session.ReasonBudget {
+		t.Fatalf("session/end 原因 = %q，期望 %q", endReason, session.ReasonBudget)
+	}
+	if want := []string{session.ReasonBudget}; !reflect.DeepEqual(turnReasons, want) {
+		t.Fatalf("turn/end 原因 = %v，期望 %v", turnReasons, want)
+	}
+
+	events, err := session.Read(sess.Path())
+	if err != nil {
+		t.Fatalf("读取事件日志: %v", err)
+	}
+	var kinds []errkind.Kind
+	for _, ev := range events {
+		if ev.Type != session.TypeAssistantError {
+			continue
+		}
+		var d session.AssistantError
+		if err := ev.Decode(&d); err != nil {
+			t.Fatalf("解析 assistant/error: %v", err)
+		}
+		kinds = append(kinds, d.ErrorKind)
+	}
+	if want := []errkind.Kind{errkind.Timeout}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("失败分类 = %v，期望 %v", kinds, want)
 	}
 }

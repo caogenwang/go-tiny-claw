@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -25,6 +26,9 @@ func main() {
 	modelPtr := flag.String("model", "", "模型名；留空则读 CLAW_MODEL，再缺省为 glm-4.5-air")
 	planPtr := flag.Bool("plan", true, "开启 Plan Mode（强制外部化 PLAN.md / TODO.md）")
 	thinkingPtr := flag.Bool("thinking", false, "请求模型先输出思考过程")
+	maxTurnsPtr := flag.Int("max-turns", engine.DefaultMaxTurns, "轮数上限；到点以 max_turns 结束")
+	maxTokensPtr := flag.Int("max-tokens", 0, "会话累计 token 上限（输入+输出）；0 表示不限")
+	maxSecondsPtr := flag.Int("max-seconds", 0, "本次运行的墙钟上限（秒）；0 表示不限")
 	flag.Parse()
 
 	if *promptPtr == "" {
@@ -69,7 +73,7 @@ func main() {
 	trackedProvider := observability.NewCostTracker(realProvider, modelName)
 
 	// 3. 初始化工具与执行层
-	registry := tools.NewRegistry()
+	registry := tools.NewRegistry(workDir)
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewWriteFileTool(workDir))
 	registry.Register(tools.NewBashTool(workDir))
@@ -79,7 +83,14 @@ func main() {
 	// 因此这里暂时不挂载 Feishu 审批 Middleware。
 
 	// 4. 初始化核心引擎 (组装器内部会自动加载 Composer, Compactor, Recovery, Reminders)
-	eng := engine.NewAgentEngine(trackedProvider, registry, *thinkingPtr, *planPtr)
+	opts := []engine.EngineOption{engine.WithMaxTurns(*maxTurnsPtr)}
+	if *maxTokensPtr > 0 {
+		opts = append(opts, engine.WithMaxTokens(*maxTokensPtr))
+	}
+	if *maxSecondsPtr > 0 {
+		opts = append(opts, engine.WithMaxDuration(time.Duration(*maxSecondsPtr)*time.Second))
+	}
+	eng := engine.NewAgentEngine(trackedProvider, registry, *thinkingPtr, *planPtr, opts...)
 
 	// 【全息追踪装配】：初始化链路追踪 Root Span
 	ctx, rootSpan := observability.StartSpan(context.Background(), "CLI.TaskRun")
@@ -94,22 +105,30 @@ func main() {
 
 	fmt.Printf("\n🎯 收到任务: %s\n\n", *promptPtr)
 
-	// 将用户的 Prompt 压入 Session 记忆
 	// 6. 发起冲锋：启动 Main Loop！
-	err = eng.Run(ctx, sess, *promptPtr, reporter)
-	if err != nil {
-		log.Fatalf("\n💥 引擎运行崩溃: %v", err)
-	}
+	runErr := eng.Run(ctx, sess, *promptPtr, reporter)
 
-	usage, err := sess.Usage()
-	if err != nil {
-		log.Printf("⚠️ 读取会话用量失败: %v", err)
+	usage, usageErr := sess.Usage()
+	if usageErr != nil {
+		log.Printf("⚠️ 读取会话用量失败: %v", usageErr)
 	}
 	cost := observability.CostCNY(modelName, usage.PromptTokens, usage.CompletionTokens)
 
+	// 结束原因决定收尾文案：预算或轮数耗尽不是崩溃，但也不是「圆满结束」。
 	fmt.Println("\n==================================================")
-	fmt.Printf("✨ 任务圆满结束。总耗时: %v\n", time.Since(rootSpan.StartTime))
+	switch {
+	case runErr == nil:
+		fmt.Printf("✨ 任务结束。总耗时: %v\n", time.Since(rootSpan.StartTime))
+	case errors.Is(runErr, engine.ErrBudgetExceeded), errors.Is(runErr, engine.ErrMaxTurnsExceeded):
+		fmt.Printf("⛔️ 任务已中止: %v。总耗时: %v\n", runErr, time.Since(rootSpan.StartTime))
+	default:
+		fmt.Printf("💥 任务失败: %v。总耗时: %v\n", runErr, time.Since(rootSpan.StartTime))
+	}
 	fmt.Printf("💰 Session 累计消耗: ¥%.6f | Token: Input %d, Output %d\n",
 		cost, usage.PromptTokens, usage.CompletionTokens)
 	fmt.Println("==================================================")
+
+	if runErr != nil {
+		os.Exit(1)
+	}
 }

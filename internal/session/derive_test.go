@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
@@ -312,5 +313,71 @@ func TestReadSeqGap(t *testing.T) {
 	_, err := Read(path)
 	if err == nil || !strings.Contains(err.Error(), "不连续") {
 		t.Fatalf("断号未报错: %v", err)
+	}
+}
+
+// I3：失败结果的 error_kind 必须属于闭集。空值与集外值都是写日志时的 bug，
+// 读取时直接报错，不能当成普通失败放过去。
+func TestDeriveRejectsInvalidErrorKind(t *testing.T) {
+	for _, kind := range []errkind.Kind{"", "boom"} {
+		var ev events
+		ev.add(TypeAssistantMessage, AssistantMessage{Content: "", ToolCalls: []Call{call("a", "bash")}})
+		ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "x", IsError: true, ErrorKind: kind})
+
+		if _, err := DeriveMessages(ev, DeriveOptions{}); err == nil {
+			t.Fatalf("error_kind=%q 未被拒绝", kind)
+		}
+	}
+}
+
+// 成功结果带分类同样是 bug：它会让「失败必有分类」的反面失效。
+func TestDeriveRejectsKindOnSuccess(t *testing.T) {
+	var ev events
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "", ToolCalls: []Call{call("a", "bash")}})
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "ok", ErrorKind: errkind.ExitCode})
+
+	if _, err := DeriveMessages(ev, DeriveOptions{}); err == nil {
+		t.Fatal("成功结果携带 error_kind 未被拒绝")
+	}
+}
+
+func TestDeriveRejectsInvalidAssistantErrorKind(t *testing.T) {
+	var ev events
+	ev.add(TypeAssistantError, AssistantError{Turn: 1, Phase: PhaseAction, ErrorKind: "boom", Error: "x"})
+
+	if _, err := DeriveMessages(ev, DeriveOptions{}); err == nil {
+		t.Fatal("模型调用失败的非法 error_kind 未被拒绝")
+	}
+}
+
+// I4：结束原因取自固定取值。「继续」不能当终止原因，
+// 写错的 reason 在读取时暴露，而不是被当成一个没见过的字符串放过去。
+func TestDeriveRejectsInvalidEndReasons(t *testing.T) {
+	cases := []struct {
+		name  string
+		event func(*events)
+	}{
+		{"turn/end 未知原因", func(ev *events) { ev.add(TypeTurnEnd, TurnEnd{Turn: 1, Reason: "done"}) }},
+		{"session/end 用了 continue", func(ev *events) { ev.add(TypeSessionEnd, SessionEnd{Reason: ReasonContinue}) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var ev events
+			tc.event(&ev)
+			if _, err := DeriveMessages(ev, DeriveOptions{}); err == nil {
+				t.Fatal("非法结束原因未被拒绝")
+			}
+		})
+	}
+}
+
+func TestDeriveAcceptsAllEndReasons(t *testing.T) {
+	for _, reason := range []string{ReasonModelStopped, ReasonMaxTurns, ReasonError, ReasonBudget} {
+		var ev events
+		ev.add(TypeTurnEnd, TurnEnd{Turn: 1, Reason: reason})
+		ev.add(TypeSessionEnd, SessionEnd{Reason: reason})
+		if _, err := DeriveMessages(ev, DeriveOptions{}); err != nil {
+			t.Fatalf("%s 被拒绝: %v", reason, err)
+		}
 	}
 }

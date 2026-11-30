@@ -1,6 +1,10 @@
 package schema
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
+)
 
 type Role string
 
@@ -32,9 +36,10 @@ type ToolCall struct {
 }
 
 type ToolResult struct {
-	ToolCallID string `json:"tool_call_id"`
-	Output     string `json:"output"`
-	IsError    bool   `json:"is_error"`
+	ToolCallID string       `json:"tool_call_id"`
+	Output     string       `json:"output"`
+	IsError    bool         `json:"is_error"`
+	ErrorKind  errkind.Kind `json:"error_kind,omitempty"`
 }
 
 type ToolDefinition struct {

@@ -94,6 +94,8 @@ type Event struct {
 
 **`tool/result` 自带 `name`**，虽然能从 `call_id` 反查。目的是让结果自包含：只读 `tool/result` 就能做工具维度的统计，不必联表。
 
+**工具输出有上限，超限的部分落盘。** 单次结果超过 8000 字节时，执行层把全文写入 `.claw/outputs/<工具>-<纳秒>.txt`，回给模型的是「预览 + 相对路径 + 分页命令」。截断按字符边界进行。工具实现自己不做截断，新增工具自动继承同一条规则。落盘失败必须写在给模型的文本里：静默截断等于丢内容，模型会把预览当成全文。
+
 **`assistant/error` 是独立事件**，不塞进 `assistant/message`。失败的尝试不是回复，混在一起会让 `deriveMessages` 需要判断"这条消息有效吗"，而这个判断正是 bug 的来源。
 
 ### 2.3 `deriveMessages` 的契约
@@ -120,6 +122,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 | `not_found` | 工具 | 目标路径或资源不存在 | 回给模型 |
 | `denied` | policy | 策略拒绝（含重复调用、越权） | 回给模型，不重试同一参数 |
 | `timeout` | 工具 / provider | 超时 | 允许有限重试 |
+| `canceled` | harness | 被调用方主动终止（Ctrl-C、预算闸） | 不重试，立即收尾 |
 | `exit_code` | 工具 | 命令非零退出 | 回给模型，附 stderr |
 | `rate_limit` | provider | 限流 | 退避重试 |
 | `auth` | provider | 凭证无效 | 立即终止，不重试 |
@@ -260,6 +263,8 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | 用量只记 token | 把金额写进 `session/end` | 单价会变，金额是 token × 现价的派生指标，不是发生过的事实 |
 | trace / metrics 派生 | 运行时双写 trace 与计数器 | 双写会不一致，而且丢一次就永久丢失 |
 | policy 在内核 | 每个工具内部自行检查 | 跨工具语义会分叉；"默认拒绝"必须是一处实现 |
+| 失败分类是闭集，`canceled` 单列 | 复用 `timeout` 表达主动终止 | 超时可以重试、主动终止不能；混在一起让重试策略必然出错 |
+| 分类随错误对象传播 | 每处调用点各自猜测 | `errkind.Of` 是唯一入口，未分类错误落 `internal`，不会空分类写进日志 |
 | 三个注册点 | 通用插件系统（事件 + effect + 生命周期） | 插件系统的语义成本远超收益，且正是"极简长成框架"的入口 |
 | 冻结事件格式并留版本位 | 先自由演进，出问题再补 | 有用户后每个字段都改不动；成本前置极低 |
 

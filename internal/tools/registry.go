@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
@@ -28,13 +29,17 @@ type Registry interface {
 }
 
 type registryImpl struct {
+	workDir     string
 	tools       map[string]BaseTool
 	order       []string         // 注册顺序，保证工具清单稳定（map 遍历顺序随机）
 	middlewares []MiddlewareFunc // 【新增】保存挂载的中间件链
 }
 
-func NewRegistry() Registry {
+// NewRegistry 创建工具注册表。workDir 同时是溢写目录的根：
+// 工具输出超过上限时写入 <workDir>/.claw/outputs，只回预览与路径。
+func NewRegistry(workDir string) Registry {
 	return &registryImpl{
+		workDir:     workDir,
 		tools:       make(map[string]BaseTool),
 		middlewares: make([]MiddlewareFunc, 0),
 	}
@@ -81,6 +86,7 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 			ToolCallID: call.ID,
 			Output:     fmt.Sprintf("Error: 系统中不存在名为 '%s' 的工具。", call.Name),
 			IsError:    true,
+			ErrorKind:  errkind.InvalidArgs,
 		}
 	}
 
@@ -95,6 +101,7 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 				ToolCallID: call.ID,
 				Output:     fmt.Sprintf("执行被系统拦截。原因: %s", reason),
 				IsError:    true, // 必须返回 Error，强制大模型阅读拒绝理由
+				ErrorKind:  errkind.Denied,
 			}
 		}
 	}
@@ -113,18 +120,28 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 		if output != "" {
 			message = output + "\n" + message
 		}
+		kind := errkind.Of(err)
+		if !kind.Valid() {
+			kind = errkind.Internal
+		}
 		return schema.ToolResult{
 			ToolCallID: call.ID,
-			Output:     message,
+			Output:     r.inline(call.Name, message),
 			IsError:    true,
+			ErrorKind:  kind,
 		}
 	}
 
 	return schema.ToolResult{
 		ToolCallID: call.ID,
-		Output:     output,
+		Output:     r.inline(call.Name, output),
 		IsError:    false,
 	}
+}
+
+// inline 让工具输出遵守模型可承受的长度上限；超限部分的全文落在工作区里，不丢。
+func (r *registryImpl) inline(tool, output string) string {
+	return inlineOutput(r.workDir, tool, output)
 }
 
 func truncate(s string, max int) string {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
@@ -175,7 +176,7 @@ func (s *Session) AppendAssistantMessage(m schema.Message, phase string) error {
 }
 
 // AppendAssistantError 记录一次失败的模型调用。
-func (s *Session) AppendAssistantError(turn int, phase, errorKind, message string) error {
+func (s *Session) AppendAssistantError(turn int, phase string, errorKind errkind.Kind, message string) error {
 	return s.append(TypeAssistantError, AssistantError{
 		Turn:      turn,
 		Phase:     phase,
@@ -191,6 +192,7 @@ func (s *Session) AppendToolResult(res schema.ToolResult, name string, durationM
 		Name:       name,
 		Output:     res.Output,
 		IsError:    res.IsError,
+		ErrorKind:  res.ErrorKind,
 		DurationMS: durationMS,
 	})
 }

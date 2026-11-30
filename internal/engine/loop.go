@@ -9,6 +9,7 @@ import (
 	"time"
 
 	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -26,6 +27,10 @@ const historyWindow = 20
 // ErrMaxTurnsExceeded 表示主循环耗尽轮数仍未自然结束（模型仍在请求工具）。
 var ErrMaxTurnsExceeded = errors.New("达到最大轮数上限")
 
+// ErrBudgetExceeded 表示 token 或墙钟预算耗尽。轮数是第三道闸，
+// 它有自己的错误值 ErrMaxTurnsExceeded：两种中止的处置不同，混成一个值就分不清了。
+var ErrBudgetExceeded = errors.New("预算耗尽")
+
 // EngineOption 在构造时调整引擎参数，保持既有的四参数调用方式不变。
 type EngineOption func(*AgentEngine)
 
@@ -38,12 +43,34 @@ func WithMaxTurns(n int) EngineOption {
 	}
 }
 
+// WithMaxTokens 设置会话累计 token 上限（输入 + 输出，续跑时含历史）。
+// 非正数表示不限。判据是「已发生的用量」，因此只在作出下一轮请求前检查。
+func WithMaxTokens(n int) EngineOption {
+	return func(e *AgentEngine) {
+		if n > 0 {
+			e.maxTokens = n
+		}
+	}
+}
+
+// WithMaxDuration 设置本次 Run 的墙钟上限；非正数表示不限。
+// 到点后当前轮被取消，下一轮开始前按 budget 结束。
+func WithMaxDuration(d time.Duration) EngineOption {
+	return func(e *AgentEngine) {
+		if d > 0 {
+			e.maxDuration = d
+		}
+	}
+}
+
 type AgentEngine struct {
 	provider       provider.LLMProvider
 	registry       tools.Registry
 	EnableThinking bool
 	PlanMode       bool
 	maxTurns       int
+	maxTokens      int
+	maxDuration    time.Duration
 	compactor      *ctxpkg.Compactor
 	recovery       *ctxpkg.RecoveryManager
 	injector       *ReminderInjector // 【新增】提醒注入器
@@ -69,10 +96,18 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking boo
 // Run 执行一次任务：用户消息进日志，之后每一轮都从日志派生上下文。
 // 会话可以续跑——已写下的事件不重写，轮次接着编号。
 //
-// 结束原因写进 session/end：model_stopped / max_turns / error。
-// budget 要等阶段 B 的三闸预算接入后才会出现。
+// 结束原因写进 session/end：model_stopped / max_turns / error / budget。
+// 三闸（轮数、token、墙钟）各自回答一个「为什么停」，不合并成一个通用超时。
 func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessage string, reporter Reporter) error {
 	log.Printf("[Engine] 唤醒会话 [%s]，锁定工作区: %s (PlanMode: %v)\n", sess.ID, sess.WorkDir, e.PlanMode)
+
+	// 墙钟闸用 context 表达：到点后正在跑的模型调用与工具一起被取消，
+	// 不会出现「预算已耗尽但仍在执行命令」的窗口。
+	if e.maxDuration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.maxDuration)
+		defer cancel()
+	}
 
 	// 【埋点 1】：开启 Root Span，记录整个任务的生命周期
 	ctx, rootSpan := observability.StartSpan(ctx, "Agent.Run")
@@ -98,6 +133,18 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 	}
 
 	for used := 1; ; used++ {
+		budget, spentErr := e.budgetSpent(ctx, sess)
+		if spentErr != nil {
+			return spentErr
+		}
+		if budget != "" {
+			log.Printf("[Engine] ⛔️ %s，任务中止\n", budget)
+			if _, err := sess.AppendSessionEnd(session.ReasonBudget); err != nil {
+				return err
+			}
+			return fmt.Errorf("%w：%s", ErrBudgetExceeded, budget)
+		}
+
 		if used > e.maxTurns {
 			log.Printf("[Engine] ⛔️ 已达轮数上限 %d，任务中止\n", e.maxTurns)
 			if _, err := sess.AppendSessionEnd(session.ReasonMaxTurns); err != nil {
@@ -118,6 +165,15 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 		}
 		finished, err := e.runTurn(ctx, sess, reporter, turn)
 		if err != nil {
+			// 预算到点会把当前轮取消，报上来的错误是「被取消」；真正的原因是预算，
+			// 结束原因要按预算写，否则一次可控的中止会被归成崩溃。
+			if budget, spentErr := e.budgetSpent(ctx, sess); spentErr == nil && budget != "" {
+				log.Printf("[Engine] ⛔️ %s，任务中止\n", budget)
+				if _, endErr := sess.AppendSessionEnd(session.ReasonBudget); endErr != nil {
+					return endErr
+				}
+				return fmt.Errorf("%w：%s；最后一轮失败于 %v", ErrBudgetExceeded, budget, err)
+			}
 			if _, endErr := sess.AppendSessionEnd(session.ReasonError); endErr != nil {
 				log.Printf("[Engine] 记录 session/end 失败: %v\n", endErr)
 			}
@@ -172,7 +228,7 @@ func (e *AgentEngine) runTurn(
 		thinkSpan.EndSpan()
 
 		if thinkErr != nil {
-			return false, e.failTurn(sess, turn, session.PhaseThinking, thinkErr)
+			return false, e.failTurn(turnCtx, sess, turn, session.PhaseThinking, thinkErr)
 		}
 		thinkingUsage = thinkResp.Usage
 		if thinkResp.Content != "" {
@@ -199,7 +255,7 @@ func (e *AgentEngine) runTurn(
 	actSpan.EndSpan()
 
 	if err != nil {
-		return false, e.failTurn(sess, turn, session.PhaseAction, err)
+		return false, e.failTurn(turnCtx, sess, turn, session.PhaseAction, err)
 	}
 	if thinkingUsage != nil {
 		actionResp.Usage = mergeUsage(actionResp.Usage, thinkingUsage)
@@ -263,6 +319,7 @@ func (e *AgentEngine) runTurn(
 				ToolCallID: result.ToolCallID,
 				Output:     finalOutput,
 				IsError:    result.IsError,
+				ErrorKind:  result.ErrorKind,
 			}
 			record(final, call.Name, durationMS)
 
@@ -308,15 +365,45 @@ func (e *AgentEngine) runTurn(
 }
 
 // failTurn 记录一次失败的模型调用并结束本轮。
-// error_kind 留空是阶段 A 的已知缺口：闭集与分类在阶段 B 接到工具契约上。
-func (e *AgentEngine) failTurn(sess *session.Session, turn int, phase string, cause error) error {
-	if err := sess.AppendAssistantError(turn, phase, "", cause.Error()); err != nil {
+// 失败由预算到点造成时，turn/end 写 budget 而不是 error：同一个事实只有一种解释。
+func (e *AgentEngine) failTurn(ctx context.Context, sess *session.Session, turn int, phase string, cause error) error {
+	kind := errkind.Of(cause)
+	if !kind.Valid() {
+		kind = errkind.Internal
+	}
+	if err := sess.AppendAssistantError(turn, phase, kind, cause.Error()); err != nil {
 		return err
 	}
-	if err := e.endTurn(sess, turn, session.ReasonError); err != nil {
+	reason := session.ReasonError
+	budget, spentErr := e.budgetSpent(ctx, sess)
+	if spentErr != nil {
+		log.Printf("[Engine] 读取预算状态失败，本轮按普通错误收尾: %v\n", spentErr)
+	}
+	if budget != "" {
+		reason = session.ReasonBudget
+	}
+	if err := e.endTurn(sess, turn, reason); err != nil {
 		return err
 	}
 	return fmt.Errorf("%s 阶段失败: %w", phase, cause)
+}
+
+// budgetSpent 报告 token 或墙钟预算是否已耗尽。耗尽时返回可直接展示的原因，
+// 未耗尽返回空串；读取用量失败如实返回，不当作未超支——那会让预算在日志损坏时静默失效。
+func (e *AgentEngine) budgetSpent(ctx context.Context, sess *session.Session) (string, error) {
+	if e.maxDuration > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Sprintf("墙钟预算 %s 已耗尽", e.maxDuration), nil
+	}
+	if e.maxTokens > 0 {
+		usage, err := sess.Usage()
+		if err != nil {
+			return "", err
+		}
+		if used := usage.PromptTokens + usage.CompletionTokens; used >= e.maxTokens {
+			return fmt.Sprintf("token 预算 %d 已用完（累计 %d）", e.maxTokens, used), nil
+		}
+	}
+	return "", nil
 }
 
 // endTurn 写入 turn/end 并返回 nil，让调用处保持「记录失败才算失败」。

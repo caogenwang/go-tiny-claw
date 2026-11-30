@@ -102,11 +102,42 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 | I4 | `TestSessionEndReasons`（`continue`、`continue`、`model_stopped`，且 `session/end` 之前必有 `turn/end`） |
 | I7 | `TestLogOpenRecoversTail`（尾部残片被截掉，续写后 seq 仍连续）、`TestResumeContinuesTurns`（续跑接着编号，历史不丢） |
 
+## 阶段 B 的改动（2026-11-30）
+
+三件事：失败有分类、长输出不丢、长任务有闸。
+
+| 文件 | 改动 | 为什么 |
+|---|---|---|
+| `internal/errkind`（新增） | 失败分类闭集（11 个取值）与携带分类的 `Error`；`Of` 把未分类错误归为 `internal` | I3 的前提；文本匹配不可靠，分类必须随错误对象走 |
+| `internal/provider/classify.go`（新增） | provider 错误按 HTTP 状态码分类；400 再看文本识别「上下文超长」 | 各家都用 400 表达多种含义，状态码优先、文本兜底 |
+| `internal/tools/{paths,read_file,write_file,edit_file,bash}.go` | 每种失败路径贴分类：参数→`invalid_args`、越界→`denied`、文件系统→`not_found`/`denied`、非零退出→`exit_code`、超时→`timeout` | 工具是失败的主要产地，分类在产生处贴最准确 |
+| `internal/tools/registry.go` | 结果统一带 `ErrorKind`；未分类错误落 `internal`；输出超过 8000 字节时落盘 | 执行层是唯一收敛点，新增工具自动继承这两条 |
+| `internal/tools/spill.go`（新增） | 预览按字符边界截断，全文写 `.claw/outputs/<工具>-*.txt`，回路径与 `sed` 提示；落盘失败写进回给模型的文本 | 原来的 8KB 截断会静默丢内容，模型以为预览就是全文 |
+| `internal/engine/loop.go` | `WithMaxTokens`、`WithMaxDuration`、`ErrBudgetExceeded`；预算到点时 `turn/end` 与 `session/end` 都写 `budget` | U4；可控中止不能被归成崩溃 |
+| `cmd/claw` | `-max-turns`、`-max-tokens`、`-max-seconds`；中止与崩溃分开收尾 | 预算必须能从命令行设定，否则等于没有 |
+| `internal/session/derive.go` | 读取时校验：失败结果必须有闭集内的分类，成功结果不得带分类，`assistant/error` 同样校验 | I3 在读取侧兜底，写错的事件立刻暴露 |
+
+**`canceled` 是新增的第 11 个取值**：超时可以重试，主动终止不能，混成一个值会让重试策略必然出错。
+
+### 验收记录
+
+```text
+gofmt -l .            → 无输出
+go vet ./...          → 通过
+go test -race ./...   → 全部通过（60 个顶层测试，89 个含子测试）
+go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-instruct-mlx
+                      → 1/3，与阶段 A 持平（001 通过；002 撞轮数上限；003 产物 1 字节）
+```
+
+| 不变量 | 证据 |
+|---|---|
+| I3 | `internal/errkind/errkind_test.go`（闭集完整性、`Of` 的包装穿透与兜底）、`internal/tools/errkind_test.go`（每个工具每种分类至少一例）、`internal/session/derive_test.go`（读取时拒绝空分类、集外分类、成功结果带分类） |
+| I4 | `TestRunStopsAtTokenBudget`（累计用量到线 → `budget`）、`TestRunStopsAtWallClockBudget`（到点 → `turn/end` 与 `session/end` 都写 `budget`，失败调用记为 `timeout`） |
+
 ## 阶段 0 之后仍未解决的观测缺口
 
 这些不是 bug，是后续阶段的输入，记在这里避免被当成遗漏：
 
 - trace 里没有 `compact` / `approval.wait` / `provider.retry` 节点（阶段 7）
 - 日志无关联 ID，并发任务的工具输出交错后无法归因（阶段 7）
-- 失败只有 `IsError` 一个布尔，没有分类（阶段 2）
 - 没有任何 eval，`internal/eval` 仍只有 exit code 一个断言（阶段 2 起建，阶段 6 扩展）

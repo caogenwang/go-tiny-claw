@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 )
 
 // ResolveInWorkDir 把模型给出的相对路径解析为 workDir 内的绝对路径。
@@ -16,24 +18,24 @@ import (
 // 返回的路径一定位于 workDir 之内；目标及其父目录尚不存在时不报错，交由调用方创建。
 func ResolveInWorkDir(workDir, p string) (string, error) {
 	if strings.TrimSpace(p) == "" {
-		return "", fmt.Errorf("路径不能为空")
+		return "", errkind.Errorf(errkind.InvalidArgs, "路径不能为空")
 	}
 	if filepath.IsAbs(p) {
-		return "", fmt.Errorf("只接受相对工作区的路径，收到绝对路径: %s", p)
+		return "", errkind.Errorf(errkind.InvalidArgs, "只接受相对工作区的路径，收到绝对路径: %s", p)
 	}
 
 	root, err := filepath.Abs(workDir)
 	if err != nil {
-		return "", fmt.Errorf("解析工作区路径失败: %w", err)
+		return "", errkind.Wrap(errkind.Internal, fmt.Errorf("解析工作区路径失败: %w", err))
 	}
 	full := filepath.Join(root, p)
 
 	rel, err := filepath.Rel(root, full)
 	if err != nil {
-		return "", fmt.Errorf("路径无法映射到工作区: %s", p)
+		return "", errkind.Errorf(errkind.InvalidArgs, "路径无法映射到工作区: %s", p)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("路径越出工作区，已拒绝: %s", p)
+		return "", errkind.Errorf(errkind.Denied, "路径越出工作区，已拒绝: %s", p)
 	}
 
 	if err := rejectSymlinkComponent(root, rel); err != nil {
@@ -57,7 +59,7 @@ func rejectSymlinkComponent(root, rel string) error {
 			return nil
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("路径包含符号链接，已拒绝: %s", rel)
+			return errkind.Errorf(errkind.Denied, "路径包含符号链接，已拒绝: %s", rel)
 		}
 	}
 	return nil

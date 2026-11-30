@@ -154,7 +154,7 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 	trackedProvider := observability.NewCostTracker(b.llm, b.modelName)
 	counter := &countingProvider{next: trackedProvider}
 
-	registry := &countingRegistry{Registry: tools.NewRegistry()}
+	registry := &countingRegistry{Registry: tools.NewRegistry(workDir)}
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewWriteFileTool(workDir))
 	registry.Register(tools.NewBashTool(workDir))

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
@@ -46,7 +47,7 @@ type readFileArgs struct {
 func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var input readFileArgs
 	if err := json.Unmarshal(args, &input); err != nil {
-		return "", fmt.Errorf("参数解析失败: %w", err)
+		return "", errkind.Wrap(errkind.InvalidArgs, fmt.Errorf("参数解析失败: %w", err))
 	}
 
 	fullPath, err := ResolveInWorkDir(t.workDir, input.Path)
@@ -56,20 +57,15 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 
 	file, err := os.Open(fullPath)
 	if err != nil {
-		return "", fmt.Errorf("打开文件失败: %w", err)
+		return "", errkind.Wrap(errkind.KindFS(err), fmt.Errorf("打开文件失败: %w", err))
 	}
 	defer file.Close()
 
 	content, err := io.ReadAll(file)
 	if err != nil {
-		return "", fmt.Errorf("读取文件内容失败: %w", err)
+		return "", errkind.Wrap(errkind.Internal, fmt.Errorf("读取文件内容失败: %w", err))
 	}
 
-	const maxLen = 8000
-	if len(content) > maxLen {
-		truncatedMsg := fmt.Sprintf("%s\n\n...[由于内容过长，已被系统截断至前 %d 字节]...", string(content[:maxLen]), maxLen)
-		return truncatedMsg, nil
-	}
-
+	// 长度上限由 registry 统一处理：超限部分落盘，只回预览与路径。
 	return string(content), nil
 }

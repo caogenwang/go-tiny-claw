@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
@@ -56,7 +57,7 @@ type editFileArgs struct {
 func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var input editFileArgs
 	if err := json.Unmarshal(args, &input); err != nil {
-		return "", fmt.Errorf("参数解析失败: %w", err)
+		return "", errkind.Wrap(errkind.InvalidArgs, fmt.Errorf("参数解析失败: %w", err))
 	}
 
 	fullPath, err := ResolveInWorkDir(t.workDir, input.Path)
@@ -66,7 +67,7 @@ func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 
 	contentBytes, err := os.ReadFile(fullPath)
 	if err != nil {
-		return "", fmt.Errorf("读取文件失败，请确认路径是否正确: %w", err)
+		return "", errkind.Wrap(errkind.KindFS(err), fmt.Errorf("读取文件失败，请确认路径是否正确: %w", err))
 	}
 	originalContent := string(contentBytes)
 
@@ -76,7 +77,7 @@ func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	}
 
 	if err := os.WriteFile(fullPath, []byte(newContent), 0644); err != nil {
-		return "", fmt.Errorf("写回文件失败: %w", err)
+		return "", errkind.Wrap(errkind.KindFS(err), fmt.Errorf("写回文件失败: %w", err))
 	}
 
 	return fmt.Sprintf("✅ 成功修改文件: %s", input.Path), nil
@@ -89,7 +90,7 @@ func fuzzyReplace(originalContent, oldText, newText string) (string, error) {
 		return strings.Replace(originalContent, oldText, newText, 1), nil
 	}
 	if count > 1 {
-		return "", fmt.Errorf("old_text 匹配到了 %d 处，请提供更多的上下文代码以确保唯一性", count)
+		return "", errkind.Errorf(errkind.InvalidArgs, "old_text 匹配到了 %d 处，请提供更多的上下文代码以确保唯一性", count)
 	}
 
 	// L2: 换行符归一化
@@ -119,7 +120,7 @@ func lineByLineReplace(content, oldText, newText string) (string, error) {
 	oldLines := strings.Split(strings.TrimSpace(oldText), "\n")
 
 	if len(oldLines) == 0 || len(contentLines) < len(oldLines) {
-		return "", fmt.Errorf("找不到该代码片段")
+		return "", errkind.Errorf(errkind.InvalidArgs, "找不到该代码片段")
 	}
 
 	for i := range oldLines {
@@ -147,10 +148,10 @@ func lineByLineReplace(content, oldText, newText string) (string, error) {
 	}
 
 	if matchCount == 0 {
-		return "", fmt.Errorf("在文件中未找到 old_text，请检查内容和缩进")
+		return "", errkind.Errorf(errkind.InvalidArgs, "在文件中未找到 old_text，请检查内容和缩进")
 	}
 	if matchCount > 1 {
-		return "", fmt.Errorf("模糊匹配到了 %d 处代码，请提供更多上下文以定位", matchCount)
+		return "", errkind.Errorf(errkind.InvalidArgs, "模糊匹配到了 %d 处代码，请提供更多上下文以定位", matchCount)
 	}
 
 	var newContentLines []string

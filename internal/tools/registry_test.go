@@ -27,7 +27,7 @@ func (s *stubTool) Execute(context.Context, json.RawMessage) (string, error) {
 }
 
 func TestRegistryToolOrderIsStable(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry(t.TempDir())
 	for _, name := range []string{"read_file", "bash", "write_file", "edit_file"} {
 		r.Register(&stubTool{name: name})
 	}
@@ -47,7 +47,7 @@ func TestRegistryToolOrderIsStable(t *testing.T) {
 }
 
 func TestRegistryReRegisterKeepsOrder(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry(t.TempDir())
 	r.Register(&stubTool{name: "a"})
 	r.Register(&stubTool{name: "b"})
 	r.Register(&stubTool{name: "a"}) // 覆盖，不应重复占位
@@ -59,7 +59,7 @@ func TestRegistryReRegisterKeepsOrder(t *testing.T) {
 }
 
 func TestRegistryUnknownTool(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry(t.TempDir())
 	res := r.Execute(context.Background(), schema.ToolCall{ID: "1", Name: "nope"})
 	if !res.IsError {
 		t.Fatal("调用未注册的工具应返回 IsError")
@@ -67,7 +67,7 @@ func TestRegistryUnknownTool(t *testing.T) {
 }
 
 func TestRegistryMiddlewareReject(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry(t.TempDir())
 	r.Register(&stubTool{name: "danger", output: "不该被执行"})
 	r.Use(func(context.Context, schema.ToolCall) (bool, string) {
 		return false, "测试拦截"
@@ -85,7 +85,7 @@ func TestRegistryMiddlewareReject(t *testing.T) {
 // 工具返回 error 时，已捕获的输出（如 stderr）必须一并交给模型，
 // 否则模型只看到"命令失败"，无法据此修正。
 func TestRegistryPreservesOutputOnError(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry(t.TempDir())
 	r.Register(&stubTool{
 		name:   "bash",
 		output: "bash: foo: command not found",

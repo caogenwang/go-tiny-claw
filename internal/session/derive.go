@@ -129,11 +129,20 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
 			}
+			if !d.ErrorKind.Valid() {
+				return nil, fmt.Errorf("第 %d 条事件：模型调用失败的 error_kind 非法（%q）", ev.Seq, d.ErrorKind)
+			}
 
 		case TypeToolResult:
 			var d ToolResult
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
+			}
+			if !d.IsError && d.ErrorKind != "" {
+				return nil, fmt.Errorf("第 %d 条事件：成功的工具结果带有 error_kind（%q）", ev.Seq, d.ErrorKind)
+			}
+			if d.IsError && !d.ErrorKind.Valid() {
+				return nil, fmt.Errorf("第 %d 条事件：工具结果 %q 的 error_kind 非法（%q）", ev.Seq, d.CallID, d.ErrorKind)
 			}
 			if !pendingIDs[d.CallID] {
 				if known[d.CallID] {
@@ -164,11 +173,17 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
 			}
+			if !validTurnReason(d.Reason) {
+				return nil, fmt.Errorf("第 %d 条事件：turn/end 的 reason 非法（%q）", ev.Seq, d.Reason)
+			}
 
 		case TypeSessionEnd:
 			var d SessionEnd
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
+			}
+			if !validSessionReason(d.Reason) {
+				return nil, fmt.Errorf("第 %d 条事件：session/end 的 reason 非法（%q）", ev.Seq, d.Reason)
 			}
 
 		default:

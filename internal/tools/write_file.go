@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
@@ -51,7 +52,7 @@ type writeFileArgs struct {
 func (t *WriteFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var input writeFileArgs
 	if err := json.Unmarshal(args, &input); err != nil {
-		return "", fmt.Errorf("参数解析失败: %w", err)
+		return "", errkind.Wrap(errkind.InvalidArgs, fmt.Errorf("参数解析失败: %w", err))
 	}
 
 	fullPath, err := ResolveInWorkDir(t.workDir, input.Path)
@@ -60,12 +61,12 @@ func (t *WriteFileTool) Execute(ctx context.Context, args json.RawMessage) (stri
 	}
 
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
-		return "", fmt.Errorf("创建父目录失败: %w", err)
+		return "", errkind.Wrap(errkind.KindFS(err), fmt.Errorf("创建父目录失败: %w", err))
 	}
 
 	err = os.WriteFile(fullPath, []byte(input.Content), 0644)
 	if err != nil {
-		return "", fmt.Errorf("写入文件失败: %w", err)
+		return "", errkind.Wrap(errkind.KindFS(err), fmt.Errorf("写入文件失败: %w", err))
 	}
 
 	return fmt.Sprintf("成功将内容写入到文件: %s", input.Path), nil

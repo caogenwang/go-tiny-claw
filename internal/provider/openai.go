@@ -3,9 +3,9 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -121,10 +121,10 @@ func (p *OpenAIProvider) Generate(ctx context.Context, msgs []schema.Message, av
 
 	resp, err := p.client.Chat.Completions.New(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("OpenAI/Zhipu API 请求失败: %w", err)
+		return nil, errkind.Errorf(Classify(err), "OpenAI/Zhipu API 请求失败: %w", err)
 	}
 	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("API 返回了空的 Choices")
+		return nil, errkind.Errorf(errkind.Internal, "API 返回了空的 Choices")
 	}
 
 	choice := resp.Choices[0].Message

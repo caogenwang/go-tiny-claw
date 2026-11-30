@@ -95,7 +95,7 @@ func TestBashRejectsBadArgs(t *testing.T) {
 // 端到端：bash 失败必须经由 Registry 变成 IsError，并带着 stderr 回到模型。
 func TestBashFailureThroughRegistry(t *testing.T) {
 	root := t.TempDir()
-	r := NewRegistry()
+	r := NewRegistry(t.TempDir())
 	r.Register(NewBashTool(root))
 
 	res := r.Execute(context.Background(), schema.ToolCall{

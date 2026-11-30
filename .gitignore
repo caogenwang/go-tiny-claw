@@ -6,6 +6,10 @@
 .claw/sessions/
 **/.claw/sessions/
 
+# 超长工具输出的全文（internal/tools/spill.go）。属于工作区产物，不提交。
+.claw/outputs/
+**/.claw/outputs/
+
 # 评测运行时创建的工作区（internal/eval 每条 case 一个 <ID>_<unix> 目录）。
 # 放在 _bench/ 下是因为 go 工具链忽略下划线开头的目录：用例产物里可能有编译不过的 Go 文件，
 # 不能让它们进入 go build ./... 的扫描范围。

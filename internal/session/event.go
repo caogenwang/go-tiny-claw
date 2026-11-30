@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 )
 
 // FormatVersion 是事件格式的版本，写在 session/start 里。
@@ -37,6 +39,22 @@ const (
 	ReasonError        = "error"
 	ReasonBudget       = "budget"
 )
+
+// validTurnReason 报告 r 能否作为 turn/end 的原因：注意它多一个 continue。
+func validTurnReason(r string) bool {
+	return r == ReasonContinue || validSessionReason(r)
+}
+
+// validSessionReason 报告 r 能否作为 session/end 的原因：只有四个终止值。
+// continue 不是终止原因——「这一轮还要继续」不能回答「任务为什么结束」。
+func validSessionReason(r string) bool {
+	switch r {
+	case ReasonModelStopped, ReasonMaxTurns, ReasonError, ReasonBudget:
+		return true
+	default:
+		return false
+	}
+}
 
 // 模型调用的两个阶段。两段都到达下一次请求，因此都要记事件。
 const (
@@ -105,20 +123,20 @@ type AssistantMessage struct {
 
 // AssistantError 记录一次失败的模型调用。失败不是回复，因此独立成事件。
 type AssistantError struct {
-	Turn      int    `json:"turn"`
-	Phase     string `json:"phase"` // thinking | action
-	ErrorKind string `json:"error_kind"`
-	Error     string `json:"error"`
+	Turn      int          `json:"turn"`
+	Phase     string       `json:"phase"` // thinking | action
+	ErrorKind errkind.Kind `json:"error_kind"`
+	Error     string       `json:"error"`
 }
 
 // ToolResult 是单次工具执行的结论，自带 name 以便单独统计。
 type ToolResult struct {
-	CallID     string `json:"call_id"`
-	Name       string `json:"name"`
-	Output     string `json:"output"`
-	IsError    bool   `json:"is_error"`
-	ErrorKind  string `json:"error_kind"`
-	DurationMS int64  `json:"duration_ms"`
+	CallID     string       `json:"call_id"`
+	Name       string       `json:"name"`
+	Output     string       `json:"output"`
+	IsError    bool         `json:"is_error"`
+	ErrorKind  errkind.Kind `json:"error_kind"`
+	DurationMS int64        `json:"duration_ms"`
 }
 
 // PolicyDecision 记录一次策略判定，仅用于投影。
