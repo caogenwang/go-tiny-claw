@@ -76,7 +76,7 @@ func (r *slowRegistry) Execute(_ context.Context, call schema.ToolCall) schema.T
 
 func TestRunStopsAtMaxTurns(t *testing.T) {
 	sess := newTestSession(t, "test-max-turns")
-	eng := NewAgentEngine(&scriptedProvider{toolTurns: 100}, &slowRegistry{}, false, false, WithMaxTurns(3))
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 100}, &slowRegistry{}, false, WithMaxTurns(3))
 
 	err := eng.Run(context.Background(), sess, "测试任务", nil)
 	if !errors.Is(err, ErrMaxTurnsExceeded) {
@@ -86,7 +86,7 @@ func TestRunStopsAtMaxTurns(t *testing.T) {
 
 func TestRunFinishesWhenModelStopsCallingTools(t *testing.T) {
 	sess := newTestSession(t, "test-clean-exit")
-	eng := NewAgentEngine(&scriptedProvider{toolTurns: 2}, &slowRegistry{}, false, false)
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 2}, &slowRegistry{}, false)
 
 	if err := eng.Run(context.Background(), sess, "测试任务", nil); err != nil {
 		t.Fatalf("期望正常结束，实际报错: %v", err)
@@ -98,7 +98,7 @@ func TestRunFinishesWhenModelStopsCallingTools(t *testing.T) {
 func TestTurnSpansCoverOnlyTheirOwnTurn(t *testing.T) {
 	sess := newTestSession(t, "test-turn-spans")
 	const perTurn = 40 * time.Millisecond
-	eng := NewAgentEngine(&scriptedProvider{toolTurns: 3}, &slowRegistry{delay: perTurn}, false, false)
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 3}, &slowRegistry{delay: perTurn}, false)
 
 	if err := eng.Run(context.Background(), sess, "测试任务", nil); err != nil {
 		t.Fatalf("期望正常结束，实际报错: %v", err)
@@ -169,7 +169,7 @@ func (p *recordingProvider) Generate(ctx context.Context, msgs []schema.Message,
 func TestRequestsMatchDerivedContext(t *testing.T) {
 	sess := newTestSession(t, "test-i1")
 	provider := &recordingProvider{inner: &scriptedProvider{toolTurns: 2}}
-	eng := NewAgentEngine(provider, &slowRegistry{}, false, false)
+	eng := NewAgentEngine(provider, &slowRegistry{}, false)
 
 	if err := eng.Run(context.Background(), sess, "测试任务", nil); err != nil {
 		t.Fatalf("期望正常结束，实际报错: %v", err)
@@ -212,7 +212,7 @@ func TestRequestsMatchDerivedContext(t *testing.T) {
 // TestSessionEndReasons I4：每次结束都要能说出原因，且结束前有 turn/end。
 func TestSessionEndReasons(t *testing.T) {
 	sess := newTestSession(t, "test-i4")
-	eng := NewAgentEngine(&scriptedProvider{toolTurns: 2}, &slowRegistry{}, false, false)
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 2}, &slowRegistry{}, false)
 	if err := eng.Run(context.Background(), sess, "测试任务", nil); err != nil {
 		t.Fatalf("期望正常结束，实际报错: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestResumeContinuesTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建会话: %v", err)
 	}
-	eng := NewAgentEngine(&scriptedProvider{toolTurns: 100}, &slowRegistry{}, false, false, WithMaxTurns(2))
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 100}, &slowRegistry{}, false, WithMaxTurns(2))
 	if err := eng.Run(context.Background(), first, "第一段任务", nil); !errors.Is(err, ErrMaxTurnsExceeded) {
 		t.Fatalf("期望轮数耗尽，实际: %v", err)
 	}
@@ -281,7 +281,7 @@ func TestResumeContinuesTurns(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = resumed.Close() })
 
-	eng = NewAgentEngine(&scriptedProvider{toolTurns: 0}, &slowRegistry{}, false, false)
+	eng = NewAgentEngine(&scriptedProvider{toolTurns: 0}, &slowRegistry{}, false)
 	if err := eng.Run(context.Background(), resumed, "第二段任务", nil); err != nil {
 		t.Fatalf("续跑期望正常结束，实际: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestRunStopsAtTokenBudget(t *testing.T) {
 		scriptedProvider: scriptedProvider{toolTurns: 100},
 		usage:            schema.Usage{PromptTokens: 400, CompletionTokens: 100},
 	}
-	eng := NewAgentEngine(p, &slowRegistry{}, false, false, WithMaxTokens(1000))
+	eng := NewAgentEngine(p, &slowRegistry{}, false, WithMaxTokens(1000))
 
 	err := eng.Run(context.Background(), sess, "测试任务", nil)
 	if !errors.Is(err, ErrBudgetExceeded) {
@@ -378,7 +378,7 @@ func TestRunStopsAtTokenBudget(t *testing.T) {
 // 失败的那次调用按 I3 记为 timeout（是到点，不是崩溃）。
 func TestRunStopsAtWallClockBudget(t *testing.T) {
 	sess := newTestSession(t, "test-wallclock-budget")
-	eng := NewAgentEngine(&blockingProvider{delay: 5 * time.Second}, &slowRegistry{}, false, false,
+	eng := NewAgentEngine(&blockingProvider{delay: 5 * time.Second}, &slowRegistry{}, false,
 		WithMaxDuration(50*time.Millisecond))
 
 	err := eng.Run(context.Background(), sess, "测试任务", nil)
@@ -443,7 +443,7 @@ func TestDefaultPolicyDeniesSideEffectTools(t *testing.T) {
 		"read_file":  {},
 	}}
 
-	eng := NewAgentEngine(&scriptedProvider{toolTurns: 1, toolName: "write_file"}, r, false, false)
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 1, toolName: "write_file"}, r, false)
 	if err := eng.Run(context.Background(), sess, "写个文件", nil); err != nil {
 		t.Fatalf("工具被拒不是任务失败，不应报错: %v", err)
 	}
@@ -512,7 +512,7 @@ func TestPolicyGrantsAndReadOnlyDefaults(t *testing.T) {
 			if tc.policy != nil {
 				opts = append(opts, tc.policy)
 			}
-			eng := NewAgentEngine(&scriptedProvider{toolTurns: 1, toolName: tc.tool}, r, false, false, opts...)
+			eng := NewAgentEngine(&scriptedProvider{toolTurns: 1, toolName: tc.tool}, r, false, opts...)
 			if err := eng.Run(context.Background(), sess, "测试任务", nil); err != nil {
 				t.Fatalf("运行失败: %v", err)
 			}

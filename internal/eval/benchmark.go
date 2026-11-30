@@ -7,11 +7,12 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/caogenwang/go-tiny-claw/internal/business"
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
+	"github.com/caogenwang/go-tiny-claw/internal/harness"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
@@ -60,6 +61,22 @@ type BenchmarkRunner struct {
 // NewBenchmarkRunner 接收任意 provider，因此同一套用例可以在本地模型与云端模型上跑出可比的结果。
 func NewBenchmarkRunner(llm provider.LLMProvider, model string) *BenchmarkRunner {
 	return &BenchmarkRunner{llm: llm, modelName: model}
+}
+
+// benchBusiness 是跑分业务：用例要在沙箱目录里写文件、执行命令，因此显式授予全部权限。
+func benchBusiness() business.Business {
+	return business.Business{
+		Name: "bench",
+		Tools: func(workDir string) []tools.BaseTool {
+			return []tools.BaseTool{
+				tools.NewReadFileTool(workDir),
+				tools.NewWriteFileTool(workDir),
+				tools.NewBashTool(workDir),
+				tools.NewEditFileTool(workDir),
+			}
+		},
+		Policy: policy.AllowAll,
+	}
 }
 
 // countingProvider 只统计调用次数，用于把「轮数」变成可观测的指标。
@@ -144,44 +161,39 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 		}
 	}
 
-	// 3. 组装具备打点能力 (Tracker) 的引擎
-	// 每条用例一份独立的事件日志，跑分失败时可以按日志回放定位
-	sess, err := session.Start(filepath.Join(workDir, ".claw", "sessions", tc.ID+".jsonl"), tc.ID, workDir, b.modelName)
-	if err != nil {
-		return TestResult{TestCaseID: tc.ID, Passed: false, Reason: ReasonError, ErrorMsg: fmt.Sprintf("创建会话失败: %v", err)}
+	// 3. 装配具备打点能力的运行：每条用例一份独立的事件日志，跑分失败时可以按日志回放定位
+	counter := &countingProvider{}
+	registry := &countingRegistry{}
+	res, err := harness.Run(ctx, benchBusiness(), harness.Options{
+		WorkDir:   workDir,
+		Model:     b.modelName,
+		Provider:  b.llm,
+		SessionID: tc.ID,
+		Prompt:    tc.TaskPrompt,
+		MaxTurns:  tc.MaxTurns,
+		WrapProvider: func(p provider.LLMProvider) provider.LLMProvider {
+			counter.next = p
+			return counter
+		},
+		WrapRegistry: func(r tools.Registry) tools.Registry {
+			registry.Registry = r
+			return registry
+		},
+	})
+	if res != nil {
+		defer res.Session.Close()
 	}
-	defer sess.Close()
-
-	trackedProvider := observability.NewCostTracker(b.llm, b.modelName)
-	counter := &countingProvider{next: trackedProvider}
-
-	registry := &countingRegistry{Registry: tools.NewRegistry(workDir)}
-	registry.Register(tools.NewReadFileTool(workDir))
-	registry.Register(tools.NewWriteFileTool(workDir))
-	registry.Register(tools.NewBashTool(workDir))
-	registry.Register(tools.NewEditFileTool(workDir))
-
-	// 跑分要在真实工作区里写文件、执行命令，因此显式授予全部权限。
-	opts := []engine.EngineOption{engine.WithPolicy(policy.AllowAll)}
-	if tc.MaxTurns > 0 {
-		opts = append(opts, engine.WithMaxTurns(tc.MaxTurns))
-	}
-	eng := engine.NewAgentEngine(counter, registry, false, false, opts...)
-
-	// 4. 让 Agent 开始干活
-	// 我们传入一个空的 reporter 屏蔽普通日志，防止刷屏
-	err = eng.Run(ctx, sess, tc.TaskPrompt, nil)
 	turns, toolCalls := counter.calls, registry.execs
 
-	usage, usageErr := sess.Usage()
-	if usageErr != nil {
-		log.Printf("[Bench] ⚠️ 用例 %s 读取用量失败: %v\n", tc.ID, usageErr)
+	var usage session.Usage
+	if res != nil {
+		usage = res.Usage
 	}
 	cost := observability.CostCNY(b.modelName, usage.PromptTokens, usage.CompletionTokens)
 
 	if err != nil {
 		reason, msg := ReasonError, fmt.Sprintf("Agent 崩溃: %v", err)
-		if errors.Is(err, engine.ErrMaxTurnsExceeded) {
+		if errors.Is(err, engine.ErrMaxTurnsExceeded) || errors.Is(err, engine.ErrBudgetExceeded) {
 			reason = ReasonMaxTurns
 			msg = fmt.Sprintf("轮数预算耗尽（%d 轮），任务未完成", turns)
 		}

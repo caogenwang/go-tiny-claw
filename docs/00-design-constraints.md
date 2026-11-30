@@ -179,9 +179,9 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 // 一个业务提供的全部内容。除此之外，业务代码不进入内核。
 type Business struct {
     Name   string
-    Tools  []tools.Tool     // 1. 这个业务能做什么
-    Prompt PromptLayers     // 2. 这个业务的分层提示，L0 由内核固定
-    Policy policy.Func      // 3. 这个业务允许什么
+    Tools  func(workDir string) []tools.BaseTool // 1. 这个业务能做什么
+    Prompt PromptLayers                          // 2. 这个业务的分层提示，L0 由内核固定
+    Policy policy.Func                           // 3. 这个业务允许什么；nil 时内核默认拒绝
 }
 
 // 三个可覆盖的层。L0（harness 身份与硬规则）不在其中，业务改不了。
@@ -194,9 +194,9 @@ type PromptLayers struct {
 
 | 注册点 | 边界规则 |
 |---|---|
-| `Tools` | 工具自带 schema、副作用声明、超时、输出上限；内核只负责调度与记录 |
+| `Tools` | 工具自带 schema 与副作用声明（`Spec()`）；超时与输出上限由内核统一施加，不逐工具配置 |
 | `Prompt` | 只提供**分层内容**，分层结构与拼接顺序由内核决定；业务不得控制 L0 身份层 |
-| `Policy` | 输入是一次调用，输出是 allow/deny/ask + 理由；不得读写会话以外的东西 |
+| `Policy` | 输入是一次调用（含调用 ID、工具副作用、原始参数），输出是 allow/deny/ask + 理由；不得读写会话以外的东西。`ask` 在审批通道接上前按拒绝处理 |
 
 **装配入口**：
 
@@ -204,7 +204,9 @@ type PromptLayers struct {
 func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 ```
 
-`Options` 只含运行参数（工作区、模型、预算、轮数上限、存储路径），不含业务语义。
+`Options` 只含运行参数（工作区、模型、预算、轮数上限、会话 ID、Reporter），不含业务语义；`WrapProvider` / `WrapRegistry` 只给评测加计数与打点用。
+
+**实现位置**：`internal/business`（三个注册点的类型）、`internal/policy`（判定与默认拒绝）、`internal/context/prompt.go`（L0 + 分层拼接）、`internal/harness`（装配与执行）。入口只需构造 `Business` 与 `Options`。
 
 ---
 
@@ -235,8 +237,8 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | `tools/{bash,read_file,write_file,edit_file}.go` | 410 | **保留实现**，改造契约 | 补 `ErrorKind`；bash 截断改按 rune + 全文落盘；`read_file` 的字节截断同样处理 |
 | `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 在阶段 5 接线 |
 | `context/session.go` | 96 | **已删除** | 阶段 A 完成：唯一的结构性改造，改成 `internal/session` 的事件日志 |
-| `context/composer.go` | 87 | **删除** → `PromptLayers` | 业务提示词写死在代码里，是"不可迁移"的典型 |
-| `context/skill.go` | 88 | **移出内核**，降级为 L2 的示例加载器 | 内核只认"L2 自由文本"，不认识"技能"这个概念 |
+| `context/composer.go` | 87 | **已删除** → `context/prompt.go` | 提示词写死在代码里是"不可迁移"的典型；现在只剩 L0 + 分层拼接，Plan Mode 正文移入 `cmd/claw` |
+| `context/skill.go` | 88 | **降级为示例加载器** | 内核不调用它；业务通过 `LoadProjectContext` 把 AGENTS.md 与技能放进 L3 |
 | `context/compactor.go` | 85 | **重写** | 按字符数触发不可解释；改为按 token + 保护锚点，压缩结果写事件 |
 | `context/recovery.go` | 58 | **删除** | 靠中文报错字符串匹配；`ErrorKind` 替代 |
 | `engine/loop.go` | 351 | **保留形状，重写实现** | 退出条件、并发工具、状态外化都对；消息组装移入 `DeriveMessages` |
@@ -245,8 +247,8 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | `engine/terminal_reporter.go` | 47 | **保留为示例订阅者** | 与上一条同改 |
 | `eval/benchmark.go` | 140 | **保留骨架**，扩断言 | 沙箱目录 + 校验脚本的机制在；补失败分类与 `MaxTurns` |
 | `observability/{trace,tracker}.go` | 143 | **重写** | 手埋 Span 改为从事件派生 |
-| `feishu/{bot,approval}.go` | 292 | **降级为示例连接器** | 审批属 policy，不属于 IM；飞书只是一个订阅者 + 一个 `Policy` 实现 |
-| `cmd/{claw,agentops,bench}/main.go` | 232 | **改为装配函数** | 三个入口正好验证注册点是否够用 |
+| `feishu/{bot,approval}.go` | 292 | **已降级为连接器** | 机器人只收发消息与上报；装配由注入的 factory 负责，审批变成 `cmd/agentops` 的 Policy |
+| `cmd/{claw,agentops,bench}/main.go` | 232 | **已改为装配函数** | 三个入口正好验证注册点是否够用；内核没有新增任何 `if business == ...` |
 
 关于复用率的准确说法：**现有 2721 行里约 1350 行能留下（50%）**；但新内核约 4000 行，所以**内核里只有约 35% 来自旧代码**，其余是事件日志、策略层、分层上下文这些当前完全不存在的东西。
 

@@ -1,0 +1,117 @@
+// Package harness 把业务、模型、工具与会话装配成一次可运行的任务。
+//
+// 它只做装配：不判断业务语义，也没有任何按业务分支的开关。
+// 入口（CLI、机器人、跑分）之间的差异全部体现在 business.Business 与 Options 里。
+package harness
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/business"
+	"github.com/caogenwang/go-tiny-claw/internal/engine"
+	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/provider"
+	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/tools"
+)
+
+// Options 只含运行参数，不含业务语义。
+type Options struct {
+	// WorkDir 是工具与文件系统边界所在的工作区。
+	WorkDir string
+	// Model 写进会话日志并用于计价。
+	Model string
+	// Provider 是底层模型实现，必填。
+	Provider provider.LLMProvider
+	// SessionID 相同即续跑同一份事件日志。
+	SessionID string
+	// Prompt 是本次交给 agent 的任务。
+	Prompt string
+	// Thinking 为真时先请求一次思考阶段。
+	Thinking bool
+	// Reporter 接收运行过程，可为 nil。
+	Reporter engine.Reporter
+	// MaxTurns/MaxTokens/MaxDuration 是三道预算，非正数表示不限（轮数除外，按引擎默认值）。
+	MaxTurns    int
+	MaxTokens   int
+	MaxDuration time.Duration
+	// OnSession 在会话打开后、任务开始前回调一次，用于展示会话路径与是否续跑。
+	OnSession func(sess *session.Session, resumed bool)
+	// WrapProvider 与 WrapRegistry 供评测在不改内核的前提下加计数与打点；为 nil 表示不包装。
+	WrapProvider func(provider.LLMProvider) provider.LLMProvider
+	WrapRegistry func(tools.Registry) tools.Registry
+}
+
+// Result 是一次运行的产物。Session 由调用方负责 Close。
+type Result struct {
+	Session *session.Session
+	// Resumed 表示复用了已有的事件日志。
+	Resumed bool
+	Usage   session.Usage
+}
+
+// Run 装配并执行一次任务。
+//
+// 业务未提供 Policy 时，引擎默认拒绝有副作用的工具——装配不会替业务放行。
+func Run(ctx context.Context, b business.Business, opts Options) (*Result, error) {
+	if opts.Provider == nil {
+		return nil, errors.New("组装失败：缺少 provider")
+	}
+	if opts.WorkDir == "" || opts.SessionID == "" {
+		return nil, errors.New("组装失败：缺少工作区或会话 ID")
+	}
+
+	sessPath := filepath.Join(opts.WorkDir, ".claw", "sessions", opts.SessionID+".jsonl")
+	sess, resumed, err := session.OpenOrStart(sessPath, opts.SessionID, opts.WorkDir, opts.Model)
+	if err != nil {
+		return nil, fmt.Errorf("打开会话失败: %w", err)
+	}
+
+	if opts.OnSession != nil {
+		opts.OnSession(sess, resumed)
+	}
+
+	registry := tools.NewRegistry(opts.WorkDir)
+	if opts.WrapRegistry != nil {
+		registry = opts.WrapRegistry(registry)
+	}
+	if b.Tools != nil {
+		for _, tool := range b.Tools(opts.WorkDir) {
+			registry.Register(tool)
+		}
+	}
+
+	var p provider.LLMProvider = observability.NewCostTracker(opts.Provider, opts.Model)
+	if opts.WrapProvider != nil {
+		p = opts.WrapProvider(p)
+	}
+
+	engineOpts := []engine.EngineOption{
+		engine.WithPrompt(b.Prompt),
+		// nil 策略不生效，引擎保留默认拒绝。
+		engine.WithPolicy(b.Policy),
+	}
+	if opts.MaxTurns > 0 {
+		engineOpts = append(engineOpts, engine.WithMaxTurns(opts.MaxTurns))
+	}
+	if opts.MaxTokens > 0 {
+		engineOpts = append(engineOpts, engine.WithMaxTokens(opts.MaxTokens))
+	}
+	if opts.MaxDuration > 0 {
+		engineOpts = append(engineOpts, engine.WithMaxDuration(opts.MaxDuration))
+	}
+
+	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)
+	runErr := eng.Run(ctx, sess, opts.Prompt, opts.Reporter)
+
+	usage, err := sess.Usage()
+	if err != nil {
+		sess.Close()
+		return nil, fmt.Errorf("读取会话用量失败: %w", err)
+	}
+	return &Result{Session: sess, Resumed: resumed, Usage: usage}, runErr
+}

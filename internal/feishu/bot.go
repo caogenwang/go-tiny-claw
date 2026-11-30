@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
-	"github.com/caogenwang/go-tiny-claw/internal/session"
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
@@ -40,19 +38,20 @@ func ReporterFromContext(ctx context.Context) engine.Reporter {
 // 2. 飞书 Bot 核心调度器
 // ==========================================
 
-// AgentEngineFactory 允许每次收到消息时，根据 Session 动态创建引擎
-type AgentEngineFactory func(session *session.Session) *engine.AgentEngine
+// AgentRunnerFactory 为一次消息装配并执行任务。装配细节由业务提供，机器人只负责收发。
+type AgentRunnerFactory func(ctx context.Context, sessionID, prompt string, reporter engine.Reporter) error
 
 type FeishuBot struct {
 	client    *lark.Client
 	appID     string
 	appSecret string
-	workDir   string             // 保存从入口传来的工作区路径
-	model     string             // 写进会话日志，便于事后归因
-	factory   AgentEngineFactory // 替换掉原来的单一 engine 引用
+	workDir   string // 保存从入口传来的工作区路径
+	model     string // 写进会话日志，便于事后归因
+	factory   AgentRunnerFactory
 }
 
-func NewFeishuBotWithFactory(factory AgentEngineFactory, workDir, model string) *FeishuBot {
+// NewFeishuBotWithFactory 创建机器人。装配（工作区、模型、会话、策略）全部由 factory 负责。
+func NewFeishuBotWithFactory(factory AgentRunnerFactory) *FeishuBot {
 	appID := os.Getenv("FEISHU_APP_ID")
 	appSecret := os.Getenv("FEISHU_APP_SECRET")
 
@@ -66,8 +65,6 @@ func NewFeishuBotWithFactory(factory AgentEngineFactory, workDir, model string) 
 		client:    client,
 		appID:     appID,
 		appSecret: appSecret,
-		workDir:   workDir, // 接收外部传入的路径
-		model:     model,
 		factory:   factory,
 	}
 }
@@ -121,22 +118,11 @@ func (b *FeishuBot) handleAgentRun(chatId string, prompt string) {
 		chatId: chatId,
 	}
 
-	// 1. 获取物理隔离的 Session：每个群一份事件日志，重启后能接着写
-	sessPath := filepath.Join(b.workDir, ".claw", "sessions", chatId+".jsonl")
-	sess, _, err := session.OpenOrStart(sessPath, chatId, b.workDir, b.model)
-	if err != nil {
-		reporter.sendMsg(fmt.Sprintf("❌ 打开会话失败: %v", err))
-		return
-	}
-	defer sess.Close()
-
-	// 2. 通过工厂模式，为当前会话生成一个挂好了专属 CostTracker 的新引擎
-	eng := b.factory(sess)
-
-	// 3. 【驾驭核心】：将专属的 reporter 塞入 Context 并传给引擎！
+	// 每个群一份会话：sessionID 就是 chatId，重启后接着写同一份事件日志。
+	// 【驾驭核心】：把专属 reporter 塞进 Context，审批策略靠它发卡片。
 	runCtx := ContextWithReporter(context.Background(), reporter)
 
-	if err := eng.Run(runCtx, sess, prompt, reporter); err != nil {
+	if err := b.factory(runCtx, chatId, prompt, reporter); err != nil {
 		reporter.sendMsg(fmt.Sprintf("❌ Agent 运行崩溃: %v", err))
 	}
 }

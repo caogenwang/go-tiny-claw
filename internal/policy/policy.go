@@ -24,6 +24,8 @@ const (
 
 // Call 是一次待判定的调用。
 type Call struct {
+	// ID 是这次调用的标识，审批等需要回指的场景用它。
+	ID string
 	// Tool 是工具名。
 	Tool string
 	// SideEffect 由内核按工具声明填入，业务不得改写——否则「默认拒绝」可以被绕过。

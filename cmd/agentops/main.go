@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/caogenwang/go-tiny-claw/internal/business"
+	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/feishu"
-	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/harness"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
-	"github.com/caogenwang/go-tiny-claw/internal/schema"
-	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 	"github.com/larksuite/oapi-sdk-go/v3/core/httpserverext"
 )
@@ -31,58 +31,27 @@ func main() {
 		log.Fatalf("无法创建工作区: %v", err)
 	}
 
-	// 2. 初始化底层大脑与注册表
 	modelName := "glm-4.5-air"
 	llmProvider := provider.NewZhipuOpenAIProvider(modelName)
 
-	registry := tools.NewRegistry(workDir)
-	registry.Register(tools.NewReadFileTool(workDir))
-	registry.Register(tools.NewWriteFileTool(workDir))
-	registry.Register(tools.NewEditFileTool(workDir))
-	registry.Register(tools.NewBashTool(workDir)) // 必备的运维工具
-
-	// 3. 【核心防御】：注入安全拦截 Middleware
-	registry.Use(func(ctx context.Context, call schema.ToolCall) (bool, string) {
-		argsStr := string(call.Arguments)
-
-		// 检查是否命中危险命令黑名单
-		if feishu.IsDangerousCommand(call.Name, argsStr) {
-			taskID := call.ID
-			log.Printf("[Middleware] 拦截到高危操作: %s，触发飞书审批挂起...\n", call.Name)
-
-			// 【驾驭魔术】：从 Context 中优雅地取出专属于发起该请求群聊的 Reporter！
-			// 注意这里的强转，因为我们在 WaitForApproval 中需要调用 FeishuReporter 特有的 sendMsg。
-			currentReporter, _ := feishu.ReporterFromContext(ctx).(*feishu.FeishuReporter)
-
-			// 当前 Goroutine 死死挂起，向飞书发送卡片，等待人类决定
-			allowed, reason := feishu.GlobalApprovalMgr.WaitForApproval(taskID, call.Name, argsStr, currentReporter)
-
-			if !allowed {
-				return false, reason // 拒绝，将理由作为 ToolResult 喂回给大模型
-			}
-			return true, "" // 同意，放行底层物理执行
-		}
-
-		// 普通读取命令，YOLO 放行
-		return true, ""
-	})
-	log.Println("🛡️ 安全防御 Middleware 已挂载。")
-
-	// 4. 动态 Factory 组装器：保证高并发调用的物理独立性与账单准确追踪
-	engineFactory := func(session *session.Session) *engine.AgentEngine {
-		// Tracker 只负责观测单次调用的用量，累计量从各自的事件日志派生
-		trackedProvider := observability.NewCostTracker(llmProvider, modelName)
-
-		// 返回一个新组装的 Engine 实例
-		// 运维入口的危险命令仍由注册表中间件转人工审批；放行其余调用。
-		return engine.NewAgentEngine(trackedProvider, registry, false, false, engine.WithPolicy(policy.AllowAll))
+	// 2. 每条消息一段独立运行：会话按群隔离（sessionID = chatId），装配交给内核
+	runFactory := func(ctx context.Context, sessionID, prompt string, reporter engine.Reporter) error {
+		_, err := harness.Run(ctx, opsBusiness(), harness.Options{
+			WorkDir:   workDir,
+			Model:     modelName,
+			Provider:  llmProvider,
+			SessionID: sessionID,
+			Prompt:    prompt,
+			Reporter:  reporter,
+		})
+		return err
 	}
 
-	// 5. 初始化飞书 Bot 调度中心
-	bot := feishu.NewFeishuBotWithFactory(engineFactory, workDir, modelName)
+	// 3. 初始化飞书 Bot 调度中心
+	bot := feishu.NewFeishuBotWithFactory(runFactory)
 	handler := httpserverext.NewEventHandlerFunc(bot.GetEventDispatcher())
 
-	// 6. 注册 Webhook 路由并启动 HTTP Server
+	// 4. 注册 Webhook 路由并启动 HTTP Server
 	http.HandleFunc("/webhook/event", handler)
 
 	port := ":48080"
@@ -92,4 +61,43 @@ func main() {
 	if err != nil {
 		log.Fatalf("服务器启动失败: %v", err)
 	}
+}
+
+// opsBusiness 是运维业务：读随便读，改文件与高危命令必须人工批准。
+func opsBusiness() business.Business {
+	return business.Business{
+		Name: "agentops",
+		Tools: func(workDir string) []tools.BaseTool {
+			return []tools.BaseTool{
+				tools.NewReadFileTool(workDir),
+				tools.NewWriteFileTool(workDir),
+				tools.NewEditFileTool(workDir),
+				tools.NewBashTool(workDir),
+			}
+		},
+		Prompt: business.PromptLayers{
+			Dynamic: func(state business.State) string {
+				return ctxpkg.LoadProjectContext(state.WorkDir)
+			},
+		},
+		Policy: opsPolicy,
+	}
+}
+
+// opsPolicy 把「危险操作需要人工批准」落成策略：命中黑名单就挂起，等飞书里的决定。
+// 审批结果通过 tool/result 回到模型，拒绝也是可解释的失败之一。
+func opsPolicy(ctx context.Context, call policy.Call) policy.Verdict {
+	args := string(call.Arguments)
+	if !feishu.IsDangerousCommand(call.Tool, args) {
+		return policy.Verdict{Decision: policy.Allow}
+	}
+
+	log.Printf("[Policy] 拦截到高危操作: %s，触发飞书审批挂起...\n", call.Tool)
+	// WaitForApproval 需要 FeishuReporter 特有的 sendMsg，因此从 Context 取专属实例。
+	reporter, _ := feishu.ReporterFromContext(ctx).(*feishu.FeishuReporter)
+	allowed, reason := feishu.GlobalApprovalMgr.WaitForApproval(call.ID, call.Tool, args, reporter)
+	if !allowed {
+		return policy.Verdict{Decision: policy.Deny, Reason: reason}
+	}
+	return policy.Verdict{Decision: policy.Allow}
 }

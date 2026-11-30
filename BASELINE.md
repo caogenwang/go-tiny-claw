@@ -134,6 +134,43 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 | I3 | `internal/errkind/errkind_test.go`（闭集完整性、`Of` 的包装穿透与兜底）、`internal/tools/errkind_test.go`（每个工具每种分类至少一例）、`internal/session/derive_test.go`（读取时拒绝空分类、集外分类、成功结果带分类） |
 | I4 | `TestRunStopsAtTokenBudget`（累计用量到线 → `budget`）、`TestRunStopsAtWallClockBudget`（到点 → `turn/end` 与 `session/end` 都写 `budget`，失败调用记为 `timeout`） |
 
+## 阶段 C 的改动（2026-11-30）
+
+两件事：默认拒绝，以及把「业务」收敛成三个注册点。
+
+| 文件 | 改动 | 为什么 |
+|---|---|---|
+| `internal/policy`（新增） | `Decision`(allow/deny/ask)、`Call{ID,Tool,SideEffect,Known,Arguments}`、`Verdict`；`Default` 拒绝有副作用的工具，`AllowAll` 供可信入口显式选用 | I5。默认放行 + 黑名单会让新业务一上手就拥有全部权限，且黑名单永远漏项 |
+| `internal/engine/loop.go` | `WithPolicy`；执行前判定并写 `policy/decision`；拒绝走 `tool/result` + `ErrorKind=denied`；`ask` 在没有审批通道时按拒绝处理 | 拒绝必须是可解释的失败，模型能据此换策略 |
+| `internal/business`（新增） | `Business{Name, Tools, Prompt, Policy}`、`PromptLayers{Role,Playbook,Dynamic}`、`State` | I6：业务只能通过这三个注册点影响行为；`Tools` 是工厂，工作区由装配处给 |
+| `internal/context/prompt.go`（替换 `composer.go`） | L0 内核提示词常量 + `Compose(state, layers)` 分层拼接 + `LoadProjectContext` | 提示词顺序由内核固定；AGENTS.md 与技能只是业务可选的 L3 内容 |
+| `internal/harness`（新增） | `Run(ctx, Business, Options)`：开会话、建注册表、装配 provider、执行、返回 `Result{Session,Resumed,Usage}` | 装配只在一处；评测钩子（`WrapProvider`/`WrapRegistry`）也不进内核 |
+| `internal/engine/loop.go` | `NewAgentEngine` 去掉 `PlanMode` 参数，改由 `WithPrompt` 注入分层提示 | Plan Mode 是业务提示词，不是内核能力 |
+| `cmd/claw` | `planModePlaybook` 与 `clawBusiness(planMode)` 移入 `cmd/claw/business.go`；主流程只剩参数解析与 `harness.Run` | 端到端验证注册点够用 |
+| `cmd/agentops` | `opsBusiness()` + `opsPolicy`：高危命令挂起飞书审批，结果回到 `policy/verdict`；`opsPolicy` 从 ctx 取 Reporter | 审批属于业务策略，飞书只是一个审批通道 |
+| `internal/feishu` | factory 改为 `func(ctx, sessionID, prompt, Reporter) error`，bot 不再持有 workDir/model | 机器人退化成连接器，装配由入口负责 |
+| `internal/eval/benchmark.go` | 改走 `harness.Run`，用 `WrapProvider`/`WrapRegistry` 计数 | 跑分与 CLI 走同一条装配路径，指标才可比 |
+
+**`ask` 只接了一个通道**：`policy.Ask` 的定义已就位，但目前只有 `cmd/agentops` 实现了人工审批；其余入口把 `ask` 当拒绝，不会静默放行。
+
+### 验收记录
+
+```text
+gofmt -l .            → 无输出
+go vet ./...          → 通过
+go test -race ./...   → 全部通过（73 个顶层测试，105 个含子测试）
+go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-instruct-mlx
+                      → 1/3，与阶段 B 持平
+go run ./cmd/claw -prompt "用 bash 执行 echo hello" -dir <临时目录>
+                      → 工具被调度并执行，会话与 trace 落盘，退出码 0
+```
+
+| 不变量 | 证据 |
+|---|---|
+| I5 | `TestDefaultPolicyDeniesSideEffectTools`（默认拒绝写工具）、`TestPolicyGrantsAndReadOnlyDefaults`（授予后执行，只读始终放行）、`TestRunDefaultsToDenyWithoutBusinessPolicy`（从装配层验证：文件根本没落地） |
+| I6 | 三个入口（claw、agentops、bench）都只构造 `Business` 与 `Options`；内核无新增 `if business == ...` 分支 |
+| I2 | 提示词只在 `context.Compose` 里拼装，`system/prompt` 事件记录最终内容（`TestRunWritesPromptLayers`） |
+
 ## 阶段 0 之后仍未解决的观测缺口
 
 这些不是 bug，是后续阶段的输入，记在这里避免被当成遗漏：

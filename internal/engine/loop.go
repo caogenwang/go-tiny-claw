@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/caogenwang/go-tiny-claw/internal/business"
 	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
@@ -44,6 +45,11 @@ func WithMaxTurns(n int) EngineOption {
 	}
 }
 
+// WithPrompt 设置业务的分层提示；L0 由内核固定，业务改不了。
+func WithPrompt(layers business.PromptLayers) EngineOption {
+	return func(e *AgentEngine) { e.promptLayers = layers }
+}
+
 // WithPolicy 设置业务策略；未设置时用 policy.Default（有副作用的工具一律拒绝）。
 // 传 nil 不生效：策略不能因为装配疏忽而退化成放行。
 func WithPolicy(f policy.Func) EngineOption {
@@ -78,7 +84,7 @@ type AgentEngine struct {
 	provider       provider.LLMProvider
 	registry       tools.Registry
 	EnableThinking bool
-	PlanMode       bool
+	promptLayers   business.PromptLayers
 	maxTurns       int
 	maxTokens      int
 	maxDuration    time.Duration
@@ -88,12 +94,11 @@ type AgentEngine struct {
 	policyFn       policy.Func
 }
 
-func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking bool, planMode bool, opts ...EngineOption) *AgentEngine {
+func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking bool, opts ...EngineOption) *AgentEngine {
 	e := &AgentEngine{
 		provider:       p,
 		registry:       r,
 		EnableThinking: enableThinking,
-		PlanMode:       planMode,
 		maxTurns:       DefaultMaxTurns,
 		compactor:      ctxpkg.NewCompactor(200000, 6),
 		recovery:       ctxpkg.NewRecoveryManager(),
@@ -112,7 +117,7 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking boo
 // 结束原因写进 session/end：model_stopped / max_turns / error / budget。
 // 三闸（轮数、token、墙钟）各自回答一个「为什么停」，不合并成一个通用超时。
 func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessage string, reporter Reporter) error {
-	log.Printf("[Engine] 唤醒会话 [%s]，锁定工作区: %s (PlanMode: %v)\n", sess.ID, sess.WorkDir, e.PlanMode)
+	log.Printf("[Engine] 唤醒会话 [%s]，锁定工作区: %s\n", sess.ID, sess.WorkDir)
 
 	// 墙钟闸用 context 表达：到点后正在跑的模型调用与工具一起被取消，
 	// 不会出现「预算已耗尽但仍在执行命令」的窗口。
@@ -134,8 +139,7 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 		log.Printf("📊 [Tracing] 本次任务的执行回放链路已保存至工作区的 .claw/traces 目录下\n")
 	}()
 
-	composer := ctxpkg.NewPromptComposer(sess.WorkDir, e.PlanMode)
-	systemMsg := composer.Build()
+	systemMsg := ctxpkg.Compose(business.State{WorkDir: sess.WorkDir}, e.promptLayers)
 	if err := sess.AppendSystemPrompt(systemMsg.Content); err != nil {
 		return err
 	}
@@ -400,6 +404,7 @@ func (e *AgentEngine) runTurn(
 func (e *AgentEngine) decide(ctx context.Context, call schema.ToolCall) policy.Verdict {
 	spec, known := e.registry.Spec(call.Name)
 	verdict := e.policyFn(ctx, policy.Call{
+		ID:         call.ID,
 		Tool:       call.Name,
 		SideEffect: spec.SideEffect,
 		Known:      known,
