@@ -29,6 +29,7 @@ type Registry interface {
 
 type registryImpl struct {
 	tools       map[string]BaseTool
+	order       []string         // 注册顺序，保证工具清单稳定（map 遍历顺序随机）
 	middlewares []MiddlewareFunc // 【新增】保存挂载的中间件链
 }
 
@@ -47,15 +48,19 @@ func (r *registryImpl) Register(tool BaseTool) {
 	name := tool.Name()
 	if _, exists := r.tools[name]; exists {
 		log.Printf("[Warning] 工具 '%s' 已经被注册，将被覆盖。\n", name)
+	} else {
+		r.order = append(r.order, name)
 	}
 	r.tools[name] = tool
 	log.Printf("[Registry] 成功挂载工具: %s\n", name)
 }
 
+// GetAvailableTools 按注册顺序返回工具定义。
+// 顺序稳定才能命中供应商的提示词缓存，也才能让同一提示词重复运行时输出不抖动。
 func (r *registryImpl) GetAvailableTools() []schema.ToolDefinition {
-	var defs []schema.ToolDefinition
-	for _, tool := range r.tools {
-		defs = append(defs, tool.Definition())
+	defs := make([]schema.ToolDefinition, 0, len(r.order))
+	for _, name := range r.order {
+		defs = append(defs, r.tools[name].Definition())
 	}
 	return defs
 }
@@ -96,16 +101,24 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 
 	// 3. 执行工具逻辑 (如果所有 Middleware 都放行了)
 	output, err := tool.Execute(ctx, call.Arguments)
-	if err != nil {
-		return schema.ToolResult{
-			ToolCallID: call.ID,
-			Output:     fmt.Sprintf("Error executing %s: %v", call.Name, err),
-			IsError:    true,
-		}
-	}
 
 	// 我们甚至可以只截取输出的前 100 字符放入 Trace，防止 Trace 文件过度膨胀
 	span.AddAttribute("output_preview", truncate(output, 100))
+
+	if err != nil {
+		span.AddAttribute("tool_error", err.Error())
+		// 工具失败时仍会返回已捕获的输出（如 stderr），必须一并交给模型，
+		// 否则模型只能看到"退出码非零"而不知道错在哪。
+		message := err.Error()
+		if output != "" {
+			message = output + "\n" + message
+		}
+		return schema.ToolResult{
+			ToolCallID: call.ID,
+			Output:     message,
+			IsError:    true,
+		}
+	}
 
 	return schema.ToolResult{
 		ToolCallID: call.ID,

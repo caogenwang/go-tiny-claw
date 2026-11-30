@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/yourname/go-tiny-claw/internal/schema"
 )
@@ -50,7 +49,10 @@ func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		return "", fmt.Errorf("参数解析失败: %w", err)
 	}
 
-	fullPath := filepath.Join(t.workDir, input.Path)
+	fullPath, err := ResolveInWorkDir(t.workDir, input.Path)
+	if err != nil {
+		return "", err
+	}
 
 	file, err := os.Open(fullPath)
 	if err != nil {

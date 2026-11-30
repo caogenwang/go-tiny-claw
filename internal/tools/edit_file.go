@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/yourname/go-tiny-claw/internal/schema"
@@ -60,7 +59,10 @@ func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		return "", fmt.Errorf("参数解析失败: %w", err)
 	}
 
-	fullPath := filepath.Join(t.workDir, input.Path)
+	fullPath, err := ResolveInWorkDir(t.workDir, input.Path)
+	if err != nil {
+		return "", err
+	}
 
 	contentBytes, err := os.ReadFile(fullPath)
 	if err != nil {

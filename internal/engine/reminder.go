@@ -26,11 +26,17 @@ func generateFingerprint(toolName string, args []byte) string {
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 
+// Reset 清零所有工具的连续失败计数。整批工具调用全部成功时由主循环调用。
+func (r *ReminderInjector) Reset() {
+	r.consecutiveFailures = make(map[string]int)
+}
+
+// CheckAndInject 累计某个参数指纹的连续失败次数，达到阈值时返回一次纠正指令。
 func (r *ReminderInjector) CheckAndInject(lastToolCall schema.ToolCall, lastResult schema.ToolResult) *schema.Message {
 	fingerprint := generateFingerprint(lastToolCall.Name, lastToolCall.Arguments)
 
 	if !lastResult.IsError {
-		r.consecutiveFailures = make(map[string]int)
+		r.Reset()
 		return nil
 	}
 
