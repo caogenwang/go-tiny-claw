@@ -1,0 +1,316 @@
+package session
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
+)
+
+// events 是构造事件序列的测试辅助，序号自动连续。
+type events []Event
+
+func (e *events) add(typ string, data any) *events {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		panic(err)
+	}
+	*e = append(*e, Event{Seq: int64(len(*e) + 1), Type: typ, Data: payload})
+	return e
+}
+
+func msg(role schema.Role, content string, callID string) schema.Message {
+	return schema.Message{Role: role, Content: content, ToolCallID: callID}
+}
+
+func call(id, name string) Call {
+	return Call{ID: id, Name: name, Arguments: json.RawMessage(`{}`)}
+}
+
+// TestDeriveMessagesGolden 是 I1 的黄金用例：固定事件序列 → 固定消息序列。
+// 注意 tool/result 的落盘顺序（b 先于 a）与派生顺序（按 tool_calls 的 a、b）不同。
+func TestDeriveMessagesGolden(t *testing.T) {
+	var ev events
+	ev.add(TypeSessionStart, SessionStart{ID: "s1", WorkDir: "/tmp", Model: "m", FormatVersion: FormatVersion})
+	ev.add(TypeSystemPrompt, SystemPrompt{Content: "SYS", Hash: "h"})
+	ev.add(TypeTurnStart, TurnStart{Turn: 1})
+	ev.add(TypeUserMessage, UserMessage{Content: "做点事"})
+	ev.add(TypeAssistantMessage, AssistantMessage{
+		Content:   "我看看",
+		ToolCalls: []Call{call("a", "read_file"), call("b", "bash")},
+	})
+	ev.add(TypeToolResult, ToolResult{CallID: "b", Name: "bash", Output: "b-out"})
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "read_file", Output: "a-out"})
+	ev.add(TypeTurnStart, TurnStart{Turn: 2})
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "完成"})
+	ev.add(TypeTurnEnd, TurnEnd{Turn: 2, Reason: ReasonModelStopped})
+	ev.add(TypeSessionEnd, SessionEnd{Reason: ReasonModelStopped})
+
+	got, err := DeriveMessages(ev, DeriveOptions{IncludeSystemPrompt: true})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+
+	want := []schema.Message{
+		{Role: schema.RoleSystem, Content: "SYS"},
+		msg(schema.RoleUser, "做点事", ""),
+		{
+			Role:    schema.RoleAssistant,
+			Content: "我看看",
+			ToolCalls: []schema.ToolCall{
+				{ID: "a", Name: "read_file", Arguments: json.RawMessage(`{}`)},
+				{ID: "b", Name: "bash", Arguments: json.RawMessage(`{}`)},
+			},
+		},
+		msg(schema.RoleUser, "a-out", "a"),
+		msg(schema.RoleUser, "b-out", "b"),
+		{Role: schema.RoleAssistant, Content: "完成"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("派生结果不符\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+// TestDeriveMessagesMissingResult 缺结果的调用要补一条显式的未执行说明，
+// 不能补空内容——模型会把它当成「工具成功返回了空」。
+func TestDeriveMessagesMissingResult(t *testing.T) {
+	var ev events
+	ev.add(TypeUserMessage, UserMessage{Content: "go"})
+	ev.add(TypeAssistantMessage, AssistantMessage{
+		Content:   "",
+		ToolCalls: []Call{call("a", "bash"), call("b", "bash")},
+	})
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "ok"})
+
+	got, err := DeriveMessages(ev, DeriveOptions{})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("消息条数 = %d，期望 4: %#v", len(got), got)
+	}
+	if got[3].ToolCallID != "b" || got[3].Content != unexecutedOutput {
+		t.Fatalf("缺失结果未补显式说明: %#v", got[3])
+	}
+}
+
+// TestDeriveMessagesOrphanResult 没有对应调用的结果必须报错：它说明日志写错了。
+func TestDeriveMessagesOrphanResult(t *testing.T) {
+	var ev events
+	ev.add(TypeUserMessage, UserMessage{Content: "go"})
+	ev.add(TypeToolResult, ToolResult{CallID: "ghost", Name: "bash", Output: "?"})
+
+	_, err := DeriveMessages(ev, DeriveOptions{})
+	if err == nil || !strings.Contains(err.Error(), "ghost") {
+		t.Fatalf("孤儿结果未报错: %v", err)
+	}
+}
+
+// TestDeriveMessagesDuplicateResult 同一调用出现两条结果同样说明日志写错了。
+func TestDeriveMessagesDuplicateResult(t *testing.T) {
+	var ev events
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "", ToolCalls: []Call{call("a", "bash")}})
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "1"})
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "2"})
+
+	_, err := DeriveMessages(ev, DeriveOptions{})
+	if err == nil || !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("重复结果未报错: %v", err)
+	}
+}
+
+// TestDeriveMessagesUnknownType 未知事件必须报错，不能静默跳过。
+func TestDeriveMessagesUnknownType(t *testing.T) {
+	var ev events
+	ev.add("tool/call", map[string]string{"id": "a"})
+
+	_, err := DeriveMessages(ev, DeriveOptions{})
+	if err == nil || !strings.Contains(err.Error(), "tool/call") {
+		t.Fatalf("未知事件未报错: %v", err)
+	}
+}
+
+// TestDeriveMessagesCompacted context/compacted 声明的序号在重放时被跳过，
+// 这样重放得到的就是压缩后实际发给模型的那份上下文。
+func TestDeriveMessagesCompacted(t *testing.T) {
+	var ev events
+	ev.add(TypeSystemPrompt, SystemPrompt{Content: "SYS"})
+	ev.add(TypeUserMessage, UserMessage{Content: "旧问题"})                                                 // 2
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "旧回答", ToolCalls: []Call{call("a", "bash")}}) // 3
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "旧结果"})                         // 4
+	ev.add(TypeUserMessage, UserMessage{Content: "新问题"})                                                 // 5
+	ev.add(TypeContextCompacted, ContextCompacted{BeforeTokens: 100, AfterTokens: 10, Dropped: []int64{2, 3, 4}})
+
+	got, err := DeriveMessages(ev, DeriveOptions{IncludeSystemPrompt: true})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+	want := []schema.Message{
+		{Role: schema.RoleSystem, Content: "SYS"},
+		msg(schema.RoleUser, "新问题", ""),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("压缩后派生结果不符\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+// TestDeriveMessagesWindow 窗口裁剪要修好头部的协议断裂。
+func TestDeriveMessagesWindow(t *testing.T) {
+	var ev events
+	ev.add(TypeUserMessage, UserMessage{Content: "u1"})
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "a1", ToolCalls: []Call{call("a", "bash")}})
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "r1"})
+	ev.add(TypeUserMessage, UserMessage{Content: "u2"})
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "a2"})
+
+	got, err := DeriveMessages(ev, DeriveOptions{MaxMessages: 3})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+	want := []schema.Message{
+		msg(schema.RoleUser, "u2", ""),
+		{Role: schema.RoleAssistant, Content: "a2"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("窗口裁剪后结果不符\n got: %#v\nwant: %#v", got, want)
+	}
+
+	// 首条被裁成 assistant 时补占位 user，否则协议不合法。
+	got, err = DeriveMessages(ev, DeriveOptions{MaxMessages: 1})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+	want = []schema.Message{
+		msg(schema.RoleUser, dummyUserContent, ""),
+		{Role: schema.RoleAssistant, Content: "a2"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("占位 user 未注入\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+// TestDeriveMessagesErrorPassthrough 失败结果原样回放。
+// 正文必须与当时回给模型的文字逐字节相等，分类只存在于 error_kind。
+func TestDeriveMessagesErrorPassthrough(t *testing.T) {
+	var ev events
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "", ToolCalls: []Call{call("a", "bash")}})
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "boom", IsError: true, ErrorKind: "exit_code"})
+
+	got, err := DeriveMessages(ev, DeriveOptions{})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+	if want := "boom"; got[1].Content != want {
+		t.Fatalf("失败结果内容 = %q，期望 %q", got[1].Content, want)
+	}
+}
+
+func TestLogAppendRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Create(path)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := l.Append(TypeUserMessage, UserMessage{Content: "hello"}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if _, err := l.Append(TypeTurnEnd, TurnEnd{Turn: 1, Reason: ReasonModelStopped}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if got := l.Seq(); got != 2 {
+		t.Fatalf("Seq() = %d，期望 2", got)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	read, err := Read(path)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(read) != 2 || read[0].Seq != 1 || read[1].Seq != 2 {
+		t.Fatalf("读回事件不符: %#v", read)
+	}
+	var um UserMessage
+	if err := read[0].Decode(&um); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if um.Content != "hello" {
+		t.Fatalf("读回内容 = %q", um.Content)
+	}
+}
+
+// TestLogOpenRecoversTail 尾部残片是未确认的写入，重开时截掉，会话继续。
+func TestLogOpenRecoversTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := Create(path)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := l.Append(TypeTurnStart, TurnStart{Turn: i + 1}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 模拟写到一半被 kill -9。
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := f.WriteString(`{"seq":4,"type":"turn/star`); err != nil {
+		t.Fatalf("write fragment: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if got := reopened.Seq(); got != 3 {
+		t.Fatalf("重开后 Seq() = %d，期望 3", got)
+	}
+	if _, err := reopened.Append(TypeTurnStart, TurnStart{Turn: 4}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	read, err := Read(path)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(read) != 4 {
+		t.Fatalf("读回 %d 条，期望 4", len(read))
+	}
+	for i, ev := range read {
+		if ev.Seq != int64(i+1) {
+			t.Fatalf("第 %d 条 seq = %d，序号不连续", i, ev.Seq)
+		}
+	}
+}
+
+// TestReadSeqGap 中间断号说明文件被改坏了，读取必须报错而不是照单全收。
+func TestReadSeqGap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	content := `{"seq":1,"type":"turn/start","ts":"2026-01-01T00:00:00Z","data":{"turn":1}}` + "\n" +
+		`{"seq":3,"type":"turn/start","ts":"2026-01-01T00:00:01Z","data":{"turn":3}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	_, err := Read(path)
+	if err == nil || !strings.Contains(err.Error(), "不连续") {
+		t.Fatalf("断号未报错: %v", err)
+	}
+}

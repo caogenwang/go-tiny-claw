@@ -22,10 +22,10 @@
 | 6 | 路径未校验，可 `../../` 逃逸 | ✅ 已修 | 阶段 0 |
 | 7 | 工具清单顺序不稳定 | ✅ 已修 | 阶段 0 |
 | 8 | 飞书消息手工剥 JSON，解析脆弱 | 待修 | 阶段 4（与审批路径一并改） |
-| 9 | Session 只在内存，无持久化 | **明确不修** | 见路线 §14 |
-| 10 | 成本单位混用（`TotalCostCNY` 却打印 `$`） | 待修 | 阶段 7 |
+| 9 | Session 只在内存，无持久化 | ✅ 已修 | 阶段 A：事件日志落在 `.claw/sessions/<ID>.jsonl`，同一会话可续跑 |
+| 10 | 成本单位混用（`TotalCostCNY` 却打印 `$`） | ✅ 已修 | 阶段 A：金额由 token × 价格表派生，统一按 ¥ 打印 |
 | 11 | `cmd/agentops` 工作区路径依赖 `os.Getwd()` | 待修 | 阶段 7（入口装配） |
-| 12 | `TestCase.MaxTurns` 声明但未使用 | 待修 | 阶段 6 |
+| 12 | `TestCase.MaxTurns` 声明但未使用 | ✅ 已修 | 阶段 0 已接线；阶段 A 起每轮上限也写进 `turn/end.reason` |
 | 13 | `cmd/claw` 注释与实参不符（Thinking 开关） | 待修 | 阶段 3（Plan Mode 条件注入） |
 | 14 | 零测试文件 | ✅ 已起步 | 阶段 0 起持续 |
 | 15 | `spawn_subagent` 把失败当成功返回 | 待修 | 阶段 5 |
@@ -69,6 +69,38 @@ go test ./... -v          → 21 个顶层测试，44 个含子测试
 | bash 非零退出后 `IsError` 为真 | `TestBashNonZeroExitIsError`、`TestBashFailureThroughRegistry`（后者经完整 Registry 路径，并断言 stderr 与退出码都回到模型） |
 | Turn Span 时长不再等于总时长 | `TestTurnSpansCoverOnlyTheirOwnTurn`：轮内工具耗时 40ms、共 3 轮工具 + 1 轮收尾，断言每个有工具的 Turn 时长 `< 根 Span 的一半` |
 | 达到 `MaxTurns` 被拦截 | `TestRunStopsAtMaxTurns`（断言 `errors.Is(err, ErrMaxTurnsExceeded)`） |
+
+## 阶段 A 的改动（2026-11-30）
+
+换根：会话状态从内存搬到只追加的事件日志，模型输入只从日志派生。
+
+| 文件 | 改动 | 为什么 |
+|---|---|---|
+| `internal/session/{event,log}.go`（新增） | 十一种事件的类型与 JSONL 日志：`Append` 落盘并 Sync 后才返回；`Open` 截掉尾部残片；`Read` 校验 seq 连续 | I7 的前提；残片是未确认的写入，不该让整个会话读不出来 |
+| `internal/session/derive.go`（新增） | `DeriveMessages`：唯一构造 `[]schema.Message` 的地方；工具结果按 `tool_calls` 顺序排列；未知事件报错；孤儿结果报错、缺失结果补显式说明 | I1、I2；并发落盘的顺序天然不稳定，读回来必须稳定 |
+| `internal/session/writer.go`（新增） | `Session` 写入句柄：`Start`/`Resume`/`OpenOrStart`，用量从事件累加 | U2；不再有第二份内存状态 |
+| `internal/engine/loop.go` | `Run` 改为「写事件 → 派生上下文 → 调模型 → 执行 → 写事件」；思考与行动各记一条；`turn/end` 与 `session/end` 写入原因；不再用内存 Compactor | 压缩不落事件就无法重建，阶段 5 会以 `context/compacted` 重新接上 |
+| `internal/context/session.go` | 删除 | 唯一的结构性改造 |
+| `internal/observability/tracker.go` | 不再累计费用，只记单次延迟与用量；新增 `CostCNY` | 金额是派生指标，累计量必须从事件算 |
+| `cmd/claw`、`cmd/agentops`、`internal/feishu`、`internal/eval` | 改用 `session.OpenOrStart`，`Run` 接收用户消息 | 三个入口正好验证会话 API 是否够用 |
+
+**已知遗留**：`RunSub` 仍自建消息序列，I2 的 archtest 要等它在阶段 C 降级为独立会话后才能加。
+
+### 验收记录
+
+```text
+gofmt -l .            → 无输出
+go vet ./...          → 通过
+go test ./...         → 全部通过（36 个顶层测试，63 个含子测试）
+go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-instruct-mlx
+                      → 1/3，与换根前持平（001 通过；002 撞轮数上限；003 产物只有 1 字节）
+```
+
+| 不变量 | 证据 |
+|---|---|
+| I1 | `TestDeriveMessagesGolden`（固定事件序列 → 固定消息序列）、`TestRequestsMatchDerivedContext`（每次请求实际发出的消息 = 从当时事件前缀派生出的消息） |
+| I4 | `TestSessionEndReasons`（`continue`、`continue`、`model_stopped`，且 `session/end` 之前必有 `turn/end`） |
+| I7 | `TestLogOpenRecoversTail`（尾部残片被截掉，续写后 seq 仍连续）、`TestResumeContinuesTurns`（续跑接着编号，历史不丢） |
 
 ## 阶段 0 之后仍未解决的观测缺口
 

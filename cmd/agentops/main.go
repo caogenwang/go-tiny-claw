@@ -6,14 +6,14 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/caogenwang/go-tiny-claw/internal/engine"
+	"github.com/caogenwang/go-tiny-claw/internal/feishu"
+	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/provider"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/tools"
 	"github.com/larksuite/oapi-sdk-go/v3/core/httpserverext"
-	ctxpkg "github.com/yourname/go-tiny-claw/internal/context"
-	"github.com/yourname/go-tiny-claw/internal/engine"
-	"github.com/yourname/go-tiny-claw/internal/feishu"
-	"github.com/yourname/go-tiny-claw/internal/observability"
-	"github.com/yourname/go-tiny-claw/internal/provider"
-	"github.com/yourname/go-tiny-claw/internal/schema"
-	"github.com/yourname/go-tiny-claw/internal/tools"
 )
 
 func main() {
@@ -68,16 +68,16 @@ func main() {
 	log.Println("🛡️ 安全防御 Middleware 已挂载。")
 
 	// 4. 动态 Factory 组装器：保证高并发调用的物理独立性与账单准确追踪
-	engineFactory := func(session *ctxpkg.Session) *engine.AgentEngine {
-		// 让 Tracker 绑定当前特定用户的 Session 账本
-		trackedProvider := observability.NewCostTracker(llmProvider, modelName, session)
+	engineFactory := func(session *session.Session) *engine.AgentEngine {
+		// Tracker 只负责观测单次调用的用量，累计量从各自的事件日志派生
+		trackedProvider := observability.NewCostTracker(llmProvider, modelName)
 
 		// 返回一个新组装的 Engine 实例
 		return engine.NewAgentEngine(trackedProvider, registry, false, false)
 	}
 
 	// 5. 初始化飞书 Bot 调度中心
-	bot := feishu.NewFeishuBotWithFactory(engineFactory, workDir)
+	bot := feishu.NewFeishuBotWithFactory(engineFactory, workDir, modelName)
 	handler := httpserverext.NewEventHandlerFunc(bot.GetEventDispatcher())
 
 	// 6. 注册 Webhook 路由并启动 HTTP Server

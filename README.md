@@ -19,8 +19,23 @@
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 现有实现的结构与已知问题清单 |
 | [docs/00-design-constraints.md](docs/00-design-constraints.md) | 目标架构的验收标准：八条不变量、事件模型、三个注册点、迁移判据 |
-| [docs/testing.md](docs/testing.md) | 三层测试（单元 / 本地模型 / 真实 API）各自能证明什么 |
+| [docs/01-delivery-plan.md](docs/01-delivery-plan.md) | 「可用」的五条验收、四个阶段的任务与进度 |
+| [docs/testing.md](docs/testing.md) | 四层测试（单元 / 本地模型 / 真实 API / 跑分）各自能证明什么 |
 | [BASELINE.md](BASELINE.md) | 每个已知问题在哪个阶段修，以及已完成的验收记录 |
+
+## 开发注意：module path 必须等于仓库地址
+
+`go.mod` 的 module 是 `github.com/caogenwang/go-tiny-claw`，与 `origin` 一致。**写错了本地也不会报错**——`go build` / `go test` 不解析这个字符串，只有别人 `go get` / `go install` 时才会去真实地址拉取并得到 404。所以它属于「本地全绿、发布全废」的那类错误。
+
+仓库改名或迁移后，一次改完，不要逐个手改 import：
+
+```sh
+rg -l 'github.com/旧路径' -0 | xargs -0 perl -pi -e 's{github\.com/旧路径}{github.com/新路径}g'
+gofmt -w ./cmd ./internal     # 替换会把 import 分组顺序打乱
+go build ./... && go test ./...
+```
+
+私有仓库还要对方具备仓库权限，并设置 `go env -w GOPRIVATE=github.com/caogenwang/*`——module path 只负责「去哪找」，鉴权是另一回事。
 
 ---
 > "在大模型时代，每一位工程师都应该拥有属于自己的 Agent 驱动引擎。"

@@ -9,12 +9,11 @@ import (
 	"path/filepath"
 	"time"
 
-	ctxpkg "github.com/yourname/go-tiny-claw/internal/context"
-	"github.com/yourname/go-tiny-claw/internal/engine"
-	"github.com/yourname/go-tiny-claw/internal/observability"
-	"github.com/yourname/go-tiny-claw/internal/provider"
-	"github.com/yourname/go-tiny-claw/internal/schema"
-	"github.com/yourname/go-tiny-claw/internal/tools"
+	"github.com/caogenwang/go-tiny-claw/internal/engine"
+	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/provider"
+	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
 func main() {
@@ -53,11 +52,21 @@ func main() {
 	modelName := ep.Model
 	var realProvider provider.LLMProvider = provider.NewOpenAICompatibleProvider(ep.BaseURL, ep.APIKey, ep.Model)
 
-	// 获取持久化 Session
-	sess := ctxpkg.GlobalSessionMgr.GetOrCreate(*sessionPtr, workDir)
+	// 获取持久化 Session：同一 -session 再次运行会接着写同一份事件日志（U2）
+	sessPath := filepath.Join(workDir, ".claw", "sessions", *sessionPtr+".jsonl")
+	sess, resuming, err := session.OpenOrStart(sessPath, *sessionPtr, workDir, modelName)
+	if err != nil {
+		log.Fatalf("打开会话失败: %v", err)
+	}
+	defer sess.Close()
+	if resuming {
+		fmt.Printf("♻️  续跑已有会话: %s\n", sessPath)
+	} else {
+		fmt.Printf("🆕 新建会话: %s\n", sessPath)
+	}
 
 	// 【全息监控装配】：用 Cost Tracker 将真实大脑包裹起来
-	trackedProvider := observability.NewCostTracker(realProvider, modelName, sess)
+	trackedProvider := observability.NewCostTracker(realProvider, modelName)
 
 	// 3. 初始化工具与执行层
 	registry := tools.NewRegistry()
@@ -86,17 +95,21 @@ func main() {
 	fmt.Printf("\n🎯 收到任务: %s\n\n", *promptPtr)
 
 	// 将用户的 Prompt 压入 Session 记忆
-	sess.Append(schema.Message{Role: schema.RoleUser, Content: *promptPtr})
-
 	// 6. 发起冲锋：启动 Main Loop！
-	err = eng.Run(ctx, sess, reporter)
+	err = eng.Run(ctx, sess, *promptPtr, reporter)
 	if err != nil {
 		log.Fatalf("\n💥 引擎运行崩溃: %v", err)
 	}
 
+	usage, err := sess.Usage()
+	if err != nil {
+		log.Printf("⚠️ 读取会话用量失败: %v", err)
+	}
+	cost := observability.CostCNY(modelName, usage.PromptTokens, usage.CompletionTokens)
+
 	fmt.Println("\n==================================================")
 	fmt.Printf("✨ 任务圆满结束。总耗时: %v\n", time.Since(rootSpan.StartTime))
-	fmt.Printf("💰 Session 累计消耗: $%.6f | Token: Input %d, Output %d\n",
-		sess.TotalCostCNY, sess.TotalPromptTokens, sess.TotalCompletionTokens)
+	fmt.Printf("💰 Session 累计消耗: ¥%.6f | Token: Input %d, Output %d\n",
+		cost, usage.PromptTokens, usage.CompletionTokens)
 	fmt.Println("==================================================")
 }

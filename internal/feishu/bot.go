@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/caogenwang/go-tiny-claw/internal/engine"
+	"github.com/caogenwang/go-tiny-claw/internal/session"
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
-	ctxpkg "github.com/yourname/go-tiny-claw/internal/context"
-	"github.com/yourname/go-tiny-claw/internal/engine"
-	"github.com/yourname/go-tiny-claw/internal/schema"
 )
 
 // ==========================================
@@ -41,17 +41,18 @@ func ReporterFromContext(ctx context.Context) engine.Reporter {
 // ==========================================
 
 // AgentEngineFactory 允许每次收到消息时，根据 Session 动态创建引擎
-type AgentEngineFactory func(session *ctxpkg.Session) *engine.AgentEngine
+type AgentEngineFactory func(session *session.Session) *engine.AgentEngine
 
 type FeishuBot struct {
 	client    *lark.Client
 	appID     string
 	appSecret string
 	workDir   string             // 保存从入口传来的工作区路径
+	model     string             // 写进会话日志，便于事后归因
 	factory   AgentEngineFactory // 替换掉原来的单一 engine 引用
 }
 
-func NewFeishuBotWithFactory(factory AgentEngineFactory, workDir string) *FeishuBot {
+func NewFeishuBotWithFactory(factory AgentEngineFactory, workDir, model string) *FeishuBot {
 	appID := os.Getenv("FEISHU_APP_ID")
 	appSecret := os.Getenv("FEISHU_APP_SECRET")
 
@@ -66,6 +67,7 @@ func NewFeishuBotWithFactory(factory AgentEngineFactory, workDir string) *Feishu
 		appID:     appID,
 		appSecret: appSecret,
 		workDir:   workDir, // 接收外部传入的路径
+		model:     model,
 		factory:   factory,
 	}
 }
@@ -119,9 +121,14 @@ func (b *FeishuBot) handleAgentRun(chatId string, prompt string) {
 		chatId: chatId,
 	}
 
-	// 1. 获取物理隔离的 Session
-	sess := ctxpkg.GlobalSessionMgr.GetOrCreate(chatId, b.workDir)
-	sess.Append(schema.Message{Role: schema.RoleUser, Content: prompt})
+	// 1. 获取物理隔离的 Session：每个群一份事件日志，重启后能接着写
+	sessPath := filepath.Join(b.workDir, ".claw", "sessions", chatId+".jsonl")
+	sess, _, err := session.OpenOrStart(sessPath, chatId, b.workDir, b.model)
+	if err != nil {
+		reporter.sendMsg(fmt.Sprintf("❌ 打开会话失败: %v", err))
+		return
+	}
+	defer sess.Close()
 
 	// 2. 通过工厂模式，为当前会话生成一个挂好了专属 CostTracker 的新引擎
 	eng := b.factory(sess)
@@ -129,7 +136,7 @@ func (b *FeishuBot) handleAgentRun(chatId string, prompt string) {
 	// 3. 【驾驭核心】：将专属的 reporter 塞入 Context 并传给引擎！
 	runCtx := ContextWithReporter(context.Background(), reporter)
 
-	if err := eng.Run(runCtx, sess, reporter); err != nil {
+	if err := eng.Run(runCtx, sess, prompt, reporter); err != nil {
 		reporter.sendMsg(fmt.Sprintf("❌ Agent 运行崩溃: %v", err))
 	}
 }

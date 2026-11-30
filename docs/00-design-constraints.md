@@ -66,20 +66,29 @@ type Event struct {
 
 `Seq` 连续不跳号是**崩溃恢复的判据**：读到第 N 条后进程被杀，重读必须得到 1..N。
 
-### 2.2 十种事件
+### 2.2 十一种事件
 
 | Type | 写入时机 | 必需字段 | 消费方 |
 |---|---|---|---|
 | `session/start` | 会话创建 | `id`, `workdir`, `model`, `format_version` | 模型可见（工作区路径进提示） |
+| `system/prompt` | 系统提示构建或变化时 | `content`, `hash` | 模型可见 |
 | `turn/start` | 每轮开始 | `turn` | 仅投影 |
 | `user/message` | 外部输入进入 | `content` | 模型可见 |
-| `assistant/message` | 模型回复到达 | `content`, `tool_calls[]`（可为空） | 模型可见 |
+| `assistant/message` | 模型回复到达 | `phase`(`thinking`\|`action`), `content`, `tool_calls[]`（可为空）, `usage`（可为空） | 模型可见 |
 | `assistant/error` | 模型调用失败 | `turn`, `phase`(`thinking`\|`action`), `error_kind`, `error` | 仅投影 |
 | `tool/result` | 单次工具执行结束 | `call_id`, `name`, `output`, `is_error`, `error_kind`, `duration_ms` | 模型可见 |
 | `policy/decision` | 策略判定 | `call_id`, `decision`(`allow`\|`deny`\|`ask`), `reason` | 仅投影（拒绝理由通过 `tool/result` 回给模型） |
 | `context/compacted` | 压缩发生 | `before_tokens`, `after_tokens`, `dropped[]` | 仅投影 |
-| `turn/end` | 每轮结束 | `turn`, `reason`(`model_stopped`\|`max_turns`\|`error`\|`budget`) | 仅投影 |
-| `session/end` | 会话结束 | `reason`, `usage`(`prompt_tokens`, `completion_tokens`, `cost`) | 仅投影 |
+| `turn/end` | 每轮结束 | `turn`, `reason`(`continue`\|`model_stopped`\|`max_turns`\|`error`\|`budget`) | 仅投影 |
+| `session/end` | 会话结束 | `reason`, `usage`(`prompt_tokens`, `completion_tokens`) | 仅投影 |
+
+**`assistant/message` 带 `phase`，思考与行动各写一条。** 行动请求的输入里包含刚产生的思考消息，只记最终回复就重建不出当时的输入。两段都到达模型，因此两段都是事件。
+
+**`usage` 只记 token，不记金额。** 单价会变，金额是 token × 现价算出来的派生指标；把金额写进事件等于把某天的价格固化成事实。
+
+**`turn/end.reason` 多一个 `continue`。** 它回答「这一轮怎么结束的」，只有最后一轮才会取到四个终止值之一；`session/end.reason` 才回答「任务为什么结束」。
+
+**`system/prompt` 是后补的，原因是实现时撞上了 I2。** 系统提示由业务的分层内容拼成，它同样到达模型，但在最初的十个事件里没有位置——那样「模型看到的一切都能从日志重建」就不成立。它只在内容变化时写一次，`hash` 用于去重，重放时取最后一个 `system/prompt`。
 
 **没有 `tool/call` 事件。** 工具调用是 `assistant/message.tool_calls` 的一部分，`tool/result` 用 `call_id` 指回它。同一个事实只有一个存放处。
 
@@ -148,13 +157,13 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 
 | 不变量 | 测试 |
 |---|---|
-| I1 | `internal/harness/derive_test.go`：固定事件序列 → 固定消息序列的黄金用例 |
-| I2 | `internal/archtest/single_truth_test.go`：用 `go/ast` 扫描全仓，`[]schema.Message` 的构造只允许出现在 `DeriveMessages` 内 |
+| I1 | `internal/session/derive_test.go`：固定事件序列 → 固定消息序列的黄金用例；`internal/engine/loop_test.go`：每次请求实际发出的消息 = 从当时事件前缀派生出的消息 |
+| I2 | `internal/archtest/single_truth_test.go`：用 `go/ast` 扫描全仓，`[]schema.Message` 的构造只允许出现在 `DeriveMessages` 内（未实现，见 §6 的 `RunSub`） |
 | I3 | 工具契约测试：每个工具每种 `ErrorKind` 至少一例 |
-| I4 | 循环测试：四种终止原因各一例，断言 `turn/end.reason` |
+| I4 | `internal/engine/loop_test.go`：断言辞 `turn/end.reason` 与 `session/end.reason` |
 | I5 | 策略测试：空策略下写工具被拒 |
 | I6 | 手动：接一个最小业务，`git diff --stat` 内核目录为空（写进 PR 模板） |
-| I7 | 崩溃测试：写 N 条后强杀，重开读回 N 条 |
+| I7 | `internal/session/derive_test.go`：尾部残片被丢弃且不报错；`internal/engine/loop_test.go`：续跑接着编号 |
 | I8 | 投影测试：从事件算出指标，与运行结果比对 |
 
 ---
@@ -222,7 +231,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | `tools/paths.go` | 64 | **保留** | 路径收敛是内核级安全不变量，与业务无关 |
 | `tools/{bash,read_file,write_file,edit_file}.go` | 410 | **保留实现**，改造契约 | 补 `ErrorKind`；bash 截断改按 rune + 全文落盘；`read_file` 的字节截断同样处理 |
 | `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 在阶段 5 接线 |
-| `context/session.go` | 96 | **删除** → 事件日志 | 唯一的结构性改造 |
+| `context/session.go` | 96 | **已删除** | 阶段 A 完成：唯一的结构性改造，改成 `internal/session` 的事件日志 |
 | `context/composer.go` | 87 | **删除** → `PromptLayers` | 业务提示词写死在代码里，是"不可迁移"的典型 |
 | `context/skill.go` | 88 | **移出内核**，降级为 L2 的示例加载器 | 内核只认"L2 自由文本"，不认识"技能"这个概念 |
 | `context/compactor.go` | 85 | **重写** | 按字符数触发不可解释；改为按 token + 保护锚点，压缩结果写事件 |
@@ -247,6 +256,8 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | 只追加事件日志 | 每轮保存完整消息快照 | 快照能恢复状态，但不能回答"为什么"。归因、eval、回放都需要因果链 |
 | `tool/call` 不是事件 | 调用与结果各一条事件 | 两处真相必然漂移；`assistant/message` 已经完整记录了调用 |
 | `assistant/error` 独立 | 把失败当一条空回复 | 混进去会让 `DeriveMessages` 需要判断有效性，判断逻辑就是 bug 温床 |
+| 思考与行动各一条 `assistant/message` | 合并成一条回复 | 两段都进入了下一轮请求；合并后重建不出模型当时看到的输入 |
+| 用量只记 token | 把金额写进 `session/end` | 单价会变，金额是 token × 现价的派生指标，不是发生过的事实 |
 | trace / metrics 派生 | 运行时双写 trace 与计数器 | 双写会不一致，而且丢一次就永久丢失 |
 | policy 在内核 | 每个工具内部自行检查 | 跨工具语义会分叉；"默认拒绝"必须是一处实现 |
 | 三个注册点 | 通用插件系统（事件 + effect + 生命周期） | 插件系统的语义成本远超收益，且正是"极简长成框架"的入口 |
@@ -262,7 +273,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 
 | 模块 | 预算（行） | 为什么是这个量级 |
 |---|---|---|
-| 事件日志 + `DeriveMessages` | 600–900 | 十种事件的编解码与投影 |
+| 事件日志 + `DeriveMessages` | 600–900 | 十一种事件的编解码与投影 |
 | 循环 | 200–300 | 骨架就是"组装 → 调用 → 执行 → 记录" |
 | 工具运行时（注册、并发、契约校验） | 500–700 | 4 个工具的实现另计 |
 | 上下文（分层、压缩、锚点） | 500–800 | 压缩是最容易失控的部分 |

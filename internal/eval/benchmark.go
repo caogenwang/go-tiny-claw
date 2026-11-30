@@ -7,15 +7,16 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
-	ctxpkg "github.com/yourname/go-tiny-claw/internal/context"
-	"github.com/yourname/go-tiny-claw/internal/engine"
-	"github.com/yourname/go-tiny-claw/internal/observability"
-	"github.com/yourname/go-tiny-claw/internal/provider"
-	"github.com/yourname/go-tiny-claw/internal/schema"
-	"github.com/yourname/go-tiny-claw/internal/tools"
+	"github.com/caogenwang/go-tiny-claw/internal/engine"
+	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/provider"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
 // TestCase 定义了一个需要 Agent 去完成并验证的独立任务
@@ -120,7 +121,7 @@ func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) {
 	if len(testcases) > 0 {
 		log.Printf("平均轮数: %.1f | 平均工具调用: %.1f\n", float64(totalTurns)/float64(len(testcases)), float64(totalToolCalls)/float64(len(testcases)))
 	}
-	log.Printf("总消耗成本: $%.6f\n", totalCost)
+	log.Printf("总消耗成本: ¥%.6f\n", totalCost)
 	log.Println("==================================================")
 }
 
@@ -143,8 +144,14 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 	}
 
 	// 3. 组装具备打点能力 (Tracker) 的引擎
-	session := ctxpkg.NewSession(tc.ID, workDir) // 为本次跑分单独建一个 Session 记账
-	trackedProvider := observability.NewCostTracker(b.llm, b.modelName, session)
+	// 每条用例一份独立的事件日志，跑分失败时可以按日志回放定位
+	sess, err := session.Start(filepath.Join(workDir, ".claw", "sessions", tc.ID+".jsonl"), tc.ID, workDir, b.modelName)
+	if err != nil {
+		return TestResult{TestCaseID: tc.ID, Passed: false, Reason: ReasonError, ErrorMsg: fmt.Sprintf("创建会话失败: %v", err)}
+	}
+	defer sess.Close()
+
+	trackedProvider := observability.NewCostTracker(b.llm, b.modelName)
 	counter := &countingProvider{next: trackedProvider}
 
 	registry := &countingRegistry{Registry: tools.NewRegistry()}
@@ -160,10 +167,15 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 	eng := engine.NewAgentEngine(counter, registry, false, false, opts...)
 
 	// 4. 让 Agent 开始干活
-	session.Append(schema.Message{Role: schema.RoleUser, Content: tc.TaskPrompt})
 	// 我们传入一个空的 reporter 屏蔽普通日志，防止刷屏
-	err := eng.Run(ctx, session, nil)
+	err = eng.Run(ctx, sess, tc.TaskPrompt, nil)
 	turns, toolCalls := counter.calls, registry.execs
+
+	usage, usageErr := sess.Usage()
+	if usageErr != nil {
+		log.Printf("[Bench] ⚠️ 用例 %s 读取用量失败: %v\n", tc.ID, usageErr)
+	}
+	cost := observability.CostCNY(b.modelName, usage.PromptTokens, usage.CompletionTokens)
 
 	if err != nil {
 		reason, msg := ReasonError, fmt.Sprintf("Agent 崩溃: %v", err)
@@ -196,7 +208,7 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 			Reason:       ReasonValidationFailed,
 			Turns:        turns,
 			ToolCalls:    toolCalls,
-			TotalCostCNY: session.TotalCostCNY,
+			TotalCostCNY: cost,
 			DurationMs:   duration,
 			ErrorMsg:     fmt.Sprintf("%s\n产物:\n%s", strings.TrimSpace(string(out)), describeArtifacts(workDir)),
 		}
@@ -208,7 +220,7 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 		Reason:       ReasonPass,
 		Turns:        turns,
 		ToolCalls:    toolCalls,
-		TotalCostCNY: session.TotalCostCNY,
+		TotalCostCNY: cost,
 		DurationMs:   duration,
 	}
 }
