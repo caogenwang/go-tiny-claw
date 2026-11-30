@@ -22,10 +22,15 @@ func main() {
 	promptPtr := flag.String("prompt", "", "要交给 Agent 执行的任务描述")
 	workDirPtr := flag.String("dir", ".", "Agent 运行的工作区目录路径 (默认为当前目录)")
 	sessionPtr := flag.String("session", "cli_default_session", "指定会话 ID，支持断点续传")
+	baseURLPtr := flag.String("base-url", "", "OpenAI 兼容端点；留空则读 CLAW_BASE_URL，再缺省为智谱。本地 LM Studio 用 http://localhost:1234/v1")
+	modelPtr := flag.String("model", "", "模型名；留空则读 CLAW_MODEL，再缺省为 glm-4.5-air")
+	planPtr := flag.Bool("plan", true, "开启 Plan Mode（强制外部化 PLAN.md / TODO.md）")
+	thinkingPtr := flag.Bool("thinking", false, "请求模型先输出思考过程")
 	flag.Parse()
 
 	if *promptPtr == "" {
 		fmt.Println("用法: go-tiny-claw -prompt \"你的任务描述\" [-dir /path/to/workdir] [-session session_id]")
+		fmt.Println("      [-base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-instruct-mlx]")
 		os.Exit(1)
 	}
 
@@ -41,9 +46,12 @@ func main() {
 	fmt.Println("==================================================")
 
 	// 2. 初始化核心基础服务
-	var realProvider provider.LLMProvider
-	modelName := "glm-4.5-air"
-	realProvider = provider.NewZhipuOpenAIProvider(modelName)
+	ep, err := provider.ResolveEndpoint(*baseURLPtr, *modelPtr, "")
+	if err != nil {
+		log.Fatalf("解析模型端点失败: %v", err)
+	}
+	modelName := ep.Model
+	var realProvider provider.LLMProvider = provider.NewOpenAICompatibleProvider(ep.BaseURL, ep.APIKey, ep.Model)
 
 	// 获取持久化 Session
 	sess := ctxpkg.GlobalSessionMgr.GetOrCreate(*sessionPtr, workDir)
@@ -62,8 +70,7 @@ func main() {
 	// 因此这里暂时不挂载 Feishu 审批 Middleware。
 
 	// 4. 初始化核心引擎 (组装器内部会自动加载 Composer, Compactor, Recovery, Reminders)
-	// 开启 EnableThinking = true
-	eng := engine.NewAgentEngine(trackedProvider, registry, false, true)
+	eng := engine.NewAgentEngine(trackedProvider, registry, *thinkingPtr, *planPtr)
 
 	// 【全息追踪装配】：初始化链路追踪 Root Span
 	ctx, rootSpan := observability.StartSpan(context.Background(), "CLI.TaskRun")

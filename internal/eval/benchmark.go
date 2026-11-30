@@ -2,10 +2,12 @@ package eval
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	ctxpkg "github.com/yourname/go-tiny-claw/internal/context"
@@ -28,19 +30,56 @@ type TestCase struct {
 
 // TestResult 存放单次跑分结果
 type TestResult struct {
-	TestCaseID   string
-	Passed       bool
+	TestCaseID string
+	Passed     bool
+	// Reason 说明失败发生在哪一环，取值见 ReasonXxx 常量。
+	Reason       string
+	Turns        int // 模型调用次数，等于实际执行的轮数
+	ToolCalls    int // 工具执行次数
 	TotalCostCNY float64
 	DurationMs   int64
 	ErrorMsg     string
 }
 
+// 终止原因。区分「预算耗尽」与「崩溃」是归因的前提：
+// 前者说明模型没收敛，后者说明 harness 有缺陷，两者的改法完全不同。
+const (
+	ReasonPass             = "pass"
+	ReasonMaxTurns         = "max_turns"
+	ReasonError            = "error"
+	ReasonValidationFailed = "validation_failed"
+)
+
 type BenchmarkRunner struct {
+	llm       provider.LLMProvider
 	modelName string
 }
 
-func NewBenchmarkRunner(model string) *BenchmarkRunner {
-	return &BenchmarkRunner{modelName: model}
+// NewBenchmarkRunner 接收任意 provider，因此同一套用例可以在本地模型与云端模型上跑出可比的结果。
+func NewBenchmarkRunner(llm provider.LLMProvider, model string) *BenchmarkRunner {
+	return &BenchmarkRunner{llm: llm, modelName: model}
+}
+
+// countingProvider 只统计调用次数，用于把「轮数」变成可观测的指标。
+type countingProvider struct {
+	next  provider.LLMProvider
+	calls int
+}
+
+func (c *countingProvider) Generate(ctx context.Context, msgs []schema.Message, defs []schema.ToolDefinition) (*schema.Message, error) {
+	c.calls++
+	return c.next.Generate(ctx, msgs, defs)
+}
+
+// countingRegistry 统计工具执行次数。嵌入接口，只有 Execute 需要改写。
+type countingRegistry struct {
+	tools.Registry
+	execs int
+}
+
+func (c *countingRegistry) Execute(ctx context.Context, call schema.ToolCall) schema.ToolResult {
+	c.execs++
+	return c.Registry.Execute(ctx, call)
 }
 
 // RunSuite 执行一组评测集，并返回跑分报告
@@ -52,25 +91,35 @@ func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) {
 	var results []TestResult
 	passedCount := 0
 	totalCost := 0.0
+	totalTurns := 0
+	totalToolCalls := 0
 
 	for _, tc := range testcases {
 		log.Printf("\n>>> ⏳ 正在执行用例 [%s]: %s\n", tc.ID, tc.Name)
 
 		res := b.runSingleTest(ctx, tc)
 		results = append(results, res)
+		totalTurns += res.Turns
+		totalToolCalls += res.ToolCalls
 
 		if res.Passed {
 			passedCount++
-			log.Printf(">>> ✅ 用例 [%s] 测试通过! | 耗时: %dms | 花费: $%.6f\n", tc.ID, res.DurationMs, res.TotalCostCNY)
+			log.Printf(">>> ✅ 用例 [%s] 通过 | 轮数: %d | 工具调用: %d | 耗时: %dms\n",
+				tc.ID, res.Turns, res.ToolCalls, res.DurationMs)
 		} else {
-			log.Printf(">>> ❌ 用例 [%s] 测试失败! | 错误: %s\n", tc.ID, res.ErrorMsg)
+			log.Printf(">>> ❌ 用例 [%s] 失败(%s) | 轮数: %d | 工具调用: %d\n    %s\n",
+				tc.ID, res.Reason, res.Turns, res.ToolCalls, res.ErrorMsg)
 		}
 		totalCost += res.TotalCostCNY
 	}
 
 	// 打印终极报表
 	log.Println("\n================ 🏆 跑分终极报告 ================")
+	log.Printf("模型: %s\n", b.modelName)
 	log.Printf("总用例数: %d | 成功数: %d | 成功率: %.2f%%\n", len(testcases), passedCount, float64(passedCount)/float64(len(testcases))*100)
+	if len(testcases) > 0 {
+		log.Printf("平均轮数: %.1f | 平均工具调用: %.1f\n", float64(totalTurns)/float64(len(testcases)), float64(totalToolCalls)/float64(len(testcases)))
+	}
 	log.Printf("总消耗成本: $%.6f\n", totalCost)
 	log.Println("==================================================")
 }
@@ -78,9 +127,10 @@ func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) {
 func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestResult {
 	startTime := time.Now()
 
-	// 1. 为每个用例创建一个绝对干净的沙箱目录 (物理隔离)
+	// 1. 为每个用例创建一个绝对干净的沙箱目录 (物理隔离)。
+	// 放在 _bench/ 下：go 工具链忽略下划线开头的目录，用例产物不会污染 go build ./...
 	workDir, _ := os.Getwd()
-	workDir += fmt.Sprintf("/workspace/%s_%d", tc.ID, time.Now().Unix())
+	workDir += fmt.Sprintf("/workspace/_bench/%s_%d", tc.ID, time.Now().Unix())
 	_ = os.MkdirAll(workDir, 0755)
 
 	// 2. (可选) 执行 Setup 脚本准备靶机代码
@@ -88,30 +138,48 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 		cmd := exec.Command("bash", "-c", tc.SetupScript)
 		cmd.Dir = workDir
 		if err := cmd.Run(); err != nil {
-			return TestResult{TestCaseID: tc.ID, Passed: false, ErrorMsg: "靶机 Setup 失败"}
+			return TestResult{TestCaseID: tc.ID, Passed: false, Reason: ReasonError, ErrorMsg: "靶机 Setup 失败"}
 		}
 	}
 
 	// 3. 组装具备打点能力 (Tracker) 的引擎
-	realProvider := provider.NewZhipuOpenAIProvider(b.modelName) // 使用真实的 GLM API
-	session := ctxpkg.NewSession(tc.ID, workDir)                 // 为本次跑分单独建一个 Session 记账
-	trackedProvider := observability.NewCostTracker(realProvider, b.modelName, session)
+	session := ctxpkg.NewSession(tc.ID, workDir) // 为本次跑分单独建一个 Session 记账
+	trackedProvider := observability.NewCostTracker(b.llm, b.modelName, session)
+	counter := &countingProvider{next: trackedProvider}
 
-	registry := tools.NewRegistry()
+	registry := &countingRegistry{Registry: tools.NewRegistry()}
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewWriteFileTool(workDir))
 	registry.Register(tools.NewBashTool(workDir))
 	registry.Register(tools.NewEditFileTool(workDir))
 
-	eng := engine.NewAgentEngine(trackedProvider, registry, false, false)
+	var opts []engine.EngineOption
+	if tc.MaxTurns > 0 {
+		opts = append(opts, engine.WithMaxTurns(tc.MaxTurns))
+	}
+	eng := engine.NewAgentEngine(counter, registry, false, false, opts...)
 
 	// 4. 让 Agent 开始干活
 	session.Append(schema.Message{Role: schema.RoleUser, Content: tc.TaskPrompt})
 	// 我们传入一个空的 reporter 屏蔽普通日志，防止刷屏
 	err := eng.Run(ctx, session, nil)
+	turns, toolCalls := counter.calls, registry.execs
 
 	if err != nil {
-		return TestResult{TestCaseID: tc.ID, Passed: false, ErrorMsg: fmt.Sprintf("Agent 崩溃: %v", err)}
+		reason, msg := ReasonError, fmt.Sprintf("Agent 崩溃: %v", err)
+		if errors.Is(err, engine.ErrMaxTurnsExceeded) {
+			reason = ReasonMaxTurns
+			msg = fmt.Sprintf("轮数预算耗尽（%d 轮），任务未完成", turns)
+		}
+		return TestResult{
+			TestCaseID: tc.ID,
+			Passed:     false,
+			Reason:     reason,
+			Turns:      turns,
+			ToolCalls:  toolCalls,
+			DurationMs: time.Since(startTime).Milliseconds(),
+			ErrorMsg:   msg,
+		}
 	}
 
 	// 5. 【核心断言】Agent 跑完了，我们来验收成果！
@@ -125,16 +193,46 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 		return TestResult{
 			TestCaseID:   tc.ID,
 			Passed:       false,
+			Reason:       ReasonValidationFailed,
+			Turns:        turns,
+			ToolCalls:    toolCalls,
 			TotalCostCNY: session.TotalCostCNY,
 			DurationMs:   duration,
-			ErrorMsg:     fmt.Sprintf("验证脚本执行失败: %s", string(out)),
+			ErrorMsg:     fmt.Sprintf("%s\n产物:\n%s", strings.TrimSpace(string(out)), describeArtifacts(workDir)),
 		}
 	}
 
 	return TestResult{
 		TestCaseID:   tc.ID,
 		Passed:       true,
+		Reason:       ReasonPass,
+		Turns:        turns,
+		ToolCalls:    toolCalls,
 		TotalCostCNY: session.TotalCostCNY,
 		DurationMs:   duration,
 	}
+}
+
+// describeArtifacts 列出工作区里的文件与大小。
+// 验证脚本失败时它通常什么都不打印，而「产物是 0 字节」正是最常见的失败形态。
+func describeArtifacts(workDir string) string {
+	entries, err := os.ReadDir(workDir)
+	if err != nil {
+		return "  (无法读取工作区)"
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		if e.IsDir() {
+			continue // 跳过 .claw 等目录
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&b, "  %s (%d bytes)\n", e.Name(), info.Size())
+	}
+	if b.Len() == 0 {
+		return "  (空工作区)"
+	}
+	return b.String()
 }

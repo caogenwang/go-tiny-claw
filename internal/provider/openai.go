@@ -13,20 +13,36 @@ import (
 )
 
 type OpenAIProvider struct {
-	client openai.Client
-	model  string
+	client      openai.Client
+	model       string
+	temperature float64
 }
 
+// SetTemperature 设置采样温度。默认 0：同一提示词与工具集必须给出可比较的结果，
+// 否则跑分无法区分「改动变好了」和「这次运气好」。
+func (p *OpenAIProvider) SetTemperature(t float64) {
+	p.temperature = t
+}
+
+// NewOpenAICompatibleProvider 连接任意 OpenAI 兼容端点：LM Studio、vLLM、Ollama、智谱等。
+// apiKey 为空时填入占位值，因为本地服务通常不校验鉴权，但客户端要求非空。
+func NewOpenAICompatibleProvider(baseURL, apiKey, model string) *OpenAIProvider {
+	if apiKey == "" {
+		apiKey = "not-needed"
+	}
+	return &OpenAIProvider{
+		client: openai.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(baseURL)),
+		model:  model,
+	}
+}
+
+// NewZhipuOpenAIProvider 连接智谱端点，凭证取自 ZHIPU_API_KEY。
 func NewZhipuOpenAIProvider(model string) *OpenAIProvider {
 	apiKey := os.Getenv("ZHIPU_API_KEY")
 	if apiKey == "" {
 		panic("请设置 ZHIPU_API_KEY 环境变量")
 	}
-	baseURL := "https://open.bigmodel.cn/api/paas/v4/"
-	return &OpenAIProvider{
-		client: openai.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(baseURL)),
-		model:  model,
-	}
+	return NewOpenAICompatibleProvider(DefaultZhipuBaseURL, apiKey, model)
 }
 
 func (p *OpenAIProvider) Generate(ctx context.Context, msgs []schema.Message, availableTools []schema.ToolDefinition) (*schema.Message, error) {
@@ -95,8 +111,9 @@ func (p *OpenAIProvider) Generate(ctx context.Context, msgs []schema.Message, av
 	}
 
 	params := openai.ChatCompletionNewParams{
-		Model:    p.model,
-		Messages: openaiMsgs,
+		Model:       p.model,
+		Messages:    openaiMsgs,
+		Temperature: openai.Float(p.temperature),
 	}
 	if len(openaiTools) > 0 {
 		params.Tools = openaiTools

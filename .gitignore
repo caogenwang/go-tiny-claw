@@ -1,8 +1,11 @@
 # 运行时产物：链路追踪导出（internal/observability/trace.go）
 .claw/traces/
+**/.claw/traces/
 
-# 评测运行时创建的工作区（internal/eval 每条 case 一个 <ID>_<unix> 目录）
-workspace/*_[0-9]*/
+# 评测运行时创建的工作区（internal/eval 每条 case 一个 <ID>_<unix> 目录）。
+# 放在 _bench/ 下是因为 go 工具链忽略下划线开头的目录：用例产物里可能有编译不过的 Go 文件，
+# 不能让它们进入 go build ./... 的扫描范围。
+workspace/_bench/
 
 # 编译产物
 /bin/
