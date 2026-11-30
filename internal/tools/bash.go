@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
 // DefaultBashTimeout 是单条命令的默认超时。

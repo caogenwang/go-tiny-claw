@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yourname/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
 type PromptComposer struct {

@@ -5,8 +5,8 @@ import (
 	"flag"
 	"log"
 
-	"github.com/yourname/go-tiny-claw/internal/eval"
-	"github.com/yourname/go-tiny-claw/internal/provider"
+	"github.com/caogenwang/go-tiny-claw/internal/eval"
+	"github.com/caogenwang/go-tiny-claw/internal/provider"
 )
 
 func main() {

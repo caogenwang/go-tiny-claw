@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yourname/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"time"
 )
 

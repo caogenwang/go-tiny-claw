@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/yourname/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
 // AgentRunner 定义了引擎向外部工具暴露的特定执行能力接口

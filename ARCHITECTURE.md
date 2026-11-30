@@ -28,7 +28,7 @@
 | 极简即是正义 | 只给模型 4 个图灵完备原语工具：`read_file` / `write_file` / `edit_file` / `bash` |
 | 状态外部化 | PlanMode 下强制 Agent 把计划写入 `PLAN.md`、进度写入 `TODO.md` |
 
-- Go module：`github.com/yourname/go-tiny-claw`（占位符，未替换为真实仓库地址）
+- Go module：`github.com/caogenwang/go-tiny-claw`（占位符，未替换为真实仓库地址）
 - Go 版本：1.25.0
 - 主要依赖：
   - `github.com/anthropics/anthropic-sdk-go v1.30.0`

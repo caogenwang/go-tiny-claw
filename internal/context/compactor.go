@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/yourname/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
 type Compactor struct {
