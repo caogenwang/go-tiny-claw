@@ -81,3 +81,29 @@ func TestReadFileRoundTrip(t *testing.T) {
 		t.Fatalf("内容不符: %q", out)
 	}
 }
+
+// 行号区间让大文件可以先 grep 定位再读区间，而不是整读触发落盘。
+func TestReadFileLineRange(t *testing.T) {
+	root := t.TempDir()
+	if _, err := NewWriteFileTool(root).Execute(context.Background(),
+		[]byte(`{"path":"f.txt","content":"line1\nline2\nline3\nline4\n"}`)); err != nil {
+		t.Fatalf("准备文件失败: %v", err)
+	}
+
+	out, err := NewReadFileTool(root).Execute(context.Background(), []byte(`{"path":"f.txt","start_line":2,"end_line":3}`))
+	if err != nil {
+		t.Fatalf("读取区间失败: %v", err)
+	}
+	if out != "line2\nline3" {
+		t.Fatalf("区间内容不符: %q", out)
+	}
+
+	// 省略 end_line 读到末尾。
+	out, err = NewReadFileTool(root).Execute(context.Background(), []byte(`{"path":"f.txt","start_line":3}`))
+	if err != nil {
+		t.Fatalf("读到末尾失败: %v", err)
+	}
+	if out != "line3\nline4" {
+		t.Fatalf("末尾区间内容不符: %q", out)
+	}
+}

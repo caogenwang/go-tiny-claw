@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -21,6 +23,10 @@ import (
 
 // DefaultMaxTurns 是主循环的默认轮数上限：达到后 Run 结束并返回 ErrMaxTurnsExceeded。
 const DefaultMaxTurns = 25
+
+// repeatFailureThreshold 是同参连续失败达到该次数后，内核直接拒绝重试（死循环防护）。
+// 拒绝理由走 policy/decision，不再伪装成用户发言。
+const repeatFailureThreshold = 3
 
 // historyWindow 是每次请求带给模型的历史消息条数上限。
 // 它只是窗口，不是压缩：压缩必须以 context/compacted 事件落盘（见 docs/00-design-constraints.md §2.2）。
@@ -80,6 +86,12 @@ func WithMaxDuration(d time.Duration) EngineOption {
 	}
 }
 
+// WithCompactPolicy 设置上下文压缩策略。零值（TriggerTokens 或 RetainTurns 非正）
+// 即禁用，与默认行为一致——压缩不因装配疏忽而悄悄开启。
+func WithCompactPolicy(p session.CompactPolicy) EngineOption {
+	return func(e *AgentEngine) { e.compactPolicy = p }
+}
+
 type AgentEngine struct {
 	provider       provider.LLMProvider
 	registry       tools.Registry
@@ -89,9 +101,10 @@ type AgentEngine struct {
 	maxTokens      int
 	maxDuration    time.Duration
 	compactor      *ctxpkg.Compactor
-	recovery       *ctxpkg.RecoveryManager
-	injector       *ReminderInjector // 【新增】提醒注入器
 	policyFn       policy.Func
+	compactPolicy  session.CompactPolicy
+	repeatFailures map[string]int // 同参连续失败次数，decide 据此拦截死循环
+	repeatMu       sync.Mutex
 }
 
 func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking bool, opts ...EngineOption) *AgentEngine {
@@ -101,9 +114,8 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking boo
 		EnableThinking: enableThinking,
 		maxTurns:       DefaultMaxTurns,
 		compactor:      ctxpkg.NewCompactor(200000, 6),
-		recovery:       ctxpkg.NewRecoveryManager(),
-		injector:       NewReminderInjector(), // 【初始化注入器】
 		policyFn:       policy.Default,
+		repeatFailures: make(map[string]int),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -203,12 +215,6 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 	}
 }
 
-// failedCall 记录一次失败的工具调用，供死循环检测按整批而不是按批内第一个工具判定。
-type failedCall struct {
-	call   schema.ToolCall
-	result schema.ToolResult
-}
-
 // runTurn 执行一轮「派生上下文 → 推理 → 执行工具 → 记录」。
 // finished 为 true 表示模型本轮没有再请求工具，主循环可以结束。
 //
@@ -225,7 +231,7 @@ func (e *AgentEngine) runTurn(
 	defer turnSpan.EndSpan()
 
 	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow}
-	contextHistory, err := sess.Messages(derive)
+	contextHistory, _, err := sess.CompactIfNeeded(derive, e.compactPolicy)
 	if err != nil {
 		return false, err
 	}
@@ -314,11 +320,6 @@ func (e *AgentEngine) runTurn(
 		appendEr = sess.AppendPolicyDecision(callID, string(v.Decision), v.Reason)
 	}
 
-	var (
-		failedMu sync.Mutex
-		failed   []failedCall
-	)
-
 	for _, toolCall := range actionResp.ToolCalls {
 		wg.Add(1)
 
@@ -343,8 +344,18 @@ func (e *AgentEngine) runTurn(
 			durationMS := time.Since(started).Milliseconds()
 
 			finalOutput := result.Output
-			if result.IsError {
-				finalOutput = e.recovery.AnalyzeAndInject(call.Name, result.Output)
+
+			// 同参连续失败计数：真实执行失败累加，成功清零；策略拒绝不算执行，不计。
+			// decide 下一轮读它，同参失败达到阈值即拒，理由走 policy/decision 而不是注入发言。
+			if verdict.Decision == policy.Allow {
+				fp := fingerprint(call.Name, call.Arguments)
+				e.repeatMu.Lock()
+				if result.IsError {
+					e.repeatFailures[fp]++
+				} else {
+					delete(e.repeatFailures, fp)
+				}
+				e.repeatMu.Unlock()
 			}
 
 			// 落盘的就是回给模型的原文：派生不能凭空加工内容（I1）。
@@ -363,12 +374,6 @@ func (e *AgentEngine) runTurn(
 				}
 				reporter.OnToolResult(turnCtx, call.Name, displayOutput, result.IsError)
 			}
-
-			if result.IsError {
-				failedMu.Lock()
-				failed = append(failed, failedCall{call: call, result: final})
-				failedMu.Unlock()
-			}
 		}(toolCall)
 	}
 
@@ -377,30 +382,14 @@ func (e *AgentEngine) runTurn(
 		return false, appendEr
 	}
 
-	// 【核心防线】：在进入下一轮前，进行死循环探测与注入。
-	// 整批全部成功才重置计数；只要有一个失败就按各自的参数指纹累计。
-	if len(failed) == 0 {
-		e.injector.Reset()
-	} else {
-		for _, f := range failed {
-			if reminderMsg := e.injector.CheckAndInject(f.call, f.result); reminderMsg != nil {
-				// 这是 harness 注入的输入，模型能看到，所以也要进日志。
-				// 阶段 C 会把它改成 policy/decision，拒绝理由不再伪装成用户发言。
-				if err := sess.AppendUserMessage(reminderMsg.Content); err != nil {
-					return false, err
-				}
-				break
-			}
-		}
-	}
-
 	return false, e.endTurn(sess, turn, session.ReasonContinue)
 }
 
 // decide 执行一次策略判定。
 //
 // 非法取值与 ask 都按拒绝处理：前者是策略实现的 bug，后者需要有审批通道才能放行，
-// 在通道接入之前放行等于跳过审批。
+// 在通道接入之前放行等于跳过审批。业务策略放行后，再查同参连续失败计数：
+// 达到阈值说明模型在对同一失败参数空转，内核直接拒绝，理由走 policy/decision。
 func (e *AgentEngine) decide(ctx context.Context, call schema.ToolCall) policy.Verdict {
 	spec, known := e.registry.Spec(call.Name)
 	verdict := e.policyFn(ctx, policy.Call{
@@ -412,7 +401,6 @@ func (e *AgentEngine) decide(ctx context.Context, call schema.ToolCall) policy.V
 	})
 	switch verdict.Decision {
 	case policy.Allow, policy.Deny:
-		return verdict
 	case policy.Ask:
 		verdict.Decision = policy.Deny
 		verdict.Reason = "需要人工审批，当前入口没有审批通道：" + verdict.Reason
@@ -423,6 +411,29 @@ func (e *AgentEngine) decide(ctx context.Context, call schema.ToolCall) policy.V
 			Reason:   fmt.Sprintf("策略返回了非法判定 %q，按拒绝处理", verdict.Decision),
 		}
 	}
+
+	if verdict.Decision == policy.Allow {
+		fp := fingerprint(call.Name, call.Arguments)
+		e.repeatMu.Lock()
+		failCount := e.repeatFailures[fp]
+		e.repeatMu.Unlock()
+		if failCount >= repeatFailureThreshold {
+			return policy.Verdict{
+				Decision: policy.Deny,
+				Reason:   fmt.Sprintf("同参数已连续失败 %d 次，疑似死循环，内核拒绝重试", failCount),
+			}
+		}
+	}
+	return verdict
+}
+
+// fingerprint 为「工具名 + 参数」算稳定指纹：只有同名且同参的连续失败才累计。
+// 换一个参数就等于换了指纹，计数从零开始。
+func fingerprint(toolName string, args []byte) string {
+	h := md5.New()
+	h.Write([]byte(toolName))
+	h.Write(args)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // deniedResult 把拒绝理由变成回给模型的工具结果；放行时返回零值，由调用处执行工具。
@@ -576,9 +587,6 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 				result := readOnlyRegistry.Execute(ctx, call)
 
 				finalOutput := result.Output
-				if result.IsError {
-					finalOutput = e.recovery.AnalyzeAndInject(call.Name, result.Output)
-				}
 
 				if r != nil {
 					display := finalOutput

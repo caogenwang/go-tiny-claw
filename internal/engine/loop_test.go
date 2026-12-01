@@ -522,3 +522,91 @@ func TestPolicyGrantsAndReadOnlyDefaults(t *testing.T) {
 		})
 	}
 }
+
+// bigOutputRegistry 每次执行返回一段长文本，用于把上下文快速堆到压缩阈值以上。
+type bigOutputRegistry struct {
+	fakeRegistry
+}
+
+func (r *bigOutputRegistry) Execute(_ context.Context, call schema.ToolCall) schema.ToolResult {
+	return schema.ToolResult{ToolCallID: call.ID, Output: strings.Repeat("x", 400)}
+}
+
+// 上下文超限时主循环应压缩并继续，压缩决策落成 context/compacted 事件，任务不被压崩。
+func TestRunCompactsWhenContextOverflows(t *testing.T) {
+	sess := newTestSession(t, "test-compact")
+	r := &bigOutputRegistry{fakeRegistry{specs: map[string]tools.ToolSpec{"noop": {}}}}
+
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 6, toolName: "noop"}, r, false,
+		WithCompactPolicy(session.CompactPolicy{TriggerTokens: 20, RetainTurns: 1}))
+	if err := eng.Run(context.Background(), sess, "跑几步", nil); err != nil {
+		t.Fatalf("压缩不应导致任务失败: %v", err)
+	}
+
+	events, err := session.Read(sess.Path())
+	if err != nil {
+		t.Fatalf("读会话日志: %v", err)
+	}
+	compacted := 0
+	for _, ev := range events {
+		if ev.Type == session.TypeContextCompacted {
+			compacted++
+		}
+	}
+	if compacted == 0 {
+		t.Fatal("上下文超限后没有写 context/compacted 事件")
+	}
+}
+
+// failingRegistry 每次执行都返回错误，用于模拟同参反复失败。
+type failingRegistry struct {
+	fakeRegistry
+	executed int32
+}
+
+func (r *failingRegistry) Execute(_ context.Context, call schema.ToolCall) schema.ToolResult {
+	atomic.AddInt32(&r.executed, 1)
+	return schema.ToolResult{ToolCallID: call.ID, Output: "boom", IsError: true, ErrorKind: errkind.Internal}
+}
+
+// E5：同参连续失败 ≥3 次后，内核拒绝下一次重试。拒绝走 policy/decision，
+// 不再把纠正指令伪装成用户发言注入日志。
+func TestRepeatFailureDeniedByPolicy(t *testing.T) {
+	sess := newTestSession(t, "test-repeat-failure")
+	r := &failingRegistry{fakeRegistry: fakeRegistry{specs: map[string]tools.ToolSpec{"noop": {}}}}
+
+	eng := NewAgentEngine(&scriptedProvider{toolTurns: 4, toolName: "noop"}, r, false)
+	if err := eng.Run(context.Background(), sess, "反复失败", nil); err != nil {
+		t.Fatalf("死循环防护不应导致任务失败: %v", err)
+	}
+
+	if got := atomic.LoadInt32(&r.executed); got != 3 {
+		t.Fatalf("工具实际执行 %d 次，期望 3 次（第 4 次被拒绝）", got)
+	}
+
+	events, err := session.Read(sess.Path())
+	if err != nil {
+		t.Fatalf("读取事件日志: %v", err)
+	}
+	var decisions []string
+	var denyReason string
+	for _, ev := range events {
+		if ev.Type != session.TypePolicyDecision {
+			continue
+		}
+		var d session.PolicyDecision
+		if err := ev.Decode(&d); err != nil {
+			t.Fatalf("解析 policy/decision: %v", err)
+		}
+		decisions = append(decisions, d.Decision)
+		if d.Decision == string(policy.Deny) {
+			denyReason = d.Reason
+		}
+	}
+	if want := []string{string(policy.Allow), string(policy.Allow), string(policy.Allow), string(policy.Deny)}; !reflect.DeepEqual(decisions, want) {
+		t.Fatalf("策略判定 = %v，期望三次放行后一次拒绝", decisions)
+	}
+	if !strings.Contains(denyReason, "死循环") {
+		t.Fatalf("拒绝理由应说明死循环防护: %q", denyReason)
+	}
+}

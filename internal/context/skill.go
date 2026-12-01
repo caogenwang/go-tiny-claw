@@ -22,7 +22,10 @@ func NewSkillLoader(workDir string) *SkillLoader {
 	return &SkillLoader{workDir: workDir}
 }
 
-func (s *SkillLoader) LoadAll() string {
+// List 返回技能的清单（名字 + 触发条件），不含正文。正文属于按需读取的内容：
+// 模型需要时用 read_file 读 `.claw/skills/<name>/SKILL.md`，系统提示只保留索引。
+// 把全文常驻进系统提示会随技能数量无限膨胀，且绝大多数技能一次任务都用不到。
+func (s *SkillLoader) List() string {
 	skillBaseDir := filepath.Join(s.workDir, ".claw", "skills")
 
 	if _, err := os.Stat(skillBaseDir); os.IsNotExist(err) {
@@ -31,7 +34,7 @@ func (s *SkillLoader) LoadAll() string {
 
 	var skillsBuilder strings.Builder
 	skillsBuilder.WriteString("\n### 可用专业技能 (Agent Skills)\n")
-	skillsBuilder.WriteString("以下是你拥有的标准化外挂技能，请在符合 description 描述的场景下严格遵循其正文指令：\n\n")
+	skillsBuilder.WriteString("以下技能按需加载：先用 read_file 读 `.claw/skills/<技能名>/SKILL.md` 拿到正文，再严格照它执行。\n\n")
 
 	err := filepath.WalkDir(skillBaseDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -41,18 +44,13 @@ func (s *SkillLoader) LoadAll() string {
 			content, err := os.ReadFile(path)
 			if err == nil {
 				skill := parseSkillMD(string(content))
-
-				skillsBuilder.WriteString(fmt.Sprintf("#### 技能名称: %s\n", skill.Name))
-				skillsBuilder.WriteString(fmt.Sprintf("**触发条件**: %s\n\n", skill.Description))
-				skillsBuilder.WriteString("**执行指南**:\n")
-				skillsBuilder.WriteString(skill.Body)
-				skillsBuilder.WriteString("\n\n---\n")
+				fmt.Fprintf(&skillsBuilder, "- **%s**：%s\n", skill.Name, skill.Description)
 			}
 		}
 		return nil
 	})
 
-	if err != nil || skillsBuilder.Len() < 50 {
+	if err != nil || skillsBuilder.Len() < 60 {
 		return ""
 	}
 

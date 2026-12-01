@@ -51,17 +51,61 @@ func Compose(state business.State, layers business.PromptLayers) schema.Message 
 	return schema.Message{Role: schema.RoleSystem, Content: prompt.String()}
 }
 
-// LoadProjectContext 读取项目自带的规范与技能，供业务放进 L2/L3。
+// LoadProjectContext 读取项目自带的规范与技能索引，供业务放进 L2/L3。
 // 内核不调用它：认识 AGENTS.md 与 .claw/skills 的是业务，不是内核。
+//
+// 两者都只取「导航索引」而不是全文：AGENTS.md 压成标题 + 每段首句，技能只列
+// 名字与触发条件。正文仍可通过 read_file 按需读，系统提示不随项目规模无限膨胀。
 func LoadProjectContext(workDir string) string {
 	var out strings.Builder
 
 	if content, err := os.ReadFile(filepath.Join(workDir, "AGENTS.md")); err == nil {
-		out.WriteString("# 项目专属指南 (来自 AGENTS.md)\n```markdown\n")
-		out.WriteString(string(content))
-		out.WriteString("\n```\n")
+		out.WriteString("# 项目专属指南索引 (AGENTS.md 摘要，正文用 read_file 按需读)\n")
+		out.WriteString(summarizeMarkdown(string(content)))
 	}
-	out.WriteString(NewSkillLoader(workDir).LoadAll())
+	out.WriteString(NewSkillLoader(workDir).List())
 
 	return out.String()
+}
+
+// summarizeMarkdown 把 markdown 压成导航索引：保留各级标题与每段首句。
+func summarizeMarkdown(content string) string {
+	lines := strings.Split(content, "\n")
+	var out strings.Builder
+	inParagraph := false
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			inParagraph = false
+			continue
+		}
+		if strings.HasPrefix(t, "#") {
+			inParagraph = false
+			out.WriteString(t)
+			out.WriteString("\n")
+			continue
+		}
+		if inParagraph {
+			continue // 同一段落的后续行丢弃
+		}
+		inParagraph = true
+		out.WriteString(firstSentence(t))
+		out.WriteString("\n")
+	}
+	return out.String()
+}
+
+// firstSentence 取到第一个句号为止，避免把整段正文塞进系统提示。
+func firstSentence(s string) string {
+	runes := []rune(s)
+	for i, r := range runes {
+		switch r {
+		case '。', '！', '？', '.', '!', '?':
+			return string(runes[:i+1])
+		}
+	}
+	if len(runes) > 120 {
+		return string(runes[:120]) + "…"
+	}
+	return s
 }

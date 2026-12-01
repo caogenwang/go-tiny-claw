@@ -59,3 +59,20 @@ func TestLoadProjectContext(t *testing.T) {
 		t.Fatalf("未读到 AGENTS.md: %q", got)
 	}
 }
+
+// AGENTS.md 只进「标题 + 首句」的索引，正文不进系统提示。
+func TestSummarizeMarkdownKeepsFirstSentenceOnly(t *testing.T) {
+	in := "# 标题\n\n第一句。第二句被丢。\n\n## 子标题\n\n又一段。继续也丢。\n"
+	got := summarizeMarkdown(in)
+
+	for _, want := range []string{"# 标题", "第一句。", "## 子标题", "又一段。"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("缺少 %q:\n%s", want, got)
+		}
+	}
+	for _, no := range []string{"第二句被丢", "继续也丢"} {
+		if strings.Contains(got, no) {
+			t.Fatalf("不应保留 %q:\n%s", no, got)
+		}
+	}
+}

@@ -39,6 +39,8 @@ type Options struct {
 	MaxTurns    int
 	MaxTokens   int
 	MaxDuration time.Duration
+	// Compact 是上下文压缩策略；零值禁用（默认）。
+	Compact session.CompactPolicy
 	// OnSession 在会话打开后、任务开始前回调一次，用于展示会话路径与是否续跑。
 	OnSession func(sess *session.Session, resumed bool)
 	// WrapProvider 与 WrapRegistry 供评测在不改内核的前提下加计数与打点；为 nil 表示不包装。
@@ -103,6 +105,10 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	}
 	if opts.MaxDuration > 0 {
 		engineOpts = append(engineOpts, engine.WithMaxDuration(opts.MaxDuration))
+	}
+	// 零值策略不生效，压缩默认关闭。
+	if opts.Compact.TriggerTokens > 0 && opts.Compact.RetainTurns > 0 {
+		engineOpts = append(engineOpts, engine.WithCompactPolicy(opts.Compact))
 	}
 
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)
