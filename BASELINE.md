@@ -171,10 +171,37 @@ go run ./cmd/claw -prompt "用 bash 执行 echo hello" -dir <临时目录>
 | I6 | 三个入口（claw、agentops、bench）都只构造 `Business` 与 `Options`；内核无新增 `if business == ...` 分支 |
 | I2 | 提示词只在 `context.Compose` 里拼装，`system/prompt` 事件记录最终内容（`TestRunWritesPromptLayers`） |
 
+## 阶段 D 的改动（2026-12-01）
+
+把「能不能跑通」从「模型行不行」里拆出来，让通过率能被归因。
+
+| 文件 | 改动 | 为什么 |
+|---|---|---|
+| `internal/eval/cases.go`（新增） | `Track`（harness / model）与内置 11 条用例 | U5。用例要 ≥10 条才有统计意义 |
+| `internal/eval/benchmark.go` | `RunSuite` 返回 `*Report`，按轨道统计 `ByTrack`；`BenchmarkRunner.SandboxRoot` 可指向临时目录 | 模型不行不能冒充内核不行；测试不写进仓库 |
+| `cmd/bench` | 改用 `eval.DefaultSuite()` | 用例与判卷收进一处，跑分入口不再手写 |
+| `internal/eval/benchmark_test.go`（新增） | 离线测试：判卷只看产物、轨道分离、`max_turns` 归因、用例结构校验 | 跑分机制本身不依赖真实模型就能验证 |
+
+轨道按**失败归因**划分，不按用到的工具划分。首轮把 `test_005`（大文件定位）与 `test_008`（重复读取）挂在 harness 轨道，查会话日志发现落盘提示与读取都正常、是模型自己编了内容，于是改归 model 轨道——轨道标错比没有轨道更误导。
+
+### 验收记录
+
+```text
+gofmt -l .            → 无输出
+go vet ./...          → 通过
+go test -race ./...   → 全部通过
+go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-instruct-mlx
+                      第 1 轮 → 6/11（harness 4/4，model 2/7）
+                      第 2 轮 → 6/11（harness 4/4，model 2/7），temperature=0 下无波动
+```
+
+| 不变量 | 证据 |
+|---|---|
+| I8 | `TestRunSuiteSplitsTracks`（模型轨道失败不拖累 harness 轨道通过率）、`TestRunSuiteReportsMaxTurns`（撞轮数上限与崩溃分开）、`TestRunSuiteValidatesArtifacts`（判卷只看物理产物） |
+
 ## 阶段 0 之后仍未解决的观测缺口
 
 这些不是 bug，是后续阶段的输入，记在这里避免被当成遗漏：
 
 - trace 里没有 `compact` / `approval.wait` / `provider.retry` 节点（阶段 7）
 - 日志无关联 ID，并发任务的工具输出交错后无法归因（阶段 7）
-- 没有任何 eval，`internal/eval` 仍只有 exit code 一个断言（阶段 2 起建，阶段 6 扩展）

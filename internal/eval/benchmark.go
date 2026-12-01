@@ -23,6 +23,7 @@ import (
 
 // TestCase 定义了一个需要 Agent 去完成并验证的独立任务
 type TestCase struct {
+	Track          Track  // 这个用例在测 harness 还是测模型，见 TrackHarness / TrackModel
 	ID             string // 用例唯一标识
 	Name           string // 用例名称
 	SetupScript    string // 【可选】在 Agent 运行前执行的 bash 脚本 (用于初始化靶机代码)
@@ -56,6 +57,9 @@ const (
 type BenchmarkRunner struct {
 	llm       provider.LLMProvider
 	modelName string
+	// SandboxRoot 是每条用例沙箱的父目录；留空时为 <当前目录>/workspace/_bench。
+	// 测试要把它指到临时目录，避免写进仓库。
+	SandboxRoot string
 }
 
 // NewBenchmarkRunner 接收任意 provider，因此同一套用例可以在本地模型与云端模型上跑出可比的结果。
@@ -101,13 +105,36 @@ func (c *countingRegistry) Execute(ctx context.Context, call schema.ToolCall) sc
 	return c.Registry.Execute(ctx, call)
 }
 
-// RunSuite 执行一组评测集，并返回跑分报告
-func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) {
+// TrackReport 是单条轨道的通过情况。两条轨道分开报，才能区分「模型不行」与「内核不行」。
+type TrackReport struct {
+	Total  int
+	Passed int
+}
+
+// Report 是一次完整跑分的结果。通过率按轨道拆开统计。
+type Report struct {
+	Model        string
+	Results      []TestResult
+	ByTrack      map[Track]TrackReport
+	TotalCostCNY float64
+}
+
+// PassRate 返回某条轨道的通过率（0–1）；轨道没有用例时返回 0。
+func (r *Report) PassRate(track Track) float64 {
+	tr := r.ByTrack[track]
+	if tr.Total == 0 {
+		return 0
+	}
+	return float64(tr.Passed) / float64(tr.Total)
+}
+
+// RunSuite 执行一组评测集，打印并返回跑分报告
+func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) *Report {
 	log.Println("==================================================")
 	log.Printf("🚀 启动自动化 Harness Benchmark 评估... | 模型: %s\n", b.modelName)
 	log.Println("==================================================")
 
-	var results []TestResult
+	report := &Report{Model: b.modelName, ByTrack: map[Track]TrackReport{}}
 	passedCount := 0
 	totalCost := 0.0
 	totalTurns := 0
@@ -117,7 +144,13 @@ func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) {
 		log.Printf("\n>>> ⏳ 正在执行用例 [%s]: %s\n", tc.ID, tc.Name)
 
 		res := b.runSingleTest(ctx, tc)
-		results = append(results, res)
+		report.Results = append(report.Results, res)
+		tr := report.ByTrack[tc.Track]
+		tr.Total++
+		if res.Passed {
+			tr.Passed++
+		}
+		report.ByTrack[tc.Track] = tr
 		totalTurns += res.Turns
 		totalToolCalls += res.ToolCalls
 
@@ -139,8 +172,13 @@ func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) {
 	if len(testcases) > 0 {
 		log.Printf("平均轮数: %.1f | 平均工具调用: %.1f\n", float64(totalTurns)/float64(len(testcases)), float64(totalToolCalls)/float64(len(testcases)))
 	}
+	log.Printf("harness 轨道: %d/%d | model 轨道: %d/%d\n",
+		report.ByTrack[TrackHarness].Passed, report.ByTrack[TrackHarness].Total,
+		report.ByTrack[TrackModel].Passed, report.ByTrack[TrackModel].Total)
 	log.Printf("总消耗成本: ¥%.6f\n", totalCost)
 	log.Println("==================================================")
+	report.TotalCostCNY = totalCost
+	return report
 }
 
 func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestResult {
@@ -148,8 +186,12 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 
 	// 1. 为每个用例创建一个绝对干净的沙箱目录 (物理隔离)。
 	// 放在 _bench/ 下：go 工具链忽略下划线开头的目录，用例产物不会污染 go build ./...
-	workDir, _ := os.Getwd()
-	workDir += fmt.Sprintf("/workspace/_bench/%s_%d", tc.ID, time.Now().Unix())
+	root := b.SandboxRoot
+	if root == "" {
+		cwd, _ := os.Getwd()
+		root = cwd + "/workspace/_bench"
+	}
+	workDir := fmt.Sprintf("%s/%s_%d", root, tc.ID, time.Now().UnixNano())
 	_ = os.MkdirAll(workDir, 0755)
 
 	// 2. (可选) 执行 Setup 脚本准备靶机代码
