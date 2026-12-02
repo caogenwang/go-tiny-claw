@@ -7,7 +7,6 @@ import (
 	"log"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
-	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
@@ -91,14 +90,6 @@ func (r *registryImpl) Spec(name string) (ToolSpec, bool) {
 }
 
 func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema.ToolResult {
-	// 【埋点 5】：开启工具执行的 Span
-	ctx, span := observability.StartSpan(ctx, "Tool.Execute")
-	span.AddAttribute("tool_name", call.Name)
-	// 将 JSON 参数存入以备调试
-	span.AddAttribute("arguments", string(call.Arguments))
-
-	defer span.EndSpan() // 无论成功失败，确保结束
-
 	// 1. 路由查找
 	tool, exists := r.tools[call.Name]
 	if !exists {
@@ -115,8 +106,6 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 		allowed, reason := mw(ctx, call)
 		if !allowed {
 			log.Printf("[Registry] ⚠️ 工具 %s 被 Middleware 拦截: %s\n", call.Name, reason)
-			span.AddAttribute("intercepted", true)
-			span.AddAttribute("reject_reason", reason)
 			return schema.ToolResult{
 				ToolCallID: call.ID,
 				Output:     fmt.Sprintf("执行被系统拦截。原因: %s", reason),
@@ -129,11 +118,7 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 	// 3. 执行工具逻辑 (如果所有 Middleware 都放行了)
 	output, err := tool.Execute(ctx, call.Arguments)
 
-	// 我们甚至可以只截取输出的前 100 字符放入 Trace，防止 Trace 文件过度膨胀
-	span.AddAttribute("output_preview", truncate(output, 100))
-
 	if err != nil {
-		span.AddAttribute("tool_error", err.Error())
 		// 工具失败时仍会返回已捕获的输出（如 stderr），必须一并交给模型，
 		// 否则模型只能看到"退出码非零"而不知道错在哪。
 		message := err.Error()
@@ -162,11 +147,4 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 // inline 让工具输出遵守模型可承受的长度上限；超限部分的全文落在工作区里，不丢。
 func (r *registryImpl) inline(tool, output string) string {
 	return inlineOutput(r.workDir, tool, output)
-}
-
-func truncate(s string, max int) string {
-	if len(s) > max {
-		return s[:max] + "..."
-	}
-	return s
 }

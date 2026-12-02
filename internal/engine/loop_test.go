@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -93,8 +92,9 @@ func TestRunFinishesWhenModelStopsCallingTools(t *testing.T) {
 	}
 }
 
-// 回归：defer turnSpan.EndSpan() 曾写在 for 循环里，
-// 导致所有 Turn 的耗时都等于整个 Run 的耗时，Trace 无法用于归因。
+// 回归：turn/end 的区间必须只覆盖本轮。手工埋点曾把 defer 写在 for 里，
+// 导致所有 Turn 的耗时都等于整个 Run 的耗时；现在 trace 从事件派生，
+// 每轮区间是 [turn/start, turn/end]，天然只覆盖本轮。
 func TestTurnSpansCoverOnlyTheirOwnTurn(t *testing.T) {
 	sess := newTestSession(t, "test-turn-spans")
 	const perTurn = 40 * time.Millisecond
@@ -104,7 +104,12 @@ func TestTurnSpansCoverOnlyTheirOwnTurn(t *testing.T) {
 		t.Fatalf("期望正常结束，实际报错: %v", err)
 	}
 
-	root := loadTrace(t, sess.WorkDir)
+	events, err := session.Read(sess.Path())
+	if err != nil {
+		t.Fatalf("读取事件日志: %v", err)
+	}
+	root := observability.DeriveTrace(events)
+
 	if root.DurationMs < int64(3*perTurn/time.Millisecond) {
 		t.Fatalf("根 Span 时长 %dms 不足三轮工具耗时", root.DurationMs)
 	}
@@ -134,23 +139,6 @@ func TestTurnSpansCoverOnlyTheirOwnTurn(t *testing.T) {
 				name, span.DurationMs, root.DurationMs)
 		}
 	}
-}
-
-func loadTrace(t *testing.T, workDir string) *observability.Span {
-	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(workDir, ".claw", "traces", "trace_*.json"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("期望恰好一个 trace 文件，实际 %v (err=%v)", matches, err)
-	}
-	raw, err := os.ReadFile(matches[0])
-	if err != nil {
-		t.Fatalf("读取 trace 失败: %v", err)
-	}
-	var span observability.Span
-	if err := json.Unmarshal(raw, &span); err != nil {
-		t.Fatalf("解析 trace 失败: %v", err)
-	}
-	return &span
 }
 
 // recordingProvider 记下每次请求实际发出的消息，用于核对 I1。

@@ -13,7 +13,6 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/business"
 	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
-	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -139,18 +138,6 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 		defer cancel()
 	}
 
-	// 【埋点 1】：开启 Root Span，记录整个任务的生命周期
-	ctx, rootSpan := observability.StartSpan(ctx, "Agent.Run")
-	rootSpan.AddAttribute("SessionID", sess.ID)
-	rootSpan.AddAttribute("WorkDir", sess.WorkDir)
-
-	// defer 保证在引擎退出时，无论成功失败，都能结束根 Span 并导出 Trace 报告
-	defer func() {
-		rootSpan.EndSpan()
-		_ = observability.ExportTraceToFile(rootSpan, sess.WorkDir, sess.ID)
-		log.Printf("📊 [Tracing] 本次任务的执行回放链路已保存至工作区的 .claw/traces 目录下\n")
-	}()
-
 	systemMsg := ctxpkg.Compose(business.State{WorkDir: sess.WorkDir}, e.promptLayers)
 	if err := sess.AppendSystemPrompt(systemMsg.Content); err != nil {
 		return err
@@ -217,41 +204,30 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 
 // runTurn 执行一轮「派生上下文 → 推理 → 执行工具 → 记录」。
 // finished 为 true 表示模型本轮没有再请求工具，主循环可以结束。
-//
-// 单独成函数是为了让 turnSpan 的生命周期覆盖本轮而不是整个 Run：
-// 把 defer 写在 for 里会让所有 Turn 的耗时都等于总时长，Trace 失去归因价值。
 func (e *AgentEngine) runTurn(
 	ctx context.Context,
 	sess *session.Session,
 	reporter Reporter,
 	turn int,
 ) (finished bool, err error) {
-	// 【埋点 2】：记录单次 Turn 循环
-	turnCtx, turnSpan := observability.StartSpan(ctx, fmt.Sprintf("Turn-%d", turn))
-	defer turnSpan.EndSpan()
-
 	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow}
 	contextHistory, _, err := sess.CompactIfNeeded(derive, e.compactPolicy)
 	if err != nil {
 		return false, err
 	}
-	turnSpan.AddAttribute("context_message_count", len(contextHistory))
 
 	var thinkingUsage *schema.Usage
 
 	// Phase 1: Thinking
 	if e.EnableThinking {
 		if reporter != nil {
-			reporter.OnThinking(turnCtx)
+			reporter.OnThinking(ctx)
 		}
 
-		// 【埋点 3】：记录 Thinking 调用
-		thinkCtx, thinkSpan := observability.StartSpan(turnCtx, "LLM.Thinking")
-		thinkResp, thinkErr := e.provider.Generate(thinkCtx, contextHistory, nil)
-		thinkSpan.EndSpan()
+		thinkResp, thinkErr := e.provider.Generate(ctx, contextHistory, nil)
 
 		if thinkErr != nil {
-			return false, e.failTurn(turnCtx, sess, turn, session.PhaseThinking, thinkErr)
+			return false, e.failTurn(ctx, sess, turn, session.PhaseThinking, thinkErr)
 		}
 		thinkingUsage = thinkResp.Usage
 		if thinkResp.Content != "" {
@@ -272,13 +248,10 @@ func (e *AgentEngine) runTurn(
 	// Phase 2: Action
 	availableTools := e.registry.GetAvailableTools()
 
-	// 【埋点 4】：记录 Action 调用
-	actCtx, actSpan := observability.StartSpan(turnCtx, "LLM.Action")
-	actionResp, err := e.provider.Generate(actCtx, contextHistory, availableTools)
-	actSpan.EndSpan()
+	actionResp, err := e.provider.Generate(ctx, contextHistory, availableTools)
 
 	if err != nil {
-		return false, e.failTurn(turnCtx, sess, turn, session.PhaseAction, err)
+		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, err)
 	}
 	if thinkingUsage != nil {
 		actionResp.Usage = mergeUsage(actionResp.Usage, thinkingUsage)
@@ -289,7 +262,7 @@ func (e *AgentEngine) runTurn(
 	}
 
 	if actionResp.Content != "" && reporter != nil {
-		reporter.OnMessage(turnCtx, actionResp.Content)
+		reporter.OnMessage(ctx, actionResp.Content)
 	}
 
 	if len(actionResp.ToolCalls) == 0 {
@@ -327,11 +300,11 @@ func (e *AgentEngine) runTurn(
 			defer wg.Done()
 
 			if reporter != nil {
-				reporter.OnToolCall(turnCtx, call.Name, string(call.Arguments))
+				reporter.OnToolCall(ctx, call.Name, string(call.Arguments))
 			}
 
 			// 策略判定在执行之前：拒绝的调用不会碰到工具实现，也不会产生副作用。
-			verdict := e.decide(turnCtx, call)
+			verdict := e.decide(ctx, call)
 			recordPolicy(call.ID, verdict)
 
 			// 此时，传给 Registry 的 ctx 是带有当前 Turn 的上下文。
@@ -339,7 +312,7 @@ func (e *AgentEngine) runTurn(
 			started := time.Now()
 			result := deniedResult(call.ID, verdict)
 			if verdict.Decision == policy.Allow {
-				result = e.registry.Execute(turnCtx, call)
+				result = e.registry.Execute(ctx, call)
 			}
 			durationMS := time.Since(started).Milliseconds()
 
@@ -372,7 +345,7 @@ func (e *AgentEngine) runTurn(
 				if len(displayOutput) > 200 {
 					displayOutput = displayOutput[:200] + "... (已截断)"
 				}
-				reporter.OnToolResult(turnCtx, call.Name, displayOutput, result.IsError)
+				reporter.OnToolResult(ctx, call.Name, displayOutput, result.IsError)
 			}
 		}(toolCall)
 	}

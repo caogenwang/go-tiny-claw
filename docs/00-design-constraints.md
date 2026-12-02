@@ -308,6 +308,6 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | 6 | 指标与 trace 改为派生 | I8 通过；`observability` 手埋 Span 删除 |
 | 7 | 接一个真实业务 + eval | 四条迁移判据通过 |
 
-> 第 5 步的「压缩」是丢弃式（`context/compacted` 记 `dropped[]`）；摘要式压缩（`context/compacted.summary` + LLM 摘要，保留早期关键结论）是它的后续，见 [01-delivery-plan.md](01-delivery-plan.md) 阶段 F。
+> 第 5 步的「压缩」是丢弃式（`context/compacted` 记 `dropped[]`）；摘要式压缩（`context/compacted.summary` + LLM 摘要，保留早期关键结论）是它的后续，见 [01-delivery-plan.md](01-delivery-plan.md) 阶段 G。
 
 与 `../BASELINE.md` 的关系：BASELINE 记录「已知问题在哪个阶段修」，本文件记录「改成什么样算完成」。两者冲突时以本文件为准，并回改 BASELINE。

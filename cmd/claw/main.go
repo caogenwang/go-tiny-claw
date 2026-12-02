@@ -53,18 +53,13 @@ func main() {
 	}
 	realProvider := provider.NewOpenAICompatibleProvider(ep.BaseURL, ep.APIKey, ep.Model)
 
-	// 【全息追踪装配】：初始化链路追踪 Root Span
-	ctx, rootSpan := observability.StartSpan(context.Background(), "CLI.TaskRun")
-	rootSpan.AddAttribute("Prompt", *promptPtr)
-	defer func() {
-		rootSpan.EndSpan()
-		_ = observability.ExportTraceToFile(rootSpan, workDir, *sessionPtr)
-	}()
+	// trace 与指标由 harness 从事件日志派生，这里只记一个起点用于收尾文案。
+	start := time.Now()
 
 	fmt.Printf("\n🎯 收到任务: %s\n\n", *promptPtr)
 
 	// 2. 装配并启动：业务、模型、预算都从参数来，内核只负责组装
-	res, runErr := harness.Run(ctx, clawBusiness(*planPtr), harness.Options{
+	res, runErr := harness.Run(context.Background(), clawBusiness(*planPtr), harness.Options{
 		WorkDir:     workDir,
 		Model:       ep.Model,
 		Provider:    realProvider,
@@ -91,11 +86,11 @@ func main() {
 	fmt.Println("\n==================================================")
 	switch {
 	case runErr == nil:
-		fmt.Printf("✨ 任务结束。总耗时: %v\n", time.Since(rootSpan.StartTime))
+		fmt.Printf("✨ 任务结束。总耗时: %v\n", time.Since(start))
 	case errors.Is(runErr, engine.ErrBudgetExceeded), errors.Is(runErr, engine.ErrMaxTurnsExceeded):
-		fmt.Printf("⛔️ 任务已中止: %v。总耗时: %v\n", runErr, time.Since(rootSpan.StartTime))
+		fmt.Printf("⛔️ 任务已中止: %v。总耗时: %v\n", runErr, time.Since(start))
 	default:
-		fmt.Printf("💥 任务失败: %v。总耗时: %v\n", runErr, time.Since(rootSpan.StartTime))
+		fmt.Printf("💥 任务失败: %v。总耗时: %v\n", runErr, time.Since(start))
 	}
 	if res != nil {
 		cost := observability.CostCNY(ep.Model, res.Usage.PromptTokens, res.Usage.CompletionTokens)

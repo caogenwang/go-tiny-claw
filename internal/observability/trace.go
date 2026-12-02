@@ -1,76 +1,159 @@
+// Package observability 从事件日志派生 trace 与指标。
+//
+// 这里没有手工埋点：trace 与指标都是事件切片的纯函数，不读时钟、不读文件、不调模型。
+// trace 文件只是这份派生产物的序列化，丢了可从日志重算（I8）。
 package observability
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/session"
 )
 
-// traceKey 是 Context 中存放 Span 的专属 Key
-type traceKey struct{}
-
-// Span 代表链路追踪中的一个时间跨度和操作节点
+// Span 是链路追踪中的一个时间跨度和操作节点。
 type Span struct {
 	Name       string                 `json:"name"`
 	StartTime  time.Time              `json:"start_time"`
 	EndTime    time.Time              `json:"end_time"`
 	DurationMs int64                  `json:"duration_ms"`
-	Attributes map[string]interface{} `json:"attributes,omitempty"` // 存放元数据 (如消耗的 Token, 执行的命令)
-	Children   []*Span                `json:"children,omitempty"`   // 子跨度
-
-	mu sync.Mutex // 保护 Children 的并发写入
+	Attributes map[string]interface{} `json:"attributes,omitempty"`
+	Children   []*Span                `json:"children,omitempty"`
 }
 
-// StartSpan 开启一个新的追踪跨度，并将其级联到 Context 中
-func StartSpan(ctx context.Context, name string) (context.Context, *Span) {
-	span := &Span{
-		Name:       name,
-		StartTime:  time.Now(),
-		Attributes: make(map[string]interface{}),
+// DeriveTrace 从事件日志派生一棵 Span 树：Session → Turn-N → LLM.* / Tool.*。
+//
+// 纯函数：只读事件，不读时钟、不写文件。各节点的时间区间这样得到：
+//   - Session / Turn：起止事件的 TS；
+//   - LLM 调用：本条 assistant 事件 TS 减去前一条事件 TS（模型调用紧接在前一条事件之后）；
+//   - Tool 执行：tool/result 自带 duration_ms，区间为 [TS-duration, TS]。
+func DeriveTrace(events []session.Event) *Span {
+	root := &Span{Name: "Session", Attributes: map[string]interface{}{}}
+	if len(events) == 0 {
+		return root
 	}
+	root.StartTime = events[0].TS
+	root.EndTime = events[len(events)-1].TS
+	root.DurationMs = root.EndTime.Sub(root.StartTime).Milliseconds()
 
-	// 从 context 中尝试获取父 Span
-	if parent, ok := ctx.Value(traceKey{}).(*Span); ok {
-		parent.mu.Lock()
-		parent.Children = append(parent.Children, span)
-		parent.mu.Unlock()
+	var turn *Span
+	var prevTS time.Time
+	havePrev := false
+
+	for _, ev := range events {
+		switch ev.Type {
+		case session.TypeSessionStart:
+			var d session.SessionStart
+			if ev.Decode(&d) == nil {
+				root.Attributes["session_id"] = d.ID
+				root.Attributes["model"] = d.Model
+				root.Attributes["workdir"] = d.WorkDir
+			}
+		case session.TypeTurnStart:
+			var d session.TurnStart
+			if ev.Decode(&d) == nil {
+				turn = &Span{
+					Name:       fmt.Sprintf("Turn-%d", d.Turn),
+					StartTime:  ev.TS,
+					Attributes: map[string]interface{}{"turn": d.Turn},
+				}
+				root.Children = append(root.Children, turn)
+			}
+		case session.TypeAssistantMessage:
+			var d session.AssistantMessage
+			if ev.Decode(&d) == nil && turn != nil {
+				span := &Span{
+					Name:       "LLM." + phaseLabel(d.Phase),
+					StartTime:  startOf(ev, prevTS, havePrev),
+					EndTime:    ev.TS,
+					Attributes: map[string]interface{}{"phase": d.Phase},
+				}
+				if d.Usage != nil {
+					span.Attributes["prompt_tokens"] = d.Usage.PromptTokens
+					span.Attributes["completion_tokens"] = d.Usage.CompletionTokens
+				}
+				span.DurationMs = span.EndTime.Sub(span.StartTime).Milliseconds()
+				turn.Children = append(turn.Children, span)
+			}
+		case session.TypeAssistantError:
+			var d session.AssistantError
+			if ev.Decode(&d) == nil && turn != nil {
+				span := &Span{
+					Name:      "LLM." + phaseLabel(d.Phase),
+					StartTime: startOf(ev, prevTS, havePrev),
+					EndTime:   ev.TS,
+					Attributes: map[string]interface{}{
+						"phase":      d.Phase,
+						"error_kind": string(d.ErrorKind),
+					},
+				}
+				span.DurationMs = span.EndTime.Sub(span.StartTime).Milliseconds()
+				turn.Children = append(turn.Children, span)
+			}
+		case session.TypeToolResult:
+			var d session.ToolResult
+			if ev.Decode(&d) == nil && turn != nil {
+				attrs := map[string]interface{}{
+					"tool_name": d.Name,
+					"is_error":  d.IsError,
+				}
+				if d.ErrorKind != "" {
+					attrs["error_kind"] = string(d.ErrorKind)
+				}
+				span := &Span{
+					Name:       "Tool." + d.Name,
+					StartTime:  ev.TS.Add(-time.Duration(d.DurationMS) * time.Millisecond),
+					EndTime:    ev.TS,
+					DurationMs: d.DurationMS,
+					Attributes: attrs,
+				}
+				turn.Children = append(turn.Children, span)
+			}
+		case session.TypeTurnEnd:
+			var d session.TurnEnd
+			if ev.Decode(&d) == nil && turn != nil {
+				turn.EndTime = ev.TS
+				turn.DurationMs = ev.TS.Sub(turn.StartTime).Milliseconds()
+				turn.Attributes["reason"] = d.Reason
+				turn = nil
+			}
+		}
+		prevTS = ev.TS
+		havePrev = true
 	}
-
-	// 将当前新创建的 Span 作为最新的父节点，塞入衍生 Context 并返回
-	newCtx := context.WithValue(ctx, traceKey{}, span)
-	return newCtx, span
+	return root
 }
 
-// EndSpan 结束跨度，计算耗时
-func (s *Span) EndSpan() {
-	s.EndTime = time.Now()
-	s.DurationMs = s.EndTime.Sub(s.StartTime).Milliseconds()
+// startOf 返回 LLM 调用的起点：有前一条事件时取它的 TS，否则退化为本条事件（零时长）。
+func startOf(ev session.Event, prevTS time.Time, havePrev bool) time.Time {
+	if havePrev {
+		return prevTS
+	}
+	return ev.TS
 }
 
-// AddAttribute 为当前 Span 记录关键的元数据
-func (s *Span) AddAttribute(key string, value interface{}) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.Attributes[key] = value
+// phaseLabel 把阶段值转成 Span 名后缀，保持与旧 trace 文件一致的命名。
+func phaseLabel(phase string) string {
+	if phase == session.PhaseThinking {
+		return "Thinking"
+	}
+	return "Action"
 }
 
-// ExportTraceToFile 当整个根 Span 结束时，将其序列化并保存为本地 JSON 文件
-func ExportTraceToFile(rootSpan *Span, workDir string, sessionID string) error {
+// ExportTraceToFile 把派生出的根 Span 序列化成 JSON 文件，便于人类与工具阅读。
+func ExportTraceToFile(root *Span, workDir, sessionID string) error {
 	traceDir := filepath.Join(workDir, ".claw", "traces")
-	os.MkdirAll(traceDir, 0755)
-
-	// 使用 UnixNano 避免同一秒内多次运行导致文件碰撞
+	if err := os.MkdirAll(traceDir, 0o755); err != nil {
+		return err
+	}
+	// UnixNano 避免同一秒内多次运行导致文件碰撞。
 	filename := filepath.Join(traceDir, fmt.Sprintf("trace_%s_%d.json", sessionID, time.Now().UnixNano()))
-
-	// 美化输出 JSON，便于人类和工具阅读
-	data, err := json.MarshalIndent(rootSpan, "", "  ")
+	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return err
 	}
-
-	return os.WriteFile(filename, data, 0644)
+	return os.WriteFile(filename, data, 0o644)
 }

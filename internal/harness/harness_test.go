@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/caogenwang/go-tiny-claw/internal/business"
+	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
@@ -158,5 +159,50 @@ func TestRunRejectsIncompleteOptions(t *testing.T) {
 	}
 	if _, err := Run(context.Background(), business.Business{}, Options{Provider: &toolProvider{}, SessionID: "x"}); err == nil {
 		t.Fatal("缺少工作区应报错")
+	}
+}
+
+// I8：trace 由 harness 从事件日志派生并落盘；指标也从同一份事件算出，与运行结果一致。
+func TestRunExportsDerivedTrace(t *testing.T) {
+	workDir := t.TempDir()
+	res, err := Run(context.Background(), writeFileBusiness(), Options{
+		WorkDir:   workDir,
+		Model:     "test-model",
+		Provider:  &toolProvider{},
+		SessionID: "trace",
+		Prompt:    "你好",
+	})
+	if err != nil {
+		t.Fatalf("运行失败: %v", err)
+	}
+	defer res.Session.Close()
+
+	matches, err := filepath.Glob(filepath.Join(workDir, ".claw", "traces", "trace_*.json"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("期望恰好一个 trace 文件，实际 %v (err=%v)", matches, err)
+	}
+	raw, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatalf("读取 trace: %v", err)
+	}
+	var span observability.Span
+	if err := json.Unmarshal(raw, &span); err != nil {
+		t.Fatalf("解析 trace: %v", err)
+	}
+	if span.Name != "Session" {
+		t.Fatalf("根 Span = %q，期望 Session", span.Name)
+	}
+
+	events, err := session.Read(res.Session.Path())
+	if err != nil {
+		t.Fatalf("读取事件: %v", err)
+	}
+	m := observability.DeriveMetrics(events, "test-model")
+	if m.ModelCalls != 1 {
+		t.Fatalf("派生模型调用 = %d，期望 1", m.ModelCalls)
+	}
+	if m.PromptTokens != res.Usage.PromptTokens || m.CompletionTokens != res.Usage.CompletionTokens {
+		t.Fatalf("派生 token = %d/%d，Result.Usage = %d/%d",
+			m.PromptTokens, m.CompletionTokens, res.Usage.PromptTokens, res.Usage.CompletionTokens)
 	}
 }

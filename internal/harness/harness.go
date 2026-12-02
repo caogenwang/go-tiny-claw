@@ -87,7 +87,7 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		}
 	}
 
-	var p provider.LLMProvider = observability.NewCostTracker(opts.Provider, opts.Model)
+	var p provider.LLMProvider = opts.Provider
 	if opts.WrapProvider != nil {
 		p = opts.WrapProvider(p)
 	}
@@ -113,6 +113,11 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)
 	runErr := eng.Run(ctx, sess, opts.Prompt, opts.Reporter)
+
+	// trace 是事件日志的派生产物：跑完从日志派生并落盘，丢了可从日志重算（I8）。
+	if events, readErr := session.Read(sess.Path()); readErr == nil {
+		_ = observability.ExportTraceToFile(observability.DeriveTrace(events), opts.WorkDir, opts.SessionID)
+	}
 
 	usage, err := sess.Usage()
 	if err != nil {
