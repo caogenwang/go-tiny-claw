@@ -104,6 +104,16 @@ func WithCompactPolicy(p session.CompactPolicy) EngineOption {
 	return func(e *AgentEngine) { e.compactPolicy = p }
 }
 
+// WithTokenCounter 注入 token 计量实现（如真实 tokenizer）。默认按字符近似；
+// 传入 nil 不生效，保持默认，避免装配疏忽把计量退化成 nil。
+func WithTokenCounter(c session.TokenCounter) EngineOption {
+	return func(e *AgentEngine) {
+		if c != nil {
+			e.tokenCounter = c
+		}
+	}
+}
+
 type AgentEngine struct {
 	provider       provider.LLMProvider
 	registry       tools.Registry
@@ -114,6 +124,7 @@ type AgentEngine struct {
 	maxDuration    time.Duration
 	policyFn       policy.Func
 	compactPolicy  session.CompactPolicy
+	tokenCounter   session.TokenCounter
 	repeatFailures map[string]int // 同参连续失败次数，decide 据此拦截死循环
 	repeatMu       sync.Mutex
 }
@@ -125,6 +136,7 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking boo
 		EnableThinking: enableThinking,
 		maxTurns:       DefaultMaxTurns,
 		policyFn:       policy.Default,
+		tokenCounter:   session.EstimateTokens,
 		repeatFailures: make(map[string]int),
 	}
 	for _, opt := range opts {
@@ -222,7 +234,7 @@ func (e *AgentEngine) runTurn(
 	turn int,
 ) (finished bool, err error) {
 	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow}
-	contextHistory, _, err := sess.CompactIfNeeded(ctx, derive, e.compactPolicy, e.summarize)
+	contextHistory, _, err := sess.CompactIfNeeded(ctx, derive, e.compactPolicy, e.summarize, e.tokenCounter)
 	if err != nil {
 		return false, err
 	}
@@ -581,7 +593,7 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 			}
 		}
 
-		msgs, _, err := sess.CompactIfNeeded(ctx, derive, e.compactPolicy, e.summarize)
+		msgs, _, err := sess.CompactIfNeeded(ctx, derive, e.compactPolicy, e.summarize, e.tokenCounter)
 		if err != nil {
 			return "", err
 		}

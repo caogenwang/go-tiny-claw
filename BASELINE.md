@@ -205,6 +205,8 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 
 新增 `internal/archtest/single_truth_test.go`：AST 扫描全仓非测试 `.go`，`[]schema.Message` 复合字面量与 `make([]schema.Message, ...)` 只允许出现在 `internal/session`，其余代码必须经 `DeriveMessages`。
 
+同批把 token 计量抽成注入点：`session.TokenCounter` + 引擎 `WithTokenCounter`，默认 `EstimateTokens`（字符近似），真实 tokenizer 由此接入而无需改内核；`CompactIfNeeded` 的 before/after 与触发阈值都走注入实现（`TestCompactIfNeededUsesInjectedCounter`）。
+
 ## 阶段 0 之后仍未解决的观测缺口
 
 这些不是 bug，是后续阶段的输入，记在这里避免被当成遗漏：

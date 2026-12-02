@@ -19,7 +19,7 @@ go test ./... -v
 go test -race -count=2 ./...            # 有并发的地方跑两遍
 ```
 
-零网络、零凭证，CI 与提交前都跑这个。当前 100 个顶层测试、140 个含子测试。
+零网络、零凭证，CI 与提交前都跑这个。当前 101 个顶层测试、141 个含子测试。
 
 L2/L3/L4 每次运行都会在 `.claw/sessions/<会话ID>.jsonl` 留下事件日志，trace 在 `.claw/traces/`。日志是排查的第一现场：先看 `turn/end.reason` 判断任务是被谁结束的，再按 `seq` 找那一轮的 `tool/result`。续跑同一会话（`-session` 相同）会接着写同一份日志。
 

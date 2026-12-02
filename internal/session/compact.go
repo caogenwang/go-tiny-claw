@@ -19,6 +19,11 @@ type CompactPolicy struct {
 // session 不直接依赖模型。返回空串表示不摘要，调用方降级为纯丢弃。
 type Summarizer func(ctx context.Context, msgs []schema.Message) (string, error)
 
+// TokenCounter 估算一组消息的 token 数，用于触发压缩与填写 context/compacted 的
+// before/after 指标。默认实现 EstimateTokens 按字符近似；接入真实 tokenizer（如
+// provider 侧的 BPE）时注入本函数即可，内核不依赖任何具体 tokenizer 实现（I6）。
+type TokenCounter func(msgs []schema.Message) int
+
 // SummaryMessages 构造摘要器元调用的输入：一条系统提示 + 一条渲染后的用户消息。
 // 它属于会话派生的一部分——摘要器的输入同样只由本包构造，不在线程里另拼消息序列（I2）。
 func SummaryMessages(system, rendered string) []schema.Message {
@@ -28,9 +33,9 @@ func SummaryMessages(system, rendered string) []schema.Message {
 	}
 }
 
-// EstimateTokens 估算一组消息的 token 数。没有 tokenizer，按字符近似（4 字符 ≈ 1 token）。
+// EstimateTokens 是默认 TokenCounter：没有 tokenizer，按字符近似（4 字符 ≈ 1 token）。
 // 它只用于触发压缩与填写 context/compacted 的 before/after 指标，不参与正确性判定；
-// 接入真实 tokenizer 后替换，事件的 dropped 列表不受影响。
+// 接入真实 tokenizer 后通过 TokenCounter 注入替换，事件的 dropped 列表不受影响。
 func EstimateTokens(msgs []schema.Message) int {
 	total := 0
 	for _, m := range msgs {
@@ -96,7 +101,13 @@ func PlanDropped(events []Event, retainTurns int) []int64 {
 //
 // 压缩决策本身落盘成事件：重放时按 dropped 跳过、按 summary 注入，而不是重跑压缩，
 // 因此压缩后的消息序列仍能从事件前缀逐字段重建（I1）。
-func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, policy CompactPolicy, summarize Summarizer) ([]schema.Message, bool, error) {
+//
+// counter 为 nil 时用 EstimateTokens；传入真实 tokenizer 的 TokenCounter 即按真实 token
+// 计量触发阈值与 before/after，无需改动内核。
+func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, policy CompactPolicy, summarize Summarizer, counter TokenCounter) ([]schema.Message, bool, error) {
+	if counter == nil {
+		counter = EstimateTokens
+	}
 	events, err := Read(s.log.Path())
 	if err != nil {
 		return nil, false, err
@@ -108,7 +119,7 @@ func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, polic
 	if policy.TriggerTokens <= 0 || policy.RetainTurns <= 0 {
 		return msgs, false, nil
 	}
-	before := EstimateTokens(msgs)
+	before := counter(msgs)
 	if before <= policy.TriggerTokens {
 		return msgs, false, nil
 	}
@@ -131,7 +142,7 @@ func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, polic
 			if s, serr := summarize(ctx, droppedMsgs); serr == nil && s != "" {
 				withSummary, werr := deriveAfterDrop(events, opts, dropped, s)
 				// 只有摘要确实更短时才用它，否则纯丢弃更划算。
-				if werr == nil && EstimateTokens(withSummary) < before {
+				if werr == nil && counter(withSummary) < before {
 					after, summary = withSummary, s
 				}
 			}
@@ -140,7 +151,7 @@ func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, polic
 
 	if err := s.append(TypeContextCompacted, ContextCompacted{
 		BeforeTokens: before,
-		AfterTokens:  EstimateTokens(after),
+		AfterTokens:  counter(after),
 		Dropped:      dropped,
 		Summary:      summary,
 	}); err != nil {

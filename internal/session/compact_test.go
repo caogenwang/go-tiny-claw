@@ -83,7 +83,7 @@ func TestCompactIfNeededIsRebuildable(t *testing.T) {
 	}
 
 	opts := DeriveOptions{IncludeSystemPrompt: true}
-	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, nil)
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, nil, nil)
 	if err != nil {
 		t.Fatalf("CompactIfNeeded: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestCompactIfNeededDisabledWhenZero(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, compressed, err := s.CompactIfNeeded(context.Background(), DeriveOptions{IncludeSystemPrompt: true}, CompactPolicy{}, nil)
+	_, compressed, err := s.CompactIfNeeded(context.Background(), DeriveOptions{IncludeSystemPrompt: true}, CompactPolicy{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +144,78 @@ func TestEstimateTokensMonotonic(t *testing.T) {
 	long := EstimateTokens([]schema.Message{{Role: schema.RoleUser, Content: "这是一段明显更长的内容，用来验证估算随长度增长"}})
 	if long <= short {
 		t.Fatalf("更长的内容估算应更大: short=%d long=%d", short, long)
+	}
+}
+
+// 注入的 TokenCounter 决定触发阈值与 before/after：真实 tokenizer 由此接入，无需改内核。
+func TestCompactIfNeededUsesInjectedCounter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	s, err := Start(path, "s", dir, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.AppendSystemPrompt("SYS"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendTurnStart(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendUserMessage("任务"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendAssistantMessage(schema.Message{
+		Role: schema.RoleAssistant, Content: "第一步",
+		ToolCalls: []schema.ToolCall{{ID: "a", Name: "read_file", Arguments: json.RawMessage(`{}`)}},
+	}, PhaseAction); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendToolResult(schema.ToolResult{ToolCallID: "a", Output: "第一步结果"}, "read_file", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendTurnEnd(1, ReasonContinue); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendTurnStart(2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendAssistantMessage(schema.Message{Role: schema.RoleAssistant, Content: "完成"}, PhaseAction); err != nil {
+		t.Fatal(err)
+	}
+
+	// 固定返回 1000 的计数器：字符近似远小于此，用它证明计量确实走了注入的实现。
+	counter := func([]schema.Message) int { return 1000 }
+	_, compressed, err := s.CompactIfNeeded(context.Background(),
+		DeriveOptions{IncludeSystemPrompt: true},
+		CompactPolicy{TriggerTokens: 10, RetainTurns: 1}, nil, counter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !compressed {
+		t.Fatal("注入计数器估算 1000 > 阈值 10，应触发压缩")
+	}
+
+	events, err := Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *ContextCompacted
+	for _, ev := range events {
+		if ev.Type != TypeContextCompacted {
+			continue
+		}
+		var d ContextCompacted
+		if err := ev.Decode(&d); err != nil {
+			t.Fatal(err)
+		}
+		got = &d
+	}
+	if got == nil {
+		t.Fatal("缺少 context/compacted 事件")
+	}
+	if got.BeforeTokens != 1000 || got.AfterTokens != 1000 {
+		t.Fatalf("before/after = %d/%d，期望 1000/1000（应由注入计数器决定）", got.BeforeTokens, got.AfterTokens)
 	}
 }
 
@@ -183,7 +255,7 @@ func TestCompactIfNeededUsesSummary(t *testing.T) {
 		return "早期定了用 result.txt", nil
 	}
 
-	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer)
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer, nil)
 	if err != nil {
 		t.Fatalf("CompactIfNeeded: %v", err)
 	}
@@ -228,7 +300,7 @@ func TestCompactIfNeededDegradesWhenSummaryFails(t *testing.T) {
 		return "", errors.New("模型超时")
 	}
 
-	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer)
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer, nil)
 	if err != nil {
 		t.Fatalf("摘要失败不应让压缩失败: %v", err)
 	}
@@ -284,7 +356,7 @@ func TestCompactIfNeededSkipsOversizedSummary(t *testing.T) {
 	summarizer := func(context.Context, []schema.Message) (string, error) {
 		return strings.Repeat("很长的摘要", 50), nil
 	}
-	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer)
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer, nil)
 	if err != nil {
 		t.Fatalf("CompactIfNeeded: %v", err)
 	}

@@ -144,7 +144,7 @@
 
 **阶段 H 遗留**：判据 1 已由 `internal/archtest` 的内核文件基线（`kernel_files.txt`）自动守住，判据 3 由 `TestRunSuiteAcceptsCustomBusiness` 单测证明，均随 `go test ./...` 进 CI；`internal/archtest` 现覆盖判据 1、2、4 与 I2 单一真相。判据 1 只守「文件集合」不守文件内容——正常的内核演进（改实现）不触发，只有新增/删除内核文件才要求同步基线。
 
-**阶段 G 遗留**：摘要由一次 LLM 调用生成（结构化四段），失败或摘要不比它替代的内容短则降级为纯丢弃；`EstimateTokens` 仍是字符近似，接入真实 tokenizer 后触发阈值与 before/after 要一起校准。多次压缩会各注入一条摘要，内容可能重叠。
+**阶段 G 遗留**：摘要由一次 LLM 调用生成（结构化四段），失败或摘要不比它替代的内容短则降级为纯丢弃。`EstimateTokens` 默认仍是字符近似，但已抽出 `session.TokenCounter` 注入点（引擎 `WithTokenCounter`）：接入真实 tokenizer 后触发阈值与 before/after 一起走注入实现，内核不依赖具体 tokenizer；届时需按真实计量重新校准阈值。多次压缩会各注入一条摘要，内容可能重叠。
 
 **阶段 C 遗留**：`ask` 的审批通道只有飞书一个实现（`cmd/agentops`），CLI 下按拒绝处理。
 
