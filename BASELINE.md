@@ -207,6 +207,8 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 
 同批把 token 计量抽成注入点：`session.TokenCounter` + 引擎 `WithTokenCounter`，默认 `EstimateTokens`（字符近似），真实 tokenizer 由此接入而无需改内核；`CompactIfNeeded` 的 before/after 与触发阈值都走注入实现（`TestCompactIfNeededUsesInjectedCounter`）。
 
+审批通道补上第二种实现：引擎新增 `policy.Approver` 注入位（`WithApprover` / `harness.Options.Approver`），策略返回 `ask` 时由它决定放行或拒绝；`cmd/claw` 提供 `stdinApprover`（终端 y/N），与飞书卡片并列，未装配通道时仍按拒绝（`TestDecideAskUsesApprover`、`TestStdinApprover`）。
+
 ## 阶段 0 之后仍未解决的观测缺口
 
 这些不是 bug，是后续阶段的输入，记在这里避免被当成遗漏：

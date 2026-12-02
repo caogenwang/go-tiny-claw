@@ -14,6 +14,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/business"
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
@@ -41,6 +42,8 @@ type Options struct {
 	MaxDuration time.Duration
 	// Compact 是上下文压缩策略；零值禁用（默认）。
 	Compact session.CompactPolicy
+	// Approver 是审批通道：策略返回 Ask 时由它决定是否放行。为 nil 时 Ask 按拒绝处理。
+	Approver policy.Approver
 	// OnSession 在会话打开后、任务开始前回调一次，用于展示会话路径与是否续跑。
 	OnSession func(sess *session.Session, resumed bool)
 	// WrapProvider 与 WrapRegistry 供评测在不改内核的前提下加计数与打点；为 nil 表示不包装。
@@ -109,6 +112,10 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	// 零值策略不生效，压缩默认关闭。
 	if opts.Compact.TriggerTokens > 0 && opts.Compact.RetainTurns > 0 {
 		engineOpts = append(engineOpts, engine.WithCompactPolicy(opts.Compact))
+	}
+	// 审批通道为 nil 时不装配，Ask 仍按拒绝处理。
+	if opts.Approver != nil {
+		engineOpts = append(engineOpts, engine.WithApprover(opts.Approver))
 	}
 
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)

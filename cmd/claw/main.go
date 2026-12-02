@@ -70,6 +70,8 @@ func main() {
 		MaxTurns:    *maxTurnsPtr,
 		MaxTokens:   *maxTokensPtr,
 		MaxDuration: time.Duration(*maxSecondsPtr) * time.Second,
+		// 审批通道：策略返回 Ask 时从终端问一次（业务策略默认全开，不会触发；接入受限策略即生效）。
+		Approver: stdinApprover(os.Stdin, os.Stdout),
 		OnSession: func(sess *session.Session, resumed bool) {
 			if resumed {
 				fmt.Printf("♻️  续跑已有会话: %s\n", sess.Path())

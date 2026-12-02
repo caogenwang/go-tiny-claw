@@ -114,6 +114,16 @@ func WithTokenCounter(c session.TokenCounter) EngineOption {
 	}
 }
 
+// WithApprover 装配审批通道：策略返回 Ask 时由它决定是否放行。
+// 传入 nil 不生效——未装配审批通道时 Ask 仍按拒绝处理，不放行没人批准的请求。
+func WithApprover(a policy.Approver) EngineOption {
+	return func(e *AgentEngine) {
+		if a != nil {
+			e.approver = a
+		}
+	}
+}
+
 type AgentEngine struct {
 	provider       provider.LLMProvider
 	registry       tools.Registry
@@ -125,6 +135,7 @@ type AgentEngine struct {
 	policyFn       policy.Func
 	compactPolicy  session.CompactPolicy
 	tokenCounter   session.TokenCounter
+	approver       policy.Approver
 	repeatFailures map[string]int // 同参连续失败次数，decide 据此拦截死循环
 	repeatMu       sync.Mutex
 }
@@ -418,9 +429,10 @@ func renderForSummary(msgs []schema.Message) string {
 
 // decide 执行一次策略判定。
 //
-// 非法取值与 ask 都按拒绝处理：前者是策略实现的 bug，后者需要有审批通道才能放行，
-// 在通道接入之前放行等于跳过审批。业务策略放行后，再查同参连续失败计数：
-// 达到阈值说明模型在对同一失败参数空转，内核直接拒绝，理由走 policy/decision。
+// 非法取值按拒绝处理（策略实现的 bug）。Ask 需要审批通道：装配了 Approver 就交给它
+// 决定放行或拒绝，未装配则按拒绝——在通道接入前放行等于跳过审批。放行后统一再查
+// 同参连续失败计数：达到阈值说明模型在对同一失败参数空转，内核直接拒绝，理由走
+// policy/decision。
 func (e *AgentEngine) decide(ctx context.Context, call schema.ToolCall) policy.Verdict {
 	spec, known := e.registry.Spec(call.Name)
 	verdict := e.policyFn(ctx, policy.Call{
@@ -433,9 +445,28 @@ func (e *AgentEngine) decide(ctx context.Context, call schema.ToolCall) policy.V
 	switch verdict.Decision {
 	case policy.Allow, policy.Deny:
 	case policy.Ask:
-		verdict.Decision = policy.Deny
-		verdict.Reason = "需要人工审批，当前入口没有审批通道：" + verdict.Reason
-		return verdict
+		if e.approver == nil {
+			return policy.Verdict{
+				Decision: policy.Deny,
+				Reason:   "需要人工审批，当前入口没有审批通道：" + verdict.Reason,
+			}
+		}
+		allowed, reply := e.approver(ctx, policy.Call{
+			ID:         call.ID,
+			Tool:       call.Name,
+			SideEffect: spec.SideEffect,
+			Known:      known,
+			Arguments:  call.Arguments,
+		}, verdict.Reason)
+		if !allowed {
+			return policy.Verdict{
+				Decision: policy.Deny,
+				Reason:   "人工审批拒绝：" + reply,
+			}
+		}
+		// 审批放行：继续走下面的重复失败等内核检查。
+		verdict.Decision = policy.Allow
+		verdict.Reason = "人工审批放行：" + reply
 	default:
 		return policy.Verdict{
 			Decision: policy.Deny,

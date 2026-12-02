@@ -650,3 +650,42 @@ func TestRepeatFailureDeniedByPolicy(t *testing.T) {
 		t.Fatalf("拒绝理由应说明死循环防护: %q", denyReason)
 	}
 }
+
+// Ask 判定要经审批通道：装配了 Approver 由它放行或拒绝，未装配仍按拒绝（不放行没人批准的请求）。
+func TestDecideAskUsesApprover(t *testing.T) {
+	askPolicy := func(context.Context, policy.Call) policy.Verdict {
+		return policy.Verdict{Decision: policy.Ask, Reason: "高危操作"}
+	}
+	call := schema.ToolCall{ID: "c1", Name: "bash", Arguments: json.RawMessage(`{"command":"rm -rf x"}`)}
+	newEngine := func(a policy.Approver) *AgentEngine {
+		r := &fakeRegistry{specs: map[string]tools.ToolSpec{"bash": {SideEffect: true}}}
+		return NewAgentEngine(&scriptedProvider{}, r, false, WithPolicy(askPolicy), WithApprover(a))
+	}
+
+	t.Run("审批放行", func(t *testing.T) {
+		eng := newEngine(func(context.Context, policy.Call, string) (bool, string) {
+			return true, "同意"
+		})
+		if got := eng.decide(context.Background(), call); got.Decision != policy.Allow {
+			t.Fatalf("审批放行后判定 = %s，期望 allow（理由: %s）", got.Decision, got.Reason)
+		}
+	})
+
+	t.Run("审批拒绝", func(t *testing.T) {
+		eng := newEngine(func(context.Context, policy.Call, string) (bool, string) {
+			return false, "太危险"
+		})
+		got := eng.decide(context.Background(), call)
+		if got.Decision != policy.Deny || !strings.Contains(got.Reason, "太危险") {
+			t.Fatalf("审批拒绝后判定 = %s（理由: %s），期望 deny 且理由含「太危险」", got.Decision, got.Reason)
+		}
+	})
+
+	t.Run("无审批通道按拒绝", func(t *testing.T) {
+		eng := newEngine(nil)
+		got := eng.decide(context.Background(), call)
+		if got.Decision != policy.Deny || !strings.Contains(got.Reason, "没有审批通道") {
+			t.Fatalf("无审批通道时判定 = %s（理由: %s），期望 deny 且理由含「没有审批通道」", got.Decision, got.Reason)
+		}
+	})
+}

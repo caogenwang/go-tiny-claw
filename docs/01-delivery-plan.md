@@ -146,7 +146,7 @@
 
 **阶段 G 遗留**：摘要由一次 LLM 调用生成（结构化四段），失败或摘要不比它替代的内容短则降级为纯丢弃。`EstimateTokens` 默认仍是字符近似，但已抽出 `session.TokenCounter` 注入点（引擎 `WithTokenCounter`）：接入真实 tokenizer 后触发阈值与 before/after 一起走注入实现，内核不依赖具体 tokenizer；届时需按真实计量重新校准阈值。多次压缩会各注入一条摘要，内容可能重叠。
 
-**阶段 C 遗留**：`ask` 的审批通道只有飞书一个实现（`cmd/agentops`），CLI 下按拒绝处理。
+**阶段 C 遗留**：审批通道现有两种实现——飞书卡片（`cmd/agentops`）与 CLI stdin（`cmd/claw` 的 `stdinApprover`），经引擎 `policy.Approver` 注入；业务只要让策略返回 `ask` 即可拿到人工审批，未装配通道时仍按拒绝处理。
 
 **阶段 B 遗留**：压缩仍关闭，`RunSub` 仍自建消息序列（与阶段 A 遗留同因，等阶段 C 把它降级为独立会话）。工具输出落盘只按 8000 字节上限做，没有按 token 估算——等压缩接入（阶段 5）后两者要用同一个计量。
 

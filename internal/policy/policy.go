@@ -42,6 +42,11 @@ type Verdict struct {
 	Reason   string
 }
 
+// Approver 回答一次 Ask 判定：是否放行，以及回给模型与审计的理由。
+// 它是审批通道的实现位——CLI 从 stdin 问、机器人发卡片问，都实现本类型；
+// 内核只在策略返回 Ask 且装配了 Approver 时调用它，未装配时仍按拒绝处理。
+type Approver func(ctx context.Context, call Call, reason string) (allowed bool, reply string)
+
 // Func 是业务提供的策略。它只读调用本身，不读写会话以外的状态。
 type Func func(ctx context.Context, call Call) Verdict
 
