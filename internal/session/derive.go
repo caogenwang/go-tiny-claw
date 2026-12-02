@@ -221,7 +221,7 @@ func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) (
 	return conv, nil
 }
 
-// endsObservationPhase 报告该事件是否意味着当前这批工具结果已经结算完毕。
+// endsObservationPhase 判断该事件是否意味着当前这批工具结果已经结算完毕。
 // 只有真正会打断「调用 → 结果」相邻关系的模型可见事件才算。
 func endsObservationPhase(typ string) bool {
 	switch typ {

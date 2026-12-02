@@ -26,7 +26,7 @@ func (c *Compactor) Compact(msgs []schema.Message) []schema.Message {
 		return msgs
 	}
 
-	log.Printf("[Compactor] ⚠️ 内存告警：当前上下文长度 (%d 字符) 超过阈值 (%d)，触发压缩清理...\n", currentLength, c.MaxChars)
+	log.Printf("[Compactor] ⚠️ 内存超限：当前上下文长度 (%d 字符) 超过阈值 (%d)，触发压缩清理...\n", currentLength, c.MaxChars)
 
 	var compacted []schema.Message
 	msgCount := len(msgs)

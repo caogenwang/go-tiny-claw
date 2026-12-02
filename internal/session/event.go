@@ -40,12 +40,12 @@ const (
 	ReasonBudget       = "budget"
 )
 
-// validTurnReason 报告 r 能否作为 turn/end 的原因：注意它多一个 continue。
+// validTurnReason 判断 r 能否作为 turn/end 的原因：注意它多一个 continue。
 func validTurnReason(r string) bool {
 	return r == ReasonContinue || validSessionReason(r)
 }
 
-// validSessionReason 报告 r 能否作为 session/end 的原因：只有四个终止值。
+// validSessionReason 判断 r 能否作为 session/end 的原因：只有四个终止值。
 // continue 不是终止原因——「这一轮还要继续」不能回答「任务为什么结束」。
 func validSessionReason(r string) bool {
 	switch r {

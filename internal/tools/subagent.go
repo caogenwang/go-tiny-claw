@@ -38,7 +38,7 @@ func (t *SubagentTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
 func (t *SubagentTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),
-		Description: "派出一个专门用于深度探索（Exploration）的子智能体。当你需要阅读大量代码、跨文件查找逻辑时请调用此工具。它在探索完毕后，会给你返回一份极度精炼的摘要报告。",
+		Description: "派出一个专门用于深度探索（Exploration）的子智能体。当你需要阅读大量代码、跨文件查找逻辑时请调用此工具。它在探索完毕后，会给你返回一份极度精炼的摘要。",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -72,7 +72,7 @@ func (t *SubagentTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		return fmt.Errorf("子智能体执行失败: %v", err).Error(), nil
 	}
 
-	log.Printf("[Subagent] ✅ 子智能体任务结束。报告返回给主干...")
+	log.Printf("[Subagent] ✅ 子智能体任务结束。结果返回给主干...")
 
-	return fmt.Sprintf("【子智能体探索报告】:\n%s", summary), nil
+	return fmt.Sprintf("【子智能体探索结果】:\n%s", summary), nil
 }

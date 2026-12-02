@@ -40,7 +40,7 @@ const (
 	Internal Kind = "internal"
 )
 
-// Valid 报告 k 是否属于闭集。
+// Valid 判断 k 是否属于闭集。
 func (k Kind) Valid() bool {
 	switch k {
 	case InvalidArgs, NotFound, Denied, Timeout, Canceled, ExitCode,

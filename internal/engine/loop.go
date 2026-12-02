@@ -499,7 +499,7 @@ func (e *AgentEngine) failTurn(ctx context.Context, sess *session.Session, turn 
 	return fmt.Errorf("%s 阶段失败: %w", phase, cause)
 }
 
-// budgetSpent 报告 token 或墙钟预算是否已耗尽。耗尽时返回可直接展示的原因，
+// budgetSpent 判断 token 或墙钟预算是否已耗尽。耗尽时返回可直接展示的原因，
 // 未耗尽返回空串；读取用量失败如实返回，不当作未超支——那会让预算在日志损坏时静默失效。
 func (e *AgentEngine) budgetSpent(ctx context.Context, sess *session.Session) (string, error) {
 	if e.maxDuration > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
