@@ -48,7 +48,7 @@
 
 - **字节截断**（`clipOutput`、`read_file` 的 8000 字节、`registry.truncate`）：会切断 UTF-8 多字节字符，但改法是「按 rune 截断 + 全文落盘」，属于阶段 2 的工具契约，代码内以 `TODO(阶段 2)` 标记。
 - **错误类型化**：现在仍是 `fmt.Errorf`。`ErrorKind` 是阶段 2 的中心任务，此处不提前半实现。
-- **`RunSub`**：未接线也未修，阶段 5 一并处理。
+- **`RunSub`**：当时未接线也未修，计划在阶段 5 处理；现已降级为独立事件会话（见文末）。
 
 ## 验收记录（2026-11-29）
 
@@ -84,7 +84,7 @@ go test ./... -v          → 21 个顶层测试，44 个含子测试
 | `internal/observability/tracker.go` | 不再累计费用，只记单次延迟与用量；新增 `CostCNY` | 金额是派生指标，累计量必须从事件算 |
 | `cmd/claw`、`cmd/agentops`、`internal/feishu`、`internal/eval` | 改用 `session.OpenOrStart`，`Run` 接收用户消息 | 三个入口正好验证会话 API 是否够用 |
 
-**已知遗留**：`RunSub` 仍自建消息序列，I2 的 archtest 要等它在阶段 C 降级为独立会话后才能加。
+**已知遗留**（阶段 A 当时）：`RunSub` 仍自建消息序列，I2 的 archtest 待它降级为独立会话后再加——现已完成，见文末「阶段 H 之后」。
 
 ### 验收记录
 
@@ -198,6 +198,12 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 | 不变量 | 证据 |
 |---|---|
 | I8 | `TestRunSuiteSplitsTracks`（模型轨道失败不拖累 harness 轨道通过率）、`TestRunSuiteReportsMaxTurns`（撞轮数上限与崩溃分开）、`TestRunSuiteValidatesArtifacts`（判卷只看物理产物） |
+
+## 阶段 H 之后：I2 单一真相兜底（2026-12-02）
+
+`RunSub` 从「内存里自拼消息序列」改为独立事件会话：它写自己的 JSONL 日志，上下文由 `DeriveMessages` 派生，子智能体的模型输入同样可重建（I1/I2）。摘要器元调用的 `[]schema.Message` 也移入会话包（`session.SummaryMessages`）。随之删除已无调用方的内存压缩 `internal/context/compactor.go`。
+
+新增 `internal/archtest/single_truth_test.go`：AST 扫描全仓非测试 `.go`，`[]schema.Message` 复合字面量与 `make([]schema.Message, ...)` 只允许出现在 `internal/session`，其余代码必须经 `DeriveMessages`。
 
 ## 阶段 0 之后仍未解决的观测缺口
 

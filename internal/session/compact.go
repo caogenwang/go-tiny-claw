@@ -19,6 +19,15 @@ type CompactPolicy struct {
 // session 不直接依赖模型。返回空串表示不摘要，调用方降级为纯丢弃。
 type Summarizer func(ctx context.Context, msgs []schema.Message) (string, error)
 
+// SummaryMessages 构造摘要器元调用的输入：一条系统提示 + 一条渲染后的用户消息。
+// 它属于会话派生的一部分——摘要器的输入同样只由本包构造，不在线程里另拼消息序列（I2）。
+func SummaryMessages(system, rendered string) []schema.Message {
+	return []schema.Message{
+		{Role: schema.RoleSystem, Content: system},
+		{Role: schema.RoleUser, Content: rendered},
+	}
+}
+
 // EstimateTokens 估算一组消息的 token 数。没有 tokenizer，按字符近似（4 字符 ≈ 1 token）。
 // 它只用于触发压缩与填写 context/compacted 的 before/after 指标，不参与正确性判定；
 // 接入真实 tokenizer 后替换，事件的 dropped 列表不受影响。

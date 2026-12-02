@@ -150,4 +150,4 @@
 
 **阶段 B 遗留**：压缩仍关闭，`RunSub` 仍自建消息序列（与阶段 A 遗留同因，等阶段 C 把它降级为独立会话）。工具输出落盘只按 8000 字节上限做，没有按 token 估算——等压缩接入（阶段 5）后两者要用同一个计量。
 
-**阶段 A 遗留**：I2（`[]schema.Message` 只允许出现在 `DeriveMessages` 内）还没有 archtest 兜底——`RunSub` 仍自建消息序列。它在阶段 C 降级为独立会话后才能真正满足，届时补 `internal/archtest`。同一阶段暂时关闭了内存压缩（`Compactor`），因为压缩结果必须以 `context/compacted` 落盘才算可重建。
+**阶段 A 遗留**：I2（`[]schema.Message` 只允许出现在会话包内）已由 `internal/archtest/single_truth_test.go` 兜底——`RunSub` 已降级为独立事件会话，上下文由 `DeriveMessages` 派生；随之删除了内存压缩（`Compactor`），压缩统一走 `context/compacted` 事件。

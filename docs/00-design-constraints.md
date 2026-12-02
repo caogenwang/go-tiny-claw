@@ -161,7 +161,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 | 不变量 | 测试 |
 |---|---|
 | I1 | `internal/session/derive_test.go`：固定事件序列 → 固定消息序列的黄金用例；`internal/engine/loop_test.go`：每次请求实际发出的消息 = 从当时事件前缀派生出的消息 |
-| I2 | `internal/archtest`：迁移判据已实现；单一真相的 `single_truth_test.go`（`[]schema.Message` 只允许出现在 `DeriveMessages` 内）仍未实现，见 §6 的 `RunSub` |
+| I2 | `internal/archtest/single_truth_test.go`：`[]schema.Message` 只允许在 `internal/session` 内构造，其余代码走 `DeriveMessages`；`RunSub` 已降级为独立事件会话 |
 | I3 | 工具契约测试：每个工具每种 `ErrorKind` 至少一例 |
 | I4 | `internal/engine/loop_test.go`：断言辞 `turn/end.reason` 与 `session/end.reason` |
 | I5 | 策略测试：空策略下写工具被拒 |
@@ -237,11 +237,11 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；已补 `Spec().SideEffect` 与输出上限；`Timeout` 仍是各工具字段（bash 已有），没有再抽一层 |
 | `tools/paths.go` | 64 | **保留** | 路径收敛是内核级安全不变量，与业务无关 |
 | `tools/{bash,read_file,write_file,edit_file}.go` | 410 | **保留实现**，改造契约 | 补 `ErrorKind`；bash 截断改按 rune + 全文落盘；`read_file` 的字节截断同样处理 |
-| `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 在阶段 5 接线 |
+| `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 已改为独立事件会话，上下文由 `DeriveMessages` 派生（I2） |
 | `context/session.go` | 96 | **已删除** | 阶段 A 完成：唯一的结构性改造，改成 `internal/session` 的事件日志 |
 | `context/composer.go` | 87 | **已删除** → `context/prompt.go` | 提示词写死在代码里是"不可迁移"的典型；现在只剩 L0 + 分层拼接，Plan Mode 正文移入 `cmd/claw` |
 | `context/skill.go` | 88 | **降级为示例加载器** | 内核不调用它；业务通过 `LoadProjectContext` 把 AGENTS.md 与技能放进 L3 |
-| `context/compactor.go` | 85 | **重写** | 按字符数触发不可解释；改为按 token + 保护锚点，压缩结果写事件 |
+| `context/compactor.go` | 85 | **已删除** | 按字符数触发不可解释；压缩改为按 token + 锚点并写 `context/compacted` 事件，`RunSub` 事件化后它再无调用方 |
 | `context/recovery.go` | 58 | **删除** | 靠中文报错字符串匹配；`ErrorKind` 替代 |
 | `engine/loop.go` | 351 | **保留形状，重写实现** | 退出条件、并发工具、状态外化都对；消息组装移入 `DeriveMessages` |
 | `engine/reminder.go` | 66 | **删除** → policy 规则 | 「同参重复失败」是策略判定，不是提示注入；命中后 `decision=deny`，理由经 `tool/result` 回到模型 |
