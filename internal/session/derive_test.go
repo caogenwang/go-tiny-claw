@@ -159,6 +159,59 @@ func TestDeriveMessagesCompacted(t *testing.T) {
 	}
 }
 
+// 摘要注入：context/compacted 带 summary 时，摘要作为一条 user 消息插在最前面
+// （system 之后、保留轮之前），替代被丢弃的旧内容。它同样是模型可见输入，必须可重建。
+func TestDeriveMessagesSummaryInjected(t *testing.T) {
+	var ev events
+	ev.add(TypeSystemPrompt, SystemPrompt{Content: "SYS"})
+	ev.add(TypeUserMessage, UserMessage{Content: "旧问题"})                                                 // 2
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "旧回答", ToolCalls: []Call{call("a", "bash")}}) // 3
+	ev.add(TypeToolResult, ToolResult{CallID: "a", Name: "bash", Output: "旧结果"})                         // 4
+	ev.add(TypeUserMessage, UserMessage{Content: "新问题"})                                                 // 5
+	ev.add(TypeContextCompacted, ContextCompacted{
+		BeforeTokens: 100, AfterTokens: 10, Dropped: []int64{2, 3, 4}, Summary: "第 2 轮定了用 result.txt",
+	})
+
+	got, err := DeriveMessages(ev, DeriveOptions{IncludeSystemPrompt: true})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+	want := []schema.Message{
+		{Role: schema.RoleSystem, Content: "SYS"},
+		msg(schema.RoleUser, summaryPrefix+"第 2 轮定了用 result.txt", ""),
+		msg(schema.RoleUser, "新问题", ""),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("摘要注入结果不符\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+// 摘要不受窗口裁剪影响：它代表被丢弃的旧对话，必须留在模型输入里。
+func TestDeriveMessagesSummarySurvivesWindow(t *testing.T) {
+	var ev events
+	ev.add(TypeUserMessage, UserMessage{Content: "u1"})           // 1 丢弃
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "a1"}) // 2 丢弃
+	ev.add(TypeUserMessage, UserMessage{Content: "u2"})           // 3 被窗口裁掉
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "a2"}) // 4 被窗口裁掉
+	ev.add(TypeUserMessage, UserMessage{Content: "u3"})           // 5 保留
+	ev.add(TypeAssistantMessage, AssistantMessage{Content: "a3"}) // 6 保留
+	ev.add(TypeContextCompacted, ContextCompacted{Dropped: []int64{1, 2}, Summary: "早期结论"})
+
+	got, err := DeriveMessages(ev, DeriveOptions{MaxMessages: 2})
+	if err != nil {
+		t.Fatalf("DeriveMessages: %v", err)
+	}
+	// 窗口只保留最后两条 u3、a3，但摘要仍要出现在最前面。
+	want := []schema.Message{
+		msg(schema.RoleUser, summaryPrefix+"早期结论", ""),
+		msg(schema.RoleUser, "u3", ""),
+		{Role: schema.RoleAssistant, Content: "a3"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("摘要被窗口裁掉或位置错误\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
 // TestDeriveMessagesWindow 窗口裁剪要修好头部的协议断裂。
 func TestDeriveMessagesWindow(t *testing.T) {
 	var ev events

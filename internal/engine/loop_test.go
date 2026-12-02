@@ -546,6 +546,58 @@ func TestRunCompactsWhenContextOverflows(t *testing.T) {
 	}
 }
 
+// summaryProvider 把摘要调用和任务调用分开：摘要调用的系统提示以「上下文压缩器」开头。
+type summaryProvider struct {
+	taskCalls int32
+}
+
+func (p *summaryProvider) Generate(_ context.Context, msgs []schema.Message, _ []schema.ToolDefinition) (*schema.Message, error) {
+	if len(msgs) > 0 && msgs[0].Role == schema.RoleSystem && strings.Contains(msgs[0].Content, "上下文压缩器") {
+		return &schema.Message{Role: schema.RoleAssistant, Content: "早期定了用 result.txt"}, nil
+	}
+	if atomic.AddInt32(&p.taskCalls, 1) == 1 {
+		return &schema.Message{
+			Role:      schema.RoleAssistant,
+			ToolCalls: []schema.ToolCall{{ID: "c1", Name: "noop", Arguments: json.RawMessage(`{}`)}},
+		}, nil
+	}
+	return &schema.Message{Role: schema.RoleAssistant, Content: "完成"}, nil
+}
+
+// 摘要式压缩接线：压缩触发时引擎调一次摘要器，摘要写进 context/compacted，
+// 重放时也作为一条消息注入模型输入（I1 延伸）。
+func TestRunCompactsWithSummary(t *testing.T) {
+	sess := newTestSession(t, "test-compact-summary")
+	r := &bigOutputRegistry{fakeRegistry{specs: map[string]tools.ToolSpec{"noop": {}}}}
+
+	eng := NewAgentEngine(&summaryProvider{}, r, false,
+		WithCompactPolicy(session.CompactPolicy{TriggerTokens: 20, RetainTurns: 1}))
+	if err := eng.Run(context.Background(), sess, "跑几步", nil); err != nil {
+		t.Fatalf("压缩不应导致任务失败: %v", err)
+	}
+
+	events, err := session.Read(sess.Path())
+	if err != nil {
+		t.Fatalf("读会话日志: %v", err)
+	}
+	found := false
+	for _, ev := range events {
+		if ev.Type != session.TypeContextCompacted {
+			continue
+		}
+		var d session.ContextCompacted
+		if err := ev.Decode(&d); err != nil {
+			t.Fatal(err)
+		}
+		if d.Summary != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("压缩没有产生带 summary 的 context/compacted 事件")
+	}
+}
+
 // failingRegistry 每次执行都返回错误，用于模拟同参反复失败。
 type failingRegistry struct {
 	fakeRegistry

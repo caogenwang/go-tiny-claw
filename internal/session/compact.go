@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -13,6 +14,10 @@ type CompactPolicy struct {
 	TriggerTokens int
 	RetainTurns   int
 }
+
+// Summarizer 把一段被丢弃的旧对话压成摘要。实现由引擎提供（它持有 provider），
+// session 不直接依赖模型。返回空串表示不摘要，调用方降级为纯丢弃。
+type Summarizer func(ctx context.Context, msgs []schema.Message) (string, error)
 
 // EstimateTokens 估算一组消息的 token 数。没有 tokenizer，按字符近似（4 字符 ≈ 1 token）。
 // 它只用于触发压缩与填写 context/compacted 的 before/after 指标，不参与正确性判定；
@@ -76,9 +81,13 @@ func PlanDropped(events []Event, retainTurns int) []int64 {
 // 可见事件，写一条 context/compacted 事件。返回派生出的消息（压缩后或原样）以及是否
 // 发生压缩。
 //
-// 压缩决策本身落盘成事件：重放时按 dropped 跳过，而不是重跑压缩，因此压缩后的消息
-// 序列仍能从事件前缀逐字段重建（I1）。
-func (s *Session) CompactIfNeeded(opts DeriveOptions, policy CompactPolicy) ([]schema.Message, bool, error) {
+// summarize 非 nil 时，先对被丢弃的旧对话调一次摘要：摘要写进 context/compacted.summary，
+// 重放时作为一条消息注入，从而保住「早期仍然重要的事实」。摘要调用失败、返回空、或
+// 摘要不比它替代的内容短，都退回纯丢弃（不带 summary）——压缩不能让上下文变大。
+//
+// 压缩决策本身落盘成事件：重放时按 dropped 跳过、按 summary 注入，而不是重跑压缩，
+// 因此压缩后的消息序列仍能从事件前缀逐字段重建（I1）。
+func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, policy CompactPolicy, summarize Summarizer) ([]schema.Message, bool, error) {
 	events, err := Read(s.log.Path())
 	if err != nil {
 		return nil, false, err
@@ -99,23 +108,50 @@ func (s *Session) CompactIfNeeded(opts DeriveOptions, policy CompactPolicy) ([]s
 	if len(dropped) == 0 {
 		return msgs, false, nil
 	}
-	after, err := deriveAfterDrop(events, opts, dropped)
+
+	// 先算纯丢弃的结果：它既是降级路径，也是「摘要是否划算」的基准。
+	after, err := deriveAfterDrop(events, opts, dropped, "")
 	if err != nil {
 		return nil, false, err
 	}
+
+	summary := ""
+	if summarize != nil {
+		// 摘要输入用不带窗口的 opts：要看到全部旧内容，而不是窗口内的最后几条。
+		if droppedMsgs, derr := droppedMessages(events, dropped); derr == nil {
+			if s, serr := summarize(ctx, droppedMsgs); serr == nil && s != "" {
+				withSummary, werr := deriveAfterDrop(events, opts, dropped, s)
+				// 只有摘要确实更短时才用它，否则纯丢弃更划算。
+				if werr == nil && EstimateTokens(withSummary) < before {
+					after, summary = withSummary, s
+				}
+			}
+		}
+	}
+
 	if err := s.append(TypeContextCompacted, ContextCompacted{
 		BeforeTokens: before,
 		AfterTokens:  EstimateTokens(after),
 		Dropped:      dropped,
+		Summary:      summary,
 	}); err != nil {
 		return nil, false, err
 	}
 	return after, true, nil
 }
 
+// droppedMessages 只保留被丢弃的事件，还原出旧对话，作为摘要器的输入。
+func droppedMessages(events []Event, dropped []int64) ([]schema.Message, error) {
+	dropSet := make(map[int64]bool, len(dropped))
+	for _, seq := range dropped {
+		dropSet[seq] = true
+	}
+	return deriveMessages(events, DeriveOptions{}, func(ev Event) bool { return dropSet[ev.Seq] })
+}
+
 // deriveAfterDrop 模拟写一条 context/compacted 后重新派生，用于计算压缩后的消息与 token。
-func deriveAfterDrop(events []Event, opts DeriveOptions, dropped []int64) ([]schema.Message, error) {
-	payload, err := json.Marshal(ContextCompacted{Dropped: dropped})
+func deriveAfterDrop(events []Event, opts DeriveOptions, dropped []int64, summary string) ([]schema.Message, error) {
+	payload, err := json.Marshal(ContextCompacted{Dropped: dropped, Summary: summary})
 	if err != nil {
 		return nil, err
 	}

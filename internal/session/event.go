@@ -149,10 +149,14 @@ type PolicyDecision struct {
 
 // ContextCompacted 记录一次上下文压缩。Dropped 是被丢弃事件的 seq，
 // 重放时按它跳过，从而得到与当时一致的消息序列。
+// Summary 是可选的摘要正文：被丢弃内容的浓缩版，重放时作为一条消息注入模型输入，
+// 因此它同样是模型可见内容，必须可重建（I1）。为空表示纯丢弃——摘要调用失败、
+// 或摘要不比它替代的内容短，都会降级成不带 Summary 的压缩。
 type ContextCompacted struct {
 	BeforeTokens int     `json:"before_tokens"`
 	AfterTokens  int     `json:"after_tokens"`
 	Dropped      []int64 `json:"dropped"`
+	Summary      string  `json:"summary,omitempty"`
 }
 
 // TurnEnd 标记一轮的结束及原因，仅用于投影。

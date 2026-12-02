@@ -22,6 +22,9 @@ const (
 	unexecutedOutput = "工具未执行：这次调用没有产生结果（会话在此中断，或结果已被上下文压缩丢弃）。"
 	// dummyUserContent 是窗口裁剪后首条不是 user 时补的断点标记。
 	dummyUserContent = "[系统占位符] 这是为了保持上下文连贯性而注入的断点标记。请继续执行你刚才的任务。"
+	// summaryPrefix 是注入摘要时加在正文前的标记，与 dummyUserContent 同样是断点标记：
+	// 模型要能分清这是压缩器对旧对话的转述，而不是用户的新发言。
+	summaryPrefix = "[上下文摘要] "
 )
 
 // DeriveMessages 是唯一允许构造模型输入的函数。
@@ -35,10 +38,16 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 	if err != nil {
 		return nil, err
 	}
+	return deriveMessages(events, opts, func(ev Event) bool { return !dropped[ev.Seq] })
+}
 
+// deriveMessages 是 DeriveMessages 的内部形态：keep 决定哪些事件参与派生。
+// 摘要输入靠它反向过滤——只保留被丢弃的事件，还原出旧对话（见 droppedMessages）。
+func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) ([]schema.Message, error) {
 	var (
 		conv       []schema.Message
 		system     string
+		summaries  []string
 		pending    []schema.ToolCall
 		pendingIDs = map[string]bool{}
 		results    = map[string]ToolResult{}
@@ -62,7 +71,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 	}
 
 	for _, ev := range events {
-		if dropped[ev.Seq] {
+		if !keep(ev) {
 			continue
 		}
 		// 结果阶段只在确定结束时结算，避免 policy/decision 这类过程事件把结果挤散。
@@ -162,10 +171,14 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 			}
 
 		case TypeContextCompacted:
-			// 丢弃集合已在 droppedSeqs 里统一读取，这里只校验可解码。
+			// 丢弃集合已在 droppedSeqs 里统一读取；这里只收集可选摘要。
+			// 摘要在 trimWindow 之后统一插到最前面，避免被窗口裁掉。
 			var d ContextCompacted
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
+			}
+			if d.Summary != "" {
+				summaries = append(summaries, d.Summary)
 			}
 
 		case TypeTurnEnd:
@@ -193,6 +206,15 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 	flush()
 
 	conv = trimWindow(conv, opts.MaxMessages)
+	// 摘要代表被丢弃的旧对话，放在最前面（system 之后、保留轮之前），
+	// 且在窗口裁剪之后插入，因此不会被 MaxMessages 裁掉。
+	if len(summaries) > 0 {
+		prefix := make([]schema.Message, len(summaries))
+		for i, s := range summaries {
+			prefix[i] = schema.Message{Role: schema.RoleUser, Content: summaryPrefix + s}
+		}
+		conv = append(prefix, conv...)
+	}
 	if opts.IncludeSystemPrompt && system != "" {
 		conv = append([]schema.Message{{Role: schema.RoleSystem, Content: system}}, conv...)
 	}

@@ -1,9 +1,12 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -80,7 +83,7 @@ func TestCompactIfNeededIsRebuildable(t *testing.T) {
 	}
 
 	opts := DeriveOptions{IncludeSystemPrompt: true}
-	msgs, compressed, err := s.CompactIfNeeded(opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1})
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, nil)
 	if err != nil {
 		t.Fatalf("CompactIfNeeded: %v", err)
 	}
@@ -123,7 +126,7 @@ func TestCompactIfNeededDisabledWhenZero(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, compressed, err := s.CompactIfNeeded(DeriveOptions{IncludeSystemPrompt: true}, CompactPolicy{})
+	_, compressed, err := s.CompactIfNeeded(context.Background(), DeriveOptions{IncludeSystemPrompt: true}, CompactPolicy{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,5 +144,156 @@ func TestEstimateTokensMonotonic(t *testing.T) {
 	long := EstimateTokens([]schema.Message{{Role: schema.RoleUser, Content: "这是一段明显更长的内容，用来验证估算随长度增长"}})
 	if long <= short {
 		t.Fatalf("更长的内容估算应更大: short=%d long=%d", short, long)
+	}
+}
+
+// newLongFirstTurnSession 建一个两轮的会话：第一轮内容很长（压缩时会被丢弃），第二轮收尾。
+func newLongFirstTurnSession(t *testing.T) *Session {
+	t.Helper()
+	dir := t.TempDir()
+	s, err := Start(filepath.Join(dir, "s.jsonl"), "s", dir, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.AppendSystemPrompt("SYS"))
+	must(s.AppendTurnStart(1))
+	must(s.AppendUserMessage("任务"))
+	must(s.AppendAssistantMessage(schema.Message{
+		Role: schema.RoleAssistant, Content: strings.Repeat("早期长篇内容", 50),
+	}, PhaseAction))
+	must(s.AppendTurnEnd(1, ReasonContinue))
+	must(s.AppendTurnStart(2))
+	must(s.AppendAssistantMessage(schema.Message{Role: schema.RoleAssistant, Content: "完成"}, PhaseAction))
+	return s
+}
+
+// 摘要式压缩：summarizer 返回一段短摘要时，摘要写进 context/compacted 并注入模型输入，
+// 重放结果与压缩时一致（I1 延伸）。
+func TestCompactIfNeededUsesSummary(t *testing.T) {
+	s := newLongFirstTurnSession(t)
+	opts := DeriveOptions{IncludeSystemPrompt: true}
+	summarizer := func(context.Context, []schema.Message) (string, error) {
+		return "早期定了用 result.txt", nil
+	}
+
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer)
+	if err != nil {
+		t.Fatalf("CompactIfNeeded: %v", err)
+	}
+	if !compressed {
+		t.Fatal("阈值极低时应触发压缩")
+	}
+	// 摘要作为一条消息出现在 system 之后。
+	if len(msgs) < 2 || msgs[1].Content != summaryPrefix+"早期定了用 result.txt" {
+		t.Fatalf("摘要未注入: %#v", msgs)
+	}
+	// 事件里带 summary。
+	events, err := Read(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last ContextCompacted
+	for _, ev := range events {
+		if ev.Type == TypeContextCompacted {
+			if err := ev.Decode(&last); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if last.Summary != "早期定了用 result.txt" {
+		t.Fatalf("事件 summary = %q，期望摘要正文", last.Summary)
+	}
+	// 重放一致。
+	replay, err := s.Messages(opts)
+	if err != nil {
+		t.Fatalf("重读派生: %v", err)
+	}
+	if !reflect.DeepEqual(replay, msgs) {
+		t.Fatalf("摘要压缩后可重建性被破坏：\n重放=%v\n压缩=%v", replay, msgs)
+	}
+}
+
+// 摘要失败降级：summarizer 报错时退回纯丢弃，context/compacted 不带 summary，任务不崩。
+func TestCompactIfNeededDegradesWhenSummaryFails(t *testing.T) {
+	s := newLongFirstTurnSession(t)
+	opts := DeriveOptions{IncludeSystemPrompt: true}
+	summarizer := func(context.Context, []schema.Message) (string, error) {
+		return "", errors.New("模型超时")
+	}
+
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer)
+	if err != nil {
+		t.Fatalf("摘要失败不应让压缩失败: %v", err)
+	}
+	if !compressed {
+		t.Fatal("应触发压缩")
+	}
+	for _, m := range msgs {
+		if strings.HasPrefix(m.Content, summaryPrefix) {
+			t.Fatalf("摘要失败却注入了摘要: %#v", msgs)
+		}
+	}
+	events, err := Read(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last ContextCompacted
+	for _, ev := range events {
+		if ev.Type == TypeContextCompacted {
+			if err := ev.Decode(&last); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if last.Summary != "" {
+		t.Fatalf("降级后事件仍带 summary: %q", last.Summary)
+	}
+}
+
+// 摘要不比它替代的内容短时，退回纯丢弃：压缩不能让上下文变大。
+func TestCompactIfNeededSkipsOversizedSummary(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Start(filepath.Join(dir, "s.jsonl"), "s", dir, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, err := range []error{
+		s.AppendSystemPrompt("SYS"),
+		s.AppendTurnStart(1),
+		s.AppendUserMessage("任务"),
+		s.AppendAssistantMessage(schema.Message{Role: schema.RoleAssistant, Content: "短"}, PhaseAction),
+		s.AppendTurnEnd(1, ReasonContinue),
+		s.AppendTurnStart(2),
+		s.AppendAssistantMessage(schema.Message{Role: schema.RoleAssistant, Content: "完成"}, PhaseAction),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	opts := DeriveOptions{IncludeSystemPrompt: true}
+	// 摘要比被丢弃的「短」长得多，应被拒绝。
+	summarizer := func(context.Context, []schema.Message) (string, error) {
+		return strings.Repeat("很长的摘要", 50), nil
+	}
+	msgs, compressed, err := s.CompactIfNeeded(context.Background(), opts, CompactPolicy{TriggerTokens: 1, RetainTurns: 1}, summarizer)
+	if err != nil {
+		t.Fatalf("CompactIfNeeded: %v", err)
+	}
+	if !compressed {
+		t.Fatal("应触发压缩")
+	}
+	for _, m := range msgs {
+		if strings.HasPrefix(m.Content, summaryPrefix) {
+			t.Fatalf("超长摘要未被拒绝: %#v", msgs)
+		}
 	}
 }

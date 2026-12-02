@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,16 @@ const repeatFailureThreshold = 3
 // historyWindow 是每次请求带给模型的历史消息条数上限。
 // 它只是窗口，不是压缩：压缩必须以 context/compacted 事件落盘（见 docs/00-design-constraints.md §2.2）。
 const historyWindow = 20
+
+// summarySystemPrompt 是摘要器的系统提示：把旧对话压成结构化短摘要，保住早期关键结论。
+// 摘要器是 harness 的元调用，不是任务对话——它的输入来自被丢弃的事件，输出写回事件。
+const summarySystemPrompt = `你是一个上下文压缩器。把给定的对话历史压成一段简短摘要，供后续继续任务使用。
+按四个部分组织，某部分没有内容就省略：
+【已完成】已经做完的事和结论
+【进行中】当前正在做的事
+【待办】还没做、接下来要做的
+【关键决策】定下的技术选型、约束、踩过的坑
+只保留对继续任务有用的事实，不要复述客套话，不要编造。`
 
 // ErrMaxTurnsExceeded 表示主循环耗尽轮数仍未自然结束（模型仍在请求工具）。
 var ErrMaxTurnsExceeded = errors.New("达到最大轮数上限")
@@ -211,7 +222,7 @@ func (e *AgentEngine) runTurn(
 	turn int,
 ) (finished bool, err error) {
 	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow}
-	contextHistory, _, err := sess.CompactIfNeeded(derive, e.compactPolicy)
+	contextHistory, _, err := sess.CompactIfNeeded(ctx, derive, e.compactPolicy, e.summarize)
 	if err != nil {
 		return false, err
 	}
@@ -356,6 +367,44 @@ func (e *AgentEngine) runTurn(
 	}
 
 	return false, e.endTurn(sess, turn, session.ReasonContinue)
+}
+
+// summarize 是 session.Summarizer 的实现：调一次模型把被丢弃的旧对话压成摘要。
+// 失败返回错误，由 CompactIfNeeded 降级为纯丢弃——摘要失败不能让任务崩。
+func (e *AgentEngine) summarize(ctx context.Context, msgs []schema.Message) (string, error) {
+	if len(msgs) == 0 {
+		return "", nil
+	}
+	resp, err := e.provider.Generate(ctx, []schema.Message{
+		{Role: schema.RoleSystem, Content: summarySystemPrompt},
+		{Role: schema.RoleUser, Content: renderForSummary(msgs)},
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	return resp.Content, nil
+}
+
+// renderForSummary 把旧对话渲染成纯文本，作为摘要器的输入。
+// 它只读派生出的消息，不构造任务对话——模型可见的任务输入仍只由 DeriveMessages 产出。
+func renderForSummary(msgs []schema.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		switch {
+		case m.ToolCallID != "":
+			b.WriteString("[工具结果] " + m.Content + "\n")
+		case m.Role == schema.RoleAssistant:
+			if m.Content != "" {
+				b.WriteString("[助手] " + m.Content + "\n")
+			}
+			for _, c := range m.ToolCalls {
+				b.WriteString("[调用] " + c.Name + " " + string(c.Arguments) + "\n")
+			}
+		case m.Role == schema.RoleUser:
+			b.WriteString("[用户] " + m.Content + "\n")
+		}
+	}
+	return b.String()
 }
 
 // decide 执行一次策略判定。

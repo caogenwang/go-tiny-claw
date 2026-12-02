@@ -78,7 +78,7 @@ type Event struct {
 | `assistant/error` | 模型调用失败 | `turn`, `phase`(`thinking`\|`action`), `error_kind`, `error` | 仅投影 |
 | `tool/result` | 单次工具执行结束 | `call_id`, `name`, `output`, `is_error`, `error_kind`, `duration_ms` | 模型可见 |
 | `policy/decision` | 策略判定 | `call_id`, `decision`(`allow`\|`deny`\|`ask`), `reason` | 仅投影（拒绝理由通过 `tool/result` 回给模型） |
-| `context/compacted` | 压缩发生 | `before_tokens`, `after_tokens`, `dropped[]` | 仅投影 |
+| `context/compacted` | 压缩发生 | `before_tokens`, `after_tokens`, `dropped[]`, `summary`(可选) | 仅投影；`summary` 模型可见（作为一条消息注入） |
 | `turn/end` | 每轮结束 | `turn`, `reason`(`continue`\|`model_stopped`\|`max_turns`\|`error`\|`budget`) | 仅投影 |
 | `session/end` | 会话结束 | `reason`, `usage`(`prompt_tokens`, `completion_tokens`) | 仅投影 |
 
@@ -308,6 +308,6 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | 6 | 指标与 trace 改为派生 | I8 通过；`observability` 手埋 Span 删除 |
 | 7 | 接一个真实业务 + eval | 四条迁移判据通过 |
 
-> 第 5 步的「压缩」是丢弃式（`context/compacted` 记 `dropped[]`）；摘要式压缩（`context/compacted.summary` + LLM 摘要，保留早期关键结论）是它的后续，见 [01-delivery-plan.md](01-delivery-plan.md) 阶段 G。
+> 第 5 步的「压缩」是丢弃式（`context/compacted` 记 `dropped[]`）；摘要式压缩（`context/compacted.summary` + LLM 摘要，保留早期关键结论）已在 [01-delivery-plan.md](01-delivery-plan.md) 阶段 G 落地：`summary` 是可选字段，重放时作为一条消息注入，摘要失败或超长则降级为纯丢弃。
 
 与 `../BASELINE.md` 的关系：BASELINE 记录「已知问题在哪个阶段修」，本文件记录「改成什么样算完成」。两者冲突时以本文件为准，并回改 BASELINE。

@@ -1,5 +1,7 @@
 package eval
 
+import "github.com/caogenwang/go-tiny-claw/internal/session"
+
 // Track 标记一个用例在测谁。把两类用例混在一起统计，会让模型的短板看起来像 harness 的缺陷。
 type Track string
 
@@ -123,6 +125,22 @@ go build ./...`,
 			ValidateScript: `go mod init bench >/dev/null 2>&1
 go test ./...`,
 			MaxTurns: 10,
+		},
+		{
+			Track:       TrackModel,
+			ID:          "test_012_long_task_summary",
+			Name:        "长任务：早期定下的产物名在压缩后仍被记住",
+			SetupScript: `seq 1 200 > data.txt`,
+			TaskPrompt: `当前目录下有 data.txt（200 行）。请按步骤做，每一步都用工具真实执行：
+第一步，用 bash 统计 data.txt 的行数；
+第二步，把 data.txt 复制成 step1.txt；
+第三步，统计 step1.txt 的行数；
+第四步，把两次统计到的行数都写入 result.txt。
+注意一个关键约束：最终产物的文件名必须是 result.txt，不是 output.txt，也不是别的名字。`,
+			ValidateScript: `test -f result.txt && grep -q '200' result.txt`,
+			MaxTurns:       14,
+			// 低阈值让压缩在任务中途触发；摘要必须把「result.txt」这个早期约束保住。
+			Compact: session.CompactPolicy{TriggerTokens: 400, RetainTurns: 2},
 		},
 	}
 }

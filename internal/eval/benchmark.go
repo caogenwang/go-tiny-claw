@@ -30,6 +30,8 @@ type TestCase struct {
 	TaskPrompt     string // 发送给 Agent 的任务指令
 	ValidateScript string // 【核心】在 Agent 运行结束后执行的 bash 校验脚本。exit 0 视为成功，其他视为失败
 	MaxTurns       int    // 允许 Agent 尝试的最大轮数 (超时算失败)
+	// Compact 是这条用例的上下文压缩策略；零值禁用。长任务用例用它触发摘要式压缩。
+	Compact session.CompactPolicy
 }
 
 // TestResult 存放单次跑分结果
@@ -213,6 +215,7 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 		SessionID: tc.ID,
 		Prompt:    tc.TaskPrompt,
 		MaxTurns:  tc.MaxTurns,
+		Compact:   tc.Compact,
 		WrapProvider: func(p provider.LLMProvider) provider.LLMProvider {
 			counter.next = p
 			return counter
@@ -225,7 +228,15 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 	if res != nil {
 		defer res.Session.Close()
 	}
-	turns, toolCalls := counter.calls, registry.execs
+	toolCalls := registry.execs
+	// 轮数从事件派生（I8）：摘要器也会调一次 provider，但它不是任务的一轮，
+	// 用调用计数器会把摘要调用算进轮数。
+	turns := counter.calls
+	if res != nil {
+		if events, readErr := session.Read(res.Session.Path()); readErr == nil {
+			turns = observability.DeriveMetrics(events, b.modelName).Turns
+		}
+	}
 
 	var usage session.Usage
 	if res != nil {
