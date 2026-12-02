@@ -161,7 +161,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 | 不变量 | 测试 |
 |---|---|
 | I1 | `internal/session/derive_test.go`：固定事件序列 → 固定消息序列的黄金用例；`internal/engine/loop_test.go`：每次请求实际发出的消息 = 从当时事件前缀派生出的消息 |
-| I2 | `internal/archtest/single_truth_test.go`：用 `go/ast` 扫描全仓，`[]schema.Message` 的构造只允许出现在 `DeriveMessages` 内（未实现，见 §6 的 `RunSub`） |
+| I2 | `internal/archtest`：迁移判据已实现；单一真相的 `single_truth_test.go`（`[]schema.Message` 只允许出现在 `DeriveMessages` 内）仍未实现，见 §6 的 `RunSub` |
 | I3 | 工具契约测试：每个工具每种 `ErrorKind` 至少一例 |
 | I4 | `internal/engine/loop_test.go`：断言辞 `turn/end.reason` 与 `session/end.reason` |
 | I5 | 策略测试：空策略下写工具被拒 |
@@ -220,6 +220,8 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 4. 下掉一个业务，内核不需要新增任何 flag
 
 第 4 条最容易被违反，也最值得守：一个 `if business == "ops"` 就宣告迁移性破产。
+
+判据 2、4 由 `internal/archtest` 自动检查（内核源码无业务词汇、不导入业务连接器、`harness.Options` 无业务字段）；判据 1、3 由第三个业务 `cmd/reviewer` 与 `BenchmarkRunner.WithBusiness` 证明。
 
 ---
 

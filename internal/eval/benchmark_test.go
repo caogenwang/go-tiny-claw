@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/caogenwang/go-tiny-claw/internal/business"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
 // writingProvider 第一次请求写文件，看到工具结果后收尾。它模拟一个「听话但不多做」的模型，
@@ -64,6 +67,23 @@ func TestRunSuiteValidatesArtifacts(t *testing.T) {
 	}
 	if report.Results[1].Reason != ReasonValidationFailed {
 		t.Fatalf("第二条应为 validation_failed，实际 %s", report.Results[1].Reason)
+	}
+}
+
+// 迁移判据 3：跑分器能跑任意业务，不需要改内核。
+func TestRunSuiteAcceptsCustomBusiness(t *testing.T) {
+	runner := newTestRunner(t).WithBusiness(business.Business{
+		Name: "custom",
+		Tools: func(workDir string) []tools.BaseTool {
+			return []tools.BaseTool{tools.NewWriteFileTool(workDir)}
+		},
+		Policy: policy.AllowAll,
+	})
+	report := runner.RunSuite(context.Background(), []TestCase{
+		{Track: TrackHarness, ID: "custom", TaskPrompt: "x", ValidateScript: `test -f made.txt`, MaxTurns: 4},
+	})
+	if got := report.Results[0].Reason; got != ReasonPass {
+		t.Fatalf("自定义业务未通过: %s: %s", got, report.Results[0].ErrorMsg)
 	}
 }
 

@@ -59,14 +59,24 @@ const (
 type BenchmarkRunner struct {
 	llm       provider.LLMProvider
 	modelName string
-	// SandboxRoot 是每条用例沙箱的父目录；留空时为 <当前目录>/workspace/_bench。
+	// business 是被测业务。默认是内置的 bench 业务；新业务用 WithBusiness 换掉，
+	// 跑分器本身不需要改（迁移判据 3）。
+	business business.Business
+	// SandboxRoot 是每条用例的父目录；留空时为 <当前目录>/workspace/_bench。
 	// 测试要把它指到临时目录，避免写进仓库。
 	SandboxRoot string
 }
 
 // NewBenchmarkRunner 接收任意 provider，因此同一套用例可以在本地模型与云端模型上跑出可比的结果。
 func NewBenchmarkRunner(llm provider.LLMProvider, model string) *BenchmarkRunner {
-	return &BenchmarkRunner{llm: llm, modelName: model}
+	return &BenchmarkRunner{llm: llm, modelName: model, business: benchBusiness()}
+}
+
+// WithBusiness 让跑分使用调用方提供的业务，而不是内置的 bench 业务。
+// 新业务第一天就能跑 eval，不需要改内核。
+func (b *BenchmarkRunner) WithBusiness(biz business.Business) *BenchmarkRunner {
+	b.business = biz
+	return b
 }
 
 // benchBusiness 是跑分业务：用例要在沙箱目录里写文件、执行命令，因此显式授予全部权限。
@@ -208,7 +218,7 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 	// 3. 装配具备打点能力的运行：每条用例一份独立的事件日志，跑分失败时可以按日志回放定位
 	counter := &countingProvider{}
 	registry := &countingRegistry{}
-	res, err := harness.Run(ctx, benchBusiness(), harness.Options{
+	res, err := harness.Run(ctx, b.business, harness.Options{
 		WorkDir:   workDir,
 		Model:     b.modelName,
 		Provider:  b.llm,
