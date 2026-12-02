@@ -165,7 +165,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 | I3 | 工具契约测试：每个工具每种 `ErrorKind` 至少一例 |
 | I4 | `internal/engine/loop_test.go`：断言辞 `turn/end.reason` 与 `session/end.reason` |
 | I5 | 策略测试：空策略下写工具被拒 |
-| I6 | 手动：接一个最小业务，`git diff --stat` 内核目录为空（写进 PR 模板） |
+| I6 | `internal/archtest/kernel_baseline_test.go`：内核文件集合与 `kernel_files.txt` 基线一致——接业务新增内核文件即失败 |
 | I7 | `internal/session/derive_test.go`：尾部残片被丢弃且不报错；`internal/engine/loop_test.go`：续跑接着编号 |
 | I8 | 投影测试：从事件算出指标，与运行结果比对 |
 
@@ -221,7 +221,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 
 第 4 条最容易被违反，也最值得守：一个 `if business == "ops"` 就宣告迁移性破产。
 
-判据 2、4 由 `internal/archtest` 自动检查（内核源码无业务词汇、不导入业务连接器、`harness.Options` 无业务字段）；判据 1、3 由第三个业务 `cmd/reviewer` 与 `BenchmarkRunner.WithBusiness` 证明。
+判据 2、4 由 `internal/archtest` 自动检查（内核源码无业务词汇、不导入业务连接器、`harness.Options` 无业务字段）；判据 1 由 `internal/archtest` 的内核文件基线（`kernel_files.txt`）守住——接业务新增内核文件会让测试失败，迫使改动在业务 PR 里可见；判据 3 由第三个业务 `cmd/reviewer` 与 `BenchmarkRunner.WithBusiness`（`TestRunSuiteAcceptsCustomBusiness`）证明。
 
 ---
 

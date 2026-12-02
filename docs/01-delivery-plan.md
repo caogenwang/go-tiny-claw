@@ -142,7 +142,7 @@
 | G 摘要式压缩 | 已完成 | 2026-12-02 | 2026-12-02 | `context/compacted.summary` 可重建（I1 延伸）；摘要失败/超长降级为纯丢弃；eval 加 `test_012` 长任务用例 |
 | H 迁移判据 + 第三个业务 | 已完成 | 2026-12-02 | 2026-12-02 | `internal/archtest` 守住判据 2、4；`cmd/reviewer` 零内核改动接入；`WithBusiness` 让新业务可跑 eval |
 
-**阶段 H 遗留**：判据 1（`git diff` 为空）与判据 3（新业务跑 eval）目前靠人工与单测证明，未进 CI；`internal/archtest` 只覆盖判据 2、4。判据 1 的自动化需要先有「内核文件基线」。
+**阶段 H 遗留**：判据 1 已由 `internal/archtest` 的内核文件基线（`kernel_files.txt`）自动守住，判据 3 由 `TestRunSuiteAcceptsCustomBusiness` 单测证明，均随 `go test ./...` 进 CI；`internal/archtest` 现覆盖判据 1、2、4 与 I2 单一真相。判据 1 只守「文件集合」不守文件内容——正常的内核演进（改实现）不触发，只有新增/删除内核文件才要求同步基线。
 
 **阶段 G 遗留**：摘要由一次 LLM 调用生成（结构化四段），失败或摘要不比它替代的内容短则降级为纯丢弃；`EstimateTokens` 仍是字符近似，接入真实 tokenizer 后触发阈值与 before/after 要一起校准。多次压缩会各注入一条摘要，内容可能重叠。
 
