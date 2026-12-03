@@ -113,6 +113,18 @@
 
 **验收**：`go test ./internal/archtest/` 通过；新增 `cmd/reviewer` 的改动不触碰内核目录（`git diff` 为空——业务词汇清理是独立的重构改动，单独提交）；`cmd/reviewer` 能装配并跑 eval。
 
+### 阶段 I：Web 聊天入口（可选）
+
+前八阶段把内核做「完备」并证明「可迁移」，本阶段加一个薄 Web 入口，验证内核只靠两个通用接口（`Reporter` + 引擎 `Inbox`）就能撑起一个交互式前端，而不必把 UI 塞进内核。
+
+| 任务 | 状态 | 解决 |
+|---|---|---|
+| 引擎 `Inbox`：运行期输入在轮边界落成 `user/message` | 已完成 | 「运行中插话」仍是唯一真相、可重建（I1/I2） |
+| `cmd/web`：HTTP + SSE + 单文件页面 | 已完成 | 对话框、中途插话、停止、刷新续接 |
+| 停止 = cancel context；刷新 = 重放同一份 JSONL | 已完成 | 不新增服务端状态，续接靠事件日志（I7） |
+
+**验收**：`go test ./cmd/web/` 通过；`cmd/web` 能装配并在本地模型上完成「发消息→收回复→中途插话→停止→刷新续接」；内核未新增 UI 词汇（`internal/archtest` 仍绿）。
+
 ## 三、为什么是这个顺序
 
 每一步都在修上一步暴露、且只有它能修的缺陷：
@@ -141,6 +153,7 @@
 | F 指标与 trace 派生 | 已完成 | 2026-12-01 | 2026-12-01 | I8：`DeriveTrace`/`DeriveMetrics` 纯函数；手工 Span 与 `CostTracker` 删除 |
 | G 摘要式压缩 | 已完成 | 2026-12-02 | 2026-12-02 | `context/compacted.summary` 可重建（I1 延伸）；摘要失败/超长降级为纯丢弃；eval 加 `test_012` 长任务用例 |
 | H 迁移判据 + 第三个业务 | 已完成 | 2026-12-02 | 2026-12-02 | `internal/archtest` 守住判据 2、4；`cmd/reviewer` 零内核改动接入；`WithBusiness` 让新业务可跑 eval |
+| I Web 聊天入口 | 已完成 | 2026-12-02 | 2026-12-02 | 引擎 `Inbox` + `cmd/web`；中途插话、停止、刷新续接；内核无 UI 词汇 |
 
 **阶段 H 遗留**：判据 1 已由 `internal/archtest` 的内核文件基线（`kernel_files.txt`）自动守住，判据 3 由 `TestRunSuiteAcceptsCustomBusiness` 单测证明，均随 `go test ./...` 进 CI；`internal/archtest` 现覆盖判据 1、2、4 与 I2 单一真相。判据 1 只守「文件集合」不守文件内容——正常的内核演进（改实现）不触发，只有新增/删除内核文件才要求同步基线。
 

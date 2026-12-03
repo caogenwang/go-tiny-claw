@@ -689,3 +689,50 @@ func TestDecideAskUsesApprover(t *testing.T) {
 		}
 	})
 }
+
+// inboxProvider 第一轮请求一次工具并往 inbox 推一条消息，之后收尾。
+type inboxProvider struct {
+	inbox *Inbox
+	n     int
+}
+
+func (p *inboxProvider) Generate(_ context.Context, _ []schema.Message, _ []schema.ToolDefinition) (*schema.Message, error) {
+	p.n++
+	if p.n == 1 {
+		p.inbox.Push("中途消息")
+		return &schema.Message{
+			Role:      schema.RoleAssistant,
+			ToolCalls: []schema.ToolCall{{ID: "a", Name: "noop", Arguments: json.RawMessage(`{}`)}},
+		}, nil
+	}
+	return &schema.Message{Role: schema.RoleAssistant, Content: "完成"}, nil
+}
+
+// 运行中到达的消息在轮边界落盘，下一轮派生即带上（I1/I2）。
+func TestRunDrainsInboxAtTurnBoundary(t *testing.T) {
+	sess := newTestSession(t, "test-inbox")
+	r := &fakeRegistry{specs: map[string]tools.ToolSpec{"noop": {}}}
+	inbox := new(Inbox)
+	eng := NewAgentEngine(&inboxProvider{inbox: inbox}, r, false, WithInbox(inbox), WithMaxTurns(5))
+
+	if err := eng.Run(context.Background(), sess, "初始任务", nil); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	msgs, err := sess.Messages(session.DeriveOptions{IncludeSystemPrompt: true})
+	if err != nil {
+		t.Fatalf("派生: %v", err)
+	}
+	var sawMid bool
+	for _, m := range msgs {
+		if m.Role == schema.RoleUser && m.Content == "中途消息" {
+			sawMid = true
+		}
+	}
+	if !sawMid {
+		t.Fatalf("中途消息未进入派生上下文: %v", msgs)
+	}
+	if inbox.HasPending() {
+		t.Fatal("inbox 应已排空")
+	}
+}

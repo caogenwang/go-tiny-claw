@@ -51,6 +51,36 @@ var ErrMaxTurnsExceeded = errors.New("达到最大轮数上限")
 // 它有自己的错误值 ErrMaxTurnsExceeded：两种中止的处置不同，混成一个值就分不清了。
 var ErrBudgetExceeded = errors.New("预算耗尽")
 
+// Inbox 收集运行期间到达的用户消息。Run 在每轮边界排空并落成 user/message 事件，
+// 因此中途插话仍是唯一真相、可从日志重建（I1/I2）。Push 不阻塞，Drain 取走并清空。
+type Inbox struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+// Push 追加一条待处理消息，永不阻塞。
+func (in *Inbox) Push(msg string) {
+	in.mu.Lock()
+	in.msgs = append(in.msgs, msg)
+	in.mu.Unlock()
+}
+
+// Drain 取走并清空全部待处理消息。
+func (in *Inbox) Drain() []string {
+	in.mu.Lock()
+	out := in.msgs
+	in.msgs = nil
+	in.mu.Unlock()
+	return out
+}
+
+// HasPending 是否有待处理消息。
+func (in *Inbox) HasPending() bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return len(in.msgs) > 0
+}
+
 // EngineOption 在构造时调整引擎参数，保持既有的四参数调用方式不变。
 type EngineOption func(*AgentEngine)
 
@@ -124,6 +154,12 @@ func WithApprover(a policy.Approver) EngineOption {
 	}
 }
 
+// WithInbox 装配运行期输入通道：Run 在轮边界排空它，实现「运行中插话」。
+// 传入 nil 表示不接受中途输入（与既有行为一致）。
+func WithInbox(in *Inbox) EngineOption {
+	return func(e *AgentEngine) { e.inbox = in }
+}
+
 type AgentEngine struct {
 	provider       provider.LLMProvider
 	registry       tools.Registry
@@ -136,6 +172,7 @@ type AgentEngine struct {
 	compactPolicy  session.CompactPolicy
 	tokenCounter   session.TokenCounter
 	approver       policy.Approver
+	inbox          *Inbox
 	repeatFailures map[string]int // 同参连续失败次数，decide 据此拦截死循环
 	repeatMu       sync.Mutex
 }
@@ -208,9 +245,18 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 			return err
 		}
 		// 用户消息属于第一轮：续跑时它是这一次任务的新输入，不是历史的开头。
-		if used == 1 {
+		// 空 prompt 表示这是一次「只排空 inbox」的运行（末轮后到达的消息），不写空消息。
+		if used == 1 && userMessage != "" {
 			if err := sess.AppendUserMessage(userMessage); err != nil {
 				return err
+			}
+		}
+		// 运行期间到达的消息在轮边界排空，作为 user/message 落盘——下一轮派生即带上（I1）。
+		if e.inbox != nil {
+			for _, m := range e.inbox.Drain() {
+				if err := sess.AppendUserMessage(m); err != nil {
+					return err
+				}
 			}
 		}
 		finished, err := e.runTurn(ctx, sess, reporter, turn)

@@ -44,6 +44,8 @@ type Options struct {
 	Compact session.CompactPolicy
 	// Approver 是审批通道：策略返回 Ask 时由它决定是否放行。为 nil 时 Ask 按拒绝处理。
 	Approver policy.Approver
+	// Inbox 是运行期输入通道：Run 在轮边界排空它，实现「运行中插话」。为 nil 表示不接受中途输入。
+	Inbox *engine.Inbox
 	// OnSession 在会话打开后、任务开始前回调一次，用于展示会话路径与是否续跑。
 	OnSession func(sess *session.Session, resumed bool)
 	// WrapProvider 与 WrapRegistry 供评测在不改内核的前提下加计数与打点；为 nil 表示不包装。
@@ -116,6 +118,10 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	// 审批通道为 nil 时不装配，Ask 仍按拒绝处理。
 	if opts.Approver != nil {
 		engineOpts = append(engineOpts, engine.WithApprover(opts.Approver))
+	}
+	// 运行期输入通道为 nil 时不装配，Run 不接受中途输入。
+	if opts.Inbox != nil {
+		engineOpts = append(engineOpts, engine.WithInbox(opts.Inbox))
 	}
 
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)

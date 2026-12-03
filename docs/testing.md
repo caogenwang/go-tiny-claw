@@ -5,7 +5,7 @@
 | 层 | 命令 | 需要什么 | 能证明 | 不能证明 |
 |---|---|---|---|---|
 | L1 单元 | `go test ./...` | 无 | 路径校验、工具契约与失败分类、三闸预算、Span 边界、事件日志与派生、续跑、迁移判据与单一真相（`internal/archtest`） | 模型会不会正确调用工具 |
-| L2 本地模型 | `go run ./cmd/claw -base-url http://localhost:1234/v1 ...` | LM Studio 或任意 OpenAI 兼容服务 | 装配、循环、工具调度、错误回传、trace 导出全链路 | 提示词质量、任务完成率 |
+| L2 本地模型 | `go run ./cmd/claw -base-url http://localhost:1234/v1 ...`；Web 用 `go run ./cmd/web -base-url ...` | LM Studio 或任意 OpenAI 兼容服务 | 装配、循环、工具调度、错误回传、trace 导出全链路；Web 的中途插话、停止、刷新续接 | 提示词质量、任务完成率 |
 | L3 真实 API | 同上，不带 `-base-url` | `ZHIPU_API_KEY` | provider 适配与真实模型的端到端表现 | 可重复性（模型版本会变） |
 | L4 跑分 | `go run ./cmd/bench -base-url ...` | 无（可离线） | 改动前后的通过率、轮数、工具调用次数 | 单项任务的失败原因（要靠 trace 和产物判断） |
 
@@ -19,7 +19,7 @@ go test ./... -v
 go test -race -count=2 ./...            # 有并发的地方跑两遍
 ```
 
-零网络、零凭证，CI 与提交前都跑这个。当前 103 个顶层测试、152 个含子测试。
+零网络、零凭证，CI 与提交前都跑这个。当前 106 个顶层测试、155 个含子测试。
 
 L2/L3/L4 每次运行都会在 `.claw/sessions/<会话ID>.jsonl` 留下事件日志，trace 在 `.claw/traces/`。日志是排查的第一现场：先看 `turn/end.reason` 判断任务是被谁结束的，再按 `seq` 找那一轮的 `tool/result`。续跑同一会话（`-session` 相同）会接着写同一份日志。
 
@@ -93,6 +93,10 @@ go run ./cmd/claw -dir ./workspace -model glm-4.5-air -prompt "同样的任务"
 ```
 
 与环境变量的关系：`-base-url` 缺省读 `CLAW_BASE_URL`，`-model` 缺省读 `CLAW_MODEL`，凭证依次读 `CLAW_API_KEY`、`ZHIPU_API_KEY`。端点仍是智谱而两个 key 都没设时，启动即报错，不会带着空 key 发请求。
+
+### Web 聊天入口（`cmd/web`）
+
+`go run ./cmd/web -base-url http://localhost:1234/v1 -model <模型名> -dir ./workspace`，浏览器打开 `http://127.0.0.1:8787`。它是与 `cmd/claw` 并列的一个入口，不进内核：中途插话经引擎的 `Inbox` 在轮边界落成 `user/message`，运行过程经 `Reporter` 走 SSE 推给前端，刷新后从同一份 JSONL 重放历史（I1）。冒烟检查：发一条消息能收到助手回复、运行中再发一条能看到它被下一轮带上、点「停止」当前轮被取消、刷新页面历史还在。
 
 ## L4：跑分（可离线）
 

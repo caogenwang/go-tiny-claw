@@ -18,7 +18,7 @@
 | 不做 | 理由 |
 |---|---|
 | 多租户、配额、审计 | 内核交付的是库，不是服务 |
-| Web / Desktop / IDE 界面 | 输出通道通过 `Reporter` 外挂，不进内核 |
+| Web / Desktop / IDE 界面 | 内核不内嵌 UI；输出通道通过 `Reporter` 外挂。一个薄 Web 入口（`cmd/web`）只用到 `Reporter` + 引擎 `Inbox` 两个通用接口，不进内核 |
 | MCP、LSP、computer-use、browser-use | 都是新工具来源，用注册点接入即可，不需要内核知道 |
 | 向量检索 | 当前规模 grep/find 足够；先证明需要 |
 | OS 级沙箱（容器 / seatbelt） | 第一版做路径 + 命令级隔离，剩余风险写进安全文档 |
