@@ -98,6 +98,8 @@ go run ./cmd/claw -dir ./workspace -model glm-4.5-air -prompt "同样的任务"
 
 `go run ./cmd/web -base-url http://localhost:1234/v1 -model <模型名> -dir ./workspace`，浏览器打开 `http://127.0.0.1:8787`。它是与 `cmd/claw` 并列的一个入口，不进内核：中途插话经引擎的 `Inbox` 在轮边界落成 `user/message`，运行过程经 `Reporter` 走 SSE 推给前端，刷新后从同一份 JSONL 重放历史（I1）。冒烟检查：发一条消息能收到助手回复、运行中再发一条能看到它被下一轮带上、点「停止」当前轮被取消、刷新页面历史还在。
 
+加 `-thinking` 会在页面上显示模型的思考过程：每轮先跑一次不带工具的思考调用（多一次模型调用），正文落成 `assistant/message`（`phase=thinking`）之后，经可选接口 `engine.ThoughtReporter` 走 SSE 推给前端，渲染成可折叠的「思考过程」；刷新后同样从 JSONL 重放。冒烟检查：发一条消息先看到「思考中…」，随后被思考正文替换，再出现助手回复。
+
 ## L4：跑分（可离线）
 
 ```sh

@@ -17,7 +17,10 @@ const chatPage = `<!DOCTYPE html>
   .user { background: #1f6feb33; margin-left: 20%; }
   .assistant { background: #21262d; margin-right: 10%; }
   .tool { background: #1a1f26; color: #8b949e; font-family: ui-monospace, monospace; font-size: 12px; margin-right: 10%; }
-  .thinking { color: #d29922; font-style: italic; margin-right: 10%; }
+  .thinking { color: #d29922; background: #d2992214; border-left: 3px solid #d2992280; margin-right: 10%; }
+  .thinking.pending { font-style: italic; }
+  .thinking summary { cursor: pointer; font-style: italic; user-select: none; }
+  .thinking .body { margin-top: 6px; color: #b9a56b; }
   .status { color: #8b949e; font-size: 12px; margin: 4px 0; }
   #bar { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #21262d; }
   textarea { flex: 1; resize: none; height: 52px; background: #0d1117; color: #e6edf3;
@@ -51,14 +54,38 @@ function add(kind, text) {
 }
 function setBusy(v) { busy = v; sendBtn.disabled = v; stopBtn.disabled = !v; }
 
-// 刷新后重放历史：从事件日志渲染 user/assistant 消息。
+// 思考过程：运行中先放一条「思考中…」占位，正文到达后换成可折叠的思考块。
+let pendingThought = null;
+function clearPending() {
+  if (pendingThought) { pendingThought.remove(); pendingThought = null; }
+}
+function addThought(text, open) {
+  const d = document.createElement('details');
+  d.className = 'msg thinking';
+  d.open = open;
+  const s = document.createElement('summary');
+  s.textContent = '💭 思考过程';
+  const b = document.createElement('div');
+  b.className = 'body';
+  b.textContent = text;
+  d.appendChild(s);
+  d.appendChild(b);
+  list.appendChild(d);
+  list.scrollTop = list.scrollHeight;
+  return d;
+}
+
+// 刷新后重放历史：从事件日志渲染 user/assistant 消息；思考阶段的消息渲染成折叠块。
 async function replay() {
   const res = await fetch('/api/session');
   const events = await res.json();
   for (const ev of events) {
     const d = ev.data || {};
     if (ev.type === 'user/message') add('user', d.content || '');
-    else if (ev.type === 'assistant/message' && d.content) add('assistant', d.content);
+    else if (ev.type === 'assistant/message' && d.content) {
+      if (d.phase === 'thinking') addThought(d.content, false);
+      else add('assistant', d.content);
+    }
   }
 }
 
@@ -79,12 +106,15 @@ input.onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 };
 
-// 运行过程走 SSE：思考 / 助手消息 / 工具调用与结果 / 结束。
+// 运行过程走 SSE：开始思考 / 思考正文 / 助手消息 / 工具调用与结果 / 结束。
 const es = new EventSource('/api/stream');
 es.onmessage = (e) => {
   const m = JSON.parse(e.data);
+  // 任何后续事件都说明上一段思考已结束：占位要么被正文替换，要么（无正文或失败）撤掉。
+  clearPending();
   switch (m.type) {
-    case 'thinking': add('thinking', '思考中…'); break;
+    case 'thinking': pendingThought = add('thinking pending', '💭 思考中…'); break;
+    case 'thought': addThought(m.content, true); break;
     case 'message': add('assistant', m.content); break;
     case 'tool_call': add('tool', '🔧 ' + m.name + ' ' + (m.args || '')); break;
     case 'tool_result': add('tool', (m.is_error ? '❌ ' : '✅ ') + m.name + ': ' + (m.result || '')); break;

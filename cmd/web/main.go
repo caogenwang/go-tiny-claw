@@ -83,6 +83,12 @@ func (r *sseReporter) broadcast(v any) {
 func (r *sseReporter) OnThinking(context.Context) {
 	r.broadcast(map[string]any{"type": "thinking"})
 }
+
+// OnThought 实现可选的 engine.ThoughtReporter：思考阶段的正文落盘后推给前端。
+func (r *sseReporter) OnThought(_ context.Context, content string) {
+	r.broadcast(map[string]any{"type": "thought", "content": content})
+}
+
 func (r *sseReporter) OnMessage(_ context.Context, content string) {
 	r.broadcast(map[string]any{"type": "message", "content": content})
 }
@@ -93,6 +99,13 @@ func (r *sseReporter) OnToolResult(_ context.Context, name, result string, isErr
 	r.broadcast(map[string]any{"type": "tool_result", "name": name, "result": result, "is_error": isError})
 }
 
+// 编译期确认两个接口都满足：ThoughtReporter 靠类型断言接入，
+// 签名一旦写错不会报错，只会让思考正文静默地不再上报。
+var (
+	_ engine.Reporter        = (*sseReporter)(nil)
+	_ engine.ThoughtReporter = (*sseReporter)(nil)
+)
+
 // PLACEHOLDER_CHAT
 
 // chat 持有一个会话的运行状态：inbox 收集中途消息，running/cancel 管理当前这次 Run。
@@ -100,6 +113,7 @@ type chat struct {
 	workDir   string
 	sessionID string
 	model     string
+	thinking  bool // 为真时每轮先跑一次思考阶段，正文经 SSE 推给前端
 	provider  provider.LLMProvider
 	biz       business.Business
 	inbox     *engine.Inbox
@@ -146,6 +160,7 @@ func (c *chat) doRun(ctx context.Context, prompt string) error {
 		Provider:  c.provider,
 		SessionID: c.sessionID,
 		Prompt:    prompt,
+		Thinking:  c.thinking,
 		Reporter:  c.rep,
 		Inbox:     c.inbox,
 		MaxTurns:  engine.DefaultMaxTurns,
@@ -227,6 +242,7 @@ func main() {
 	baseURLPtr := flag.String("base-url", "", "OpenAI 兼容端点；留空读 CLAW_BASE_URL，再缺省为智谱")
 	modelPtr := flag.String("model", "", "模型名；留空读 CLAW_MODEL，再缺省为 glm-4.5-air")
 	addrPtr := flag.String("addr", "0.0.0.0:8787", "监听地址；本机访问用 127.0.0.1:8787，局域网访问用 0.0.0.0:8787")
+	thinkingPtr := flag.Bool("thinking", false, "每轮先请求一次思考阶段并在页面显示思考过程（每轮多一次模型调用）")
 	flag.Parse()
 
 	workDir, err := filepath.Abs(*workDirPtr)
@@ -242,6 +258,7 @@ func main() {
 		workDir:   workDir,
 		sessionID: *sessionPtr,
 		model:     ep.Model,
+		thinking:  *thinkingPtr,
 		provider:  provider.NewOpenAICompatibleProvider(ep.BaseURL, ep.APIKey, ep.Model),
 		biz:       chatBusiness(),
 		inbox:     new(engine.Inbox),
@@ -263,8 +280,8 @@ func main() {
 	mux.HandleFunc("/api/session", c.handleSession)
 
 	displayAddr := strings.Replace(*addrPtr, "0.0.0.0", "127.0.0.1", 1)
-	log.Printf("🌐 go-tiny-claw Web 启动: http://%s  (监听 %s, 工作区: %s, 模型: %s, 会话: %s)",
-		displayAddr, *addrPtr, workDir, ep.Model, *sessionPtr)
+	log.Printf("🌐 go-tiny-claw Web 启动: http://%s  (监听 %s, 工作区: %s, 模型: %s, 会话: %s, 显示思考: %v)",
+		displayAddr, *addrPtr, workDir, ep.Model, *sessionPtr, *thinkingPtr)
 	srv := &http.Server{
 		Addr:              *addrPtr,
 		Handler:           mux,

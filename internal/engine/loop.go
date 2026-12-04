@@ -318,6 +318,10 @@ func (e *AgentEngine) runTurn(
 			if err := sess.AppendAssistantMessage(recorded, session.PhaseThinking); err != nil {
 				return false, err
 			}
+			// 落盘成功后才上报思考正文；通道没实现 ThoughtReporter（或为 nil）就不报。
+			if tr, ok := reporter.(ThoughtReporter); ok {
+				tr.OnThought(ctx, thinkResp.Content)
+			}
 			// 思考消息已经进了日志，行动请求必须带上它——重新派生即可。
 			if contextHistory, err = sess.Messages(derive); err != nil {
 				return false, err

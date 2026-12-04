@@ -736,3 +736,121 @@ func TestRunDrainsInboxAtTurnBoundary(t *testing.T) {
 		t.Fatal("inbox 应已排空")
 	}
 }
+
+// repliesProvider 按顺序返回预设的纯文本回复，用来区分同一轮里的思考与行动两次调用。
+type repliesProvider struct {
+	replies []string
+	n       int
+}
+
+func (p *repliesProvider) Generate(context.Context, []schema.Message, []schema.ToolDefinition) (*schema.Message, error) {
+	if p.n >= len(p.replies) {
+		return nil, errors.New("预设回复已用完")
+	}
+	reply := p.replies[p.n]
+	p.n++
+	return &schema.Message{Role: schema.RoleAssistant, Content: reply}, nil
+}
+
+// plainReporter 只实现 Reporter 的四个方法，按顺序记下收到的回调。
+type plainReporter struct {
+	calls []string
+}
+
+func (r *plainReporter) OnThinking(context.Context)                         { r.calls = append(r.calls, "thinking") }
+func (r *plainReporter) OnToolCall(context.Context, string, string)         {}
+func (r *plainReporter) OnToolResult(context.Context, string, string, bool) {}
+func (r *plainReporter) OnMessage(_ context.Context, content string) {
+	r.calls = append(r.calls, "message:"+content)
+}
+
+// thoughtReporter 额外实现可选的 ThoughtReporter，并在收到思考正文时核对它已经落盘。
+type thoughtReporter struct {
+	plainReporter
+	t    *testing.T
+	sess *session.Session
+}
+
+func (r *thoughtReporter) OnThought(_ context.Context, content string) {
+	r.calls = append(r.calls, "thought:"+content)
+
+	events, err := session.Read(r.sess.Path())
+	if err != nil {
+		r.t.Errorf("读取事件日志: %v", err)
+		return
+	}
+	last := events[len(events)-1]
+	if last.Type != session.TypeAssistantMessage {
+		r.t.Errorf("上报思考正文时日志末条是 %s，期望 assistant/message", last.Type)
+		return
+	}
+	var d session.AssistantMessage
+	if err := last.Decode(&d); err != nil {
+		r.t.Errorf("解析末条事件: %v", err)
+		return
+	}
+	if d.Phase != session.PhaseThinking || d.Content != content {
+		r.t.Errorf("上报的思考正文与日志不一致：日志 phase=%q content=%q，上报 %q", d.Phase, d.Content, content)
+	}
+}
+
+// 思考阶段的正文经可选的 ThoughtReporter 上报：先落盘、后上报，顺序在行动消息之前；
+// 思考为空时不上报。
+func TestThinkingContentReachesThoughtReporter(t *testing.T) {
+	cases := []struct {
+		name    string
+		replies []string
+		want    []string
+	}{
+		{
+			name:    "有思考正文",
+			replies: []string{"先看日志，再给结论", "任务完成"},
+			want:    []string{"thinking", "thought:先看日志，再给结论", "message:任务完成"},
+		},
+		{
+			name:    "思考为空则不上报",
+			replies: []string{"", "任务完成"},
+			want:    []string{"thinking", "message:任务完成"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newTestSession(t, "test-thought")
+			rep := &thoughtReporter{t: t, sess: sess}
+			eng := NewAgentEngine(&repliesProvider{replies: tc.replies}, &slowRegistry{}, true)
+
+			if err := eng.Run(context.Background(), sess, "测试任务", rep); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if !reflect.DeepEqual(rep.calls, tc.want) {
+				t.Fatalf("回调顺序不符\n期望: %v\n实际: %v", tc.want, rep.calls)
+			}
+		})
+	}
+}
+
+// ThoughtReporter 是可选的：没实现它的通道（以及 nil）在开启思考时照常运行。
+func TestThinkingWithoutThoughtReporter(t *testing.T) {
+	t.Run("只实现 Reporter", func(t *testing.T) {
+		sess := newTestSession(t, "test-plain")
+		rep := &plainReporter{}
+		eng := NewAgentEngine(&repliesProvider{replies: []string{"思考", "任务完成"}}, &slowRegistry{}, true)
+
+		if err := eng.Run(context.Background(), sess, "测试任务", rep); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		want := []string{"thinking", "message:任务完成"}
+		if !reflect.DeepEqual(rep.calls, want) {
+			t.Fatalf("回调顺序不符\n期望: %v\n实际: %v", want, rep.calls)
+		}
+	})
+
+	t.Run("Reporter 为 nil", func(t *testing.T) {
+		sess := newTestSession(t, "test-nil")
+		eng := NewAgentEngine(&repliesProvider{replies: []string{"思考", "任务完成"}}, &slowRegistry{}, true)
+
+		if err := eng.Run(context.Background(), sess, "测试任务", nil); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	})
+}
