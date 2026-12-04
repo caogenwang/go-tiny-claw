@@ -8,12 +8,13 @@ import (
 )
 
 // claw 是本地 CLI 业务：完全信任本地执行，工具全开，不设审批。
+// extraTools 是运行时动态追加的工具（如从 MCP server 注册的工具）。
 // 它与内核的全部关系就是这三个注册点。
-func clawBusiness(planMode bool) business.Business {
+func clawBusiness(planMode bool, extraTools []tools.BaseTool) business.Business {
 	return business.Business{
 		Name: "claw",
 		Tools: func(workDir string) []tools.BaseTool {
-			return []tools.BaseTool{
+			base := []tools.BaseTool{
 				tools.NewReadFileTool(workDir),
 				tools.NewWriteFileTool(workDir),
 				tools.NewBashTool(workDir),
@@ -22,6 +23,7 @@ func clawBusiness(planMode bool) business.Business {
 				tools.NewGlobTool(workDir),
 				tools.NewLoadSkillTool(workDir),
 			}
+			return append(base, extraTools...)
 		},
 		Prompt: business.PromptLayers{
 			Playbook: planPlaybook(planMode),

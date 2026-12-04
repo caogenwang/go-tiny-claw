@@ -8,13 +8,16 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/harness"
+	"github.com/caogenwang/go-tiny-claw/internal/mcp"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
 func main() {
@@ -33,6 +36,8 @@ func main() {
 	compactRetainPtr := flag.Int("compact-retain", 3, "压缩时保留的最近轮数（早期轮被丢弃或摘要）")
 	summaryModelPtr := flag.String("summary-model", "", "压缩摘要专用的廉价模型；留空则用主模型")
 	summaryBaseURLPtr := flag.String("summary-base-url", "", "摘要模型端点；留空则用主端点")
+	mcpServerPtr := flag.String("mcp-server", "", "MCP server 命令（stdio transport，含参数整体传入，如 'npx -y @modelcontextprotocol/server-filesystem /tmp'）；可重复指定，逗号分隔多个")
+	mcpTimeoutPtr := flag.Int("mcp-timeout", 30, "MCP 工具单次调用超时（秒）")
 	flag.Parse()
 
 	if *promptPtr == "" {
@@ -72,13 +77,37 @@ func main() {
 		compact = session.CompactPolicy{TriggerTokens: *compactTriggerPtr, RetainTurns: *compactRetainPtr}
 	}
 
+	// MCP server 启动：每个命令是一个独立子进程（stdio transport）。
+	// 所有工具汇总后追加到业务工具集。
+	var extraTools []tools.BaseTool
+	if *mcpServerPtr != "" {
+		mcpCtx := context.Background()
+		mcpTimeout := time.Duration(*mcpTimeoutPtr) * time.Second
+		for _, cmdStr := range splitCommands(*mcpServerPtr) {
+			parts := splitArgs(cmdStr)
+			if len(parts) == 0 {
+				continue
+			}
+			fmt.Printf("🔌 连接 MCP server: %s\n", parts[0])
+			client, err := mcp.Start(mcpCtx, parts[0], parts[1:]...)
+			if err != nil {
+				log.Fatalf("MCP server 启动失败 (%s): %v", parts[0], err)
+			}
+			n, err := mcp.RegisterAll(mcpCtx, client, (*mcpToolList)(&extraTools), mcpTimeout)
+			if err != nil {
+				log.Fatalf("MCP 工具注册失败 (%s): %v", parts[0], err)
+			}
+			fmt.Printf("   ✅ 注册 %d 个 MCP 工具\n", n)
+		}
+	}
+
 	// trace 与指标由 harness 从事件日志派生，这里只记一个起点用于收尾文案。
 	start := time.Now()
 
 	fmt.Printf("\n🎯 收到任务: %s\n\n", *promptPtr)
 
 	// 2. 装配并启动：业务、模型、预算都从参数来，内核只负责组装
-	res, runErr := harness.Run(context.Background(), clawBusiness(*planPtr), harness.Options{
+	res, runErr := harness.Run(context.Background(), clawBusiness(*planPtr, extraTools), harness.Options{
 		WorkDir:         workDir,
 		Model:           ep.Model,
 		Provider:        realProvider,
@@ -125,4 +154,57 @@ func main() {
 	if runErr != nil {
 		os.Exit(1)
 	}
+}
+
+// mcpToolList 把 []tools.BaseTool 适配成 RegisterAll 需要的注册接口。
+type mcpToolList []tools.BaseTool
+
+func (l *mcpToolList) Register(t tools.BaseTool) {
+	*l = append(*l, t)
+}
+
+// splitCommands 按逗号拆分多个 MCP server 命令。
+func splitCommands(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// splitArgs 按空白拆分单个命令为可执行文件 + 参数（支持引号内的空格参数）。
+func splitArgs(s string) []string {
+	var parts []string
+	var current strings.Builder
+	inQuote := false
+	var quote byte
+	flush := func() {
+		if current.Len() > 0 {
+			parts = append(parts, current.String())
+			current.Reset()
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"' || c == '\'':
+			if inQuote && c == quote {
+				inQuote = false
+			} else if !inQuote {
+				inQuote = true
+				quote = c
+			} else {
+				current.WriteByte(c)
+			}
+		case (c == ' ' || c == '\t') && !inQuote:
+			flush()
+		default:
+			current.WriteByte(c)
+		}
+	}
+	flush()
+	return parts
 }

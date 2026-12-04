@@ -386,13 +386,20 @@
 
 ## 阶段 12：MCP 兼容
 
-**状态**：未开始
+**状态**：✅ 已完成（2026-12-04）
 
 **目标**：接入 Model Context Protocol 生态，用户可挂自己的工具服务
 
 **验收标准**：
-- [ ] stdio transport 跑通至少一个官方 MCP server
-- [ ] MCP 工具自动注册进 registry，带 ToolMeta
+- [x] stdio transport 跑通至少一个官方 MCP server
+- [x] MCP 工具自动注册进 registry，带 ToolMeta
+
+**产出物**：
+- `internal/mcp/client.go`（JSON-RPC 2.0 stdio 客户端，initialize 握手，ListTools/CallTool/Close）
+- `internal/mcp/client_test.go`（8 个测试，re-exec fake server 模式）
+- `internal/mcp/tool.go`（MCP 工具适配为 tools.BaseTool，RegisterAll 批量注册）
+- 更新 `cmd/claw/main.go`（`-mcp-server`、`-mcp-timeout` 标志，启动时注册 MCP 工具）
+- 更新 `cmd/claw/business.go`（`clawBusiness` 接受 extraTools 追加到工具集）
 
 ---
 
