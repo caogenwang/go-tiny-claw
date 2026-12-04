@@ -300,6 +300,105 @@
 
 ---
 
+## 阶段 8：检索工具（grep / glob）
+
+**状态**：未开始
+
+**目标**：代码定位不依赖 bash 拼命令，模型可直接调用结构化检索
+
+**改进方向**：
+1. `grep` 工具：pattern（正则）+ path + include glob 过滤，返回 `file:line: 内容`，超限落盘 spill
+2. `glob` 工具：pattern 匹配文件路径，返回相对路径列表
+3. ToolMeta：SideEffect=Read，Idempotent=true，Timeout=10s
+4. 每工具 ≥5 个测试
+
+**验收标准**：
+- [ ] 模型可用 glob+grep 两步定位代码，无需 bash 转义
+- [ ] 结果带行号，超限 spill 到 artifacts
+- [ ] 测试覆盖正则错误、空结果、过滤语法
+
+---
+
+## 阶段 9：流式输出
+
+**状态**：未开始
+
+**目标**：模型回复边生成边显示，长任务不再对着空白终端
+
+**改进方向**：
+1. provider 层加 Stream 回调（OpenAI SSE 解析）
+2. engine 轮内透传 chunk 到 Reporter
+3. CLI 入口实时渲染
+
+**验收标准**：
+- [ ] 长 prompt 下首个字符 2s 内出现
+- [ ] 中断不丢已完成事件
+
+---
+
+## 阶段 10：技能加载工具化 + 触发词加权
+
+**状态**：未开始
+
+**目标**：消除 triggers 裸词误触发；技能决策从 harness 移到模型
+
+**改进方向**：
+1. `load_skill` 工具：模型看到技能索引后自主加载
+2. AutoResolveSkill 改为评分制：命中多个触发词才激活，或要求命中 ≥2 个
+3. 技能索引 prompt 中展示触发词
+
+**验收标准**：
+- [ ] 单词误触发率显著下降（测例：提到但不相关的 prompt 不激活）
+- [ ] 模型可自主 load_skill
+
+---
+
+## 阶段 11：语义压缩
+
+**状态**：未开始
+
+**目标**：压缩保任务线索丢细节，替代字符截断
+
+**改进方向**：
+1. compactor 加 LLM 摘要模式：调便宜模型把旧轮压成一段话
+2. 保留最近 N 轮原文
+3. 压缩摘要写进事件日志（可审计）
+
+**验收标准**：
+- [ ] 长会话压缩后任务目标不丢失
+- [ ] 压缩成本 < 原文 token 的 10%
+
+---
+
+## 阶段 12：MCP 兼容
+
+**状态**：未开始
+
+**目标**：接入 Model Context Protocol 生态，用户可挂自己的工具服务
+
+**验收标准**：
+- [ ] stdio transport 跑通至少一个官方 MCP server
+- [ ] MCP 工具自动注册进 registry，带 ToolMeta
+
+---
+
+## 阶段 13：CI 与发布
+
+**状态**：未开始
+
+**目标**：回归自动化、产物可安装
+
+**改进方向**：
+1. GitHub Actions：test + race + vet，bench 用 mock provider
+2. mock provider 进 internal/provider
+3. goreleaser 或手写 release workflow
+
+**验收标准**：
+- [ ] push 即跑 CI，全绿
+- [ ] tag 触发产物发布
+
+---
+
 ## 验收总览
 
 每个阶段完成后，更新本文件的进度追踪，并确保：
