@@ -22,7 +22,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
-// chatBusiness 是网页聊天业务：工具全开、默认不设审批。它与内核只有三个注册点的关系。
+// chatBusiness 是网页聊天业务：只读模式，bash/write 全部拒绝。
 func chatBusiness() business.Business {
 	return business.Business{
 		Name: "web",
@@ -39,7 +39,16 @@ func chatBusiness() business.Business {
 				return ctxpkg.LoadProjectContext(state.WorkDir)
 			},
 		},
-		Policy: policy.AllowAll,
+		// Web 环境：read 放行，bash/write/edit 拒绝（规则链已包含策略判定）
+		Policy: func(ctx context.Context, call policy.Call) policy.Verdict {
+			rules := policy.WebServerRules()
+			approver := policy.NewPolicyApprover(rules)
+			allowed, reason := approver(ctx, call, "")
+			if allowed {
+				return policy.Verdict{Decision: policy.Allow}
+			}
+			return policy.Verdict{Decision: policy.Deny, Reason: reason}
+		},
 	}
 }
 

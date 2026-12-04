@@ -8,6 +8,7 @@ internal/errkind/errkind.go
 internal/harness/harness.go
 internal/observability/metrics.go
 internal/observability/trace.go
+internal/policy/approver.go
 internal/policy/policy.go
 internal/provider/classify.go
 internal/provider/claude.go

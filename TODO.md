@@ -6,8 +6,8 @@
 
 - [x] 阶段 1：任务拆解能力
 - [x] 阶段 2：工具契约设计
-- [ ] 阶段 3：上下文管理
-- [ ] 阶段 4：安全边界控制
+- [x] 阶段 3：上下文管理
+- [x] 阶段 4：安全边界控制
 - [ ] 阶段 5：多 agent 协作
 - [ ] 阶段 6：评估体系
 - [ ] 阶段 7：交付运维
@@ -176,17 +176,19 @@
    - command injection（4 个）
 
 **验收标准**：
-- [ ] `Approver` 接口定义完成，4 种实现
-- [ ] 权限矩阵写入文档
-- [ ] 10 个注入样本有测试覆盖，全部被拦截
-- [ ] 飞书审批改用 policy 而非正则黑名单
-- [ ] 威胁模型文档完成
+- [x] `Approver` 接口定义完成，4 种实现
+- [x] 权限矩阵写入文档
+- [x] 10 个注入样本有测试覆盖，全部被拦截
+- [x] 飞书审批改用 policy 而非正则黑名单
+- [x] 威胁模型文档完成
 
 **产出物**：
-- `docs/security.md`（权限矩阵 + 威胁模型 + 注入样本记录）
-- `internal/approval/approver.go`（新增 Approver 接口）
-- 更新 `cmd/cli/main.go`、`cmd/web/main.go`、`internal/feishu/approval.go`
-- 新增 `internal/approval/*_test.go`（注入样本测试）
+- `docs/security.md`（权限矩阵 + 威胁模型 + 10 个注入样本记录）
+- `internal/policy/approver.go`（4 种 Approver 实现 + 规则构造器 + 预定义策略）
+- `internal/policy/approver_test.go`（权限矩阵测试 + 10 个注入样本测试）
+- 更新 `cmd/web/main.go`（使用 WebServerRules）
+- 更新 `cmd/agentops/main.go`（使用 FeishuPolicy 替代正则黑名单）
+- 更新 `internal/archtest/kernel_files.txt`（approver.go 纳入内核）
 
 ---
 

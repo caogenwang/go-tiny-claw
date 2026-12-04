@@ -84,18 +84,20 @@ func opsBusiness() business.Business {
 	}
 }
 
-// opsPolicy 把「危险操作需要人工批准」落成策略：命中黑名单就挂起，等飞书里的决定。
+// opsPolicy 把「危险操作需要人工批准」落成策略，使用结构化策略替代原有正则黑名单。
+// 判定顺序：bash=Deny，write/edit=Ask（飞书卡片审批），read=Allow，其余有副作用=Deny。
 // 审批结果通过 tool/result 回到模型，拒绝也是可解释的失败之一。
 func opsPolicy(ctx context.Context, call policy.Call) policy.Verdict {
-	args := string(call.Arguments)
-	if !feishu.IsDangerousCommand(call.Tool, args) {
-		return policy.Verdict{Decision: policy.Allow}
+	// 使用飞书策略：bash 直接拒绝，write/edit 需人工审批，read 放行
+	v := policy.FeishuPolicy()(ctx, call)
+	if v.Decision != policy.Ask {
+		return v
 	}
 
-	log.Printf("[Policy] 拦截到高危操作: %s，触发飞书审批挂起...\n", call.Tool)
+	log.Printf("[Policy] 拦截到需审批操作: %s，触发飞书审批挂起...\n", call.Tool)
 	// WaitForApproval 需要 FeishuReporter 特有的 sendMsg，因此从 Context 取专属实例。
 	reporter, _ := feishu.ReporterFromContext(ctx).(*feishu.FeishuReporter)
-	allowed, reason := feishu.GlobalApprovalMgr.WaitForApproval(call.ID, call.Tool, args, reporter)
+	allowed, reason := feishu.GlobalApprovalMgr.WaitForApproval(call.ID, call.Tool, string(call.Arguments), reporter)
 	if !allowed {
 		return policy.Verdict{Decision: policy.Deny, Reason: reason}
 	}
