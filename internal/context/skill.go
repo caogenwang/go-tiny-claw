@@ -57,6 +57,45 @@ func (s *SkillLoader) List() string {
 	return skillsBuilder.String()
 }
 
+// Load 读取指定技能的完整正文，用于激活时注入系统提示。
+// 技能名就是 .claw/skills/<name>/SKILL.md 的目录名。
+func (s *SkillLoader) Load(name string) (*Skill, error) {
+	skillPath := filepath.Join(s.workDir, ".claw", "skills", name, "SKILL.md")
+	content, err := os.ReadFile(skillPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取技能 %q 失败: %w", name, err)
+	}
+	skill := parseSkillMD(string(content))
+	return &skill, nil
+}
+
+// ResolveSkillFromPrompt 检测以 /skill-name 开头的斜杠命令。
+// 检测到时，加载对应技能正文，返回 (skillBody, 剩余任务, nil)；
+// 无斜杠前缀时，返回 ("", 原始 prompt, nil)；
+// 技能不存在时，返回错误——调用方通常应降级为无技能运行而不是中止。
+func ResolveSkillFromPrompt(prompt, workDir string) (skillBody, actualPrompt string, err error) {
+	p := strings.TrimSpace(prompt)
+	if !strings.HasPrefix(p, "/") {
+		return "", prompt, nil
+	}
+	// 取斜杠后第一段（空白前）作为技能名。
+	tail := p[1:]
+	end := strings.IndexAny(tail, " \t\n")
+	var name, rest string
+	if end < 0 {
+		name = tail
+		rest = ""
+	} else {
+		name = tail[:end]
+		rest = strings.TrimSpace(tail[end+1:])
+	}
+	sk, loadErr := NewSkillLoader(workDir).Load(name)
+	if loadErr != nil {
+		return "", prompt, loadErr
+	}
+	return sk.Body, rest, nil
+}
+
 func parseSkillMD(content string) Skill {
 	skill := Skill{
 		Name:        "Unknown Skill",

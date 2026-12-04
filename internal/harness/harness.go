@@ -8,10 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/business"
+	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
@@ -124,6 +127,21 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		engineOpts = append(engineOpts, engine.WithInbox(opts.Inbox))
 	}
 
+	// 斜杠命令解析：/skill-name [实际任务]
+	// 检测到技能时，把正文追加到 Playbook（L2），并用剩余部分作为实际 prompt。
+	// 加载失败时降级为无技能运行——警告即可，不中止任务。
+	prompt := opts.Prompt
+	if skillBody, rest, err := ctxpkg.ResolveSkillFromPrompt(opts.Prompt, opts.WorkDir); err != nil {
+		log.Printf("[Harness] skill 加载失败，降级运行: %v", err)
+	} else if skillBody != "" {
+		b.Prompt.Playbook = strings.TrimRight(b.Prompt.Playbook, "\n") + "\n\n# 激活技能\n" + skillBody
+		if rest != "" {
+			prompt = rest
+		}
+		// 更新 engineOpts 中的 Prompt（已加入 opts 的原始值）
+		engineOpts[0] = engine.WithPrompt(b.Prompt)
+	}
+
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)
 
 	// 注册 SubagentTool：它需要 engine 和 registry，因此在 engine 创建后单独注册。
@@ -135,7 +153,7 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		registry.Register(tools.NewSubagentTool(eng, readOnlyRegistry, opts.Reporter))
 	}
 
-	runErr := eng.Run(ctx, sess, opts.Prompt, opts.Reporter)
+	runErr := eng.Run(ctx, sess, prompt, opts.Reporter)
 
 	// trace 是事件日志的派生产物：跑完从日志派生并落盘，丢了可从日志重算（I8）。
 	if events, readErr := session.Read(sess.Path()); readErr == nil {
