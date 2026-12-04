@@ -250,7 +250,7 @@ func TestRegisterAll(t *testing.T) {
 	for _, name := range reg.names {
 		nameSet[name] = true
 	}
-	if !nameSet["echo"] || !nameSet["fail_tool"] {
+	if !nameSet["mcp__echo"] || !nameSet["mcp__fail_tool"] {
 		t.Fatalf("注册工具集不符: %v", reg.names)
 	}
 }

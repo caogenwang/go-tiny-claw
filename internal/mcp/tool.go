@@ -17,17 +17,24 @@ type Tool struct {
 	client  *Client
 	info    ToolInfo
 	timeout time.Duration
+	prefix  string // 注册名前缀，如 "mcp__"，避免与本地工具重名
 }
 
 // NewTool 构造一个 MCP 工具适配器。timeout 是单次调用上限；0 表示使用默认值 30s。
+// prefix 是工具注册名前缀（如 "mcp__"）；传空串则使用原名（向后兼容）。
 func NewTool(client *Client, info ToolInfo, timeout time.Duration) *Tool {
+	return newTool(client, info, timeout, "mcp__")
+}
+
+// newTool 是带 prefix 参数的内部构造函数，供 RegisterAll 和测试使用。
+func newTool(client *Client, info ToolInfo, timeout time.Duration, prefix string) *Tool {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	return &Tool{client: client, info: info, timeout: timeout}
+	return &Tool{client: client, info: info, timeout: timeout, prefix: prefix}
 }
 
-func (t *Tool) Name() string { return t.info.Name }
+func (t *Tool) Name() string { return t.prefix + t.info.Name }
 
 func (t *Tool) Spec() tools.ToolSpec {
 	// MCP 工具默认视为有副作用（write 级）：比全放行更保守，接入方可覆盖。
@@ -48,7 +55,7 @@ func (t *Tool) Definition() schema.ToolDefinition {
 		inputSchema = map[string]interface{}{"type": "object", "properties": map[string]interface{}{}}
 	}
 	return schema.ToolDefinition{
-		Name:        t.info.Name,
+		Name:        t.prefix + t.info.Name,
 		Description: t.info.Description,
 		InputSchema: inputSchema,
 	}
@@ -92,6 +99,7 @@ func (t *Tool) Execute(ctx context.Context, args json.RawMessage) (string, error
 
 // RegisterAll 从 MCP server 拉取工具列表，把每个工具注册进 registry。
 // timeout 是每个工具单次调用的上限，传 0 使用默认值 30s。
+// 所有工具名自动加 "mcp__" 前缀，避免与本地同名工具冲突。
 // 注册失败不中断：返回成功注册的工具数量和最后一个错误。
 func RegisterAll(ctx context.Context, client *Client, registry interface {
 	Register(tools.BaseTool)
@@ -101,7 +109,7 @@ func RegisterAll(ctx context.Context, client *Client, registry interface {
 		return 0, fmt.Errorf("获取 MCP 工具列表失败: %w", err)
 	}
 	for _, info := range toolList {
-		registry.Register(NewTool(client, info, timeout))
+		registry.Register(newTool(client, info, timeout, "mcp__"))
 	}
 	return len(toolList), nil
 }
