@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
@@ -34,6 +35,15 @@ func (t *SubagentTool) Name() string {
 
 // Spec 声明副作用：它会拉起子智能体并消耗模型调用，默认被内核拒绝。
 func (t *SubagentTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
+
+// Meta 返回调度属性：有副作用，不幂等，超时设为 5 分钟（子任务最多 10 轮，每轮约 30s）。
+func (t *SubagentTool) Meta() schema.ToolMeta {
+	return schema.ToolMeta{
+		SideEffect: schema.SideEffectExec,
+		Timeout:    5 * time.Minute,
+		Idempotent: false,
+	}
+}
 
 func (t *SubagentTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{

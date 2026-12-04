@@ -38,4 +38,6 @@ type Business struct {
 	Prompt PromptLayers
 	// Policy 决定调用是否允许执行；为 nil 时内核默认拒绝有副作用的工具。
 	Policy policy.Func
+	// EnableSubagent 为真时注册 spawn_subagent 工具。
+	EnableSubagent bool
 }

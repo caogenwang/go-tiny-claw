@@ -49,6 +49,7 @@ func chatBusiness() business.Business {
 			}
 			return policy.Verdict{Decision: policy.Deny, Reason: reason}
 		},
+		EnableSubagent: false, // Web 只读环境，subagent 意义不大
 	}
 }
 

@@ -27,7 +27,8 @@ func clawBusiness(planMode bool) business.Business {
 				return ctxpkg.LoadProjectContext(state.WorkDir)
 			},
 		},
-		Policy: policy.AllowAll,
+		Policy:         policy.AllowAll,
+		EnableSubagent: true, // CLI 本地开发，全能力开放
 	}
 }
 

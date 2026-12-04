@@ -125,6 +125,16 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	}
 
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)
+
+	// 注册 SubagentTool：它需要 engine 和 registry，因此在 engine 创建后单独注册。
+	// 子智能体只能访问只读工具，通过 readOnlyRegistry 限制。
+	if b.EnableSubagent {
+		readOnlyRegistry := tools.NewRegistry(opts.WorkDir)
+		readOnlyRegistry.Register(tools.NewReadFileTool(opts.WorkDir))
+		readOnlyRegistry.Register(tools.NewBashTool(opts.WorkDir))
+		registry.Register(tools.NewSubagentTool(eng, readOnlyRegistry, opts.Reporter))
+	}
+
 	runErr := eng.Run(ctx, sess, opts.Prompt, opts.Reporter)
 
 	// trace 是事件日志的派生产物：跑完从日志派生并落盘，丢了可从日志重算（I8）。

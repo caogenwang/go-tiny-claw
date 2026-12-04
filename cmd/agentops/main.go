@@ -80,7 +80,8 @@ func opsBusiness() business.Business {
 				return ctxpkg.LoadProjectContext(state.WorkDir)
 			},
 		},
-		Policy: opsPolicy,
+		Policy:         opsPolicy,
+		EnableSubagent: true, // 运维排障场景，深度搜索日志是刚需
 	}
 }
 
