@@ -130,3 +130,70 @@ func TestDeriveTraceFromEvents(t *testing.T) {
 		t.Fatalf("error_kind = %v，期望 %q", errSpan.Attributes["error_kind"], errkind.Timeout)
 	}
 }
+
+// TestEnrichWithMetrics 验证指标注入 trace 的 attributes 后导出的 JSON 自包含四类指标。
+func TestEnrichWithMetrics(t *testing.T) {
+	root := &Span{Name: "Session", Attributes: map[string]interface{}{"session_id": "s1"}}
+	m := Metrics{
+		Turns:            5,
+		ToolCalls:        12,
+		ToolErrors:       2,
+		ToolDurationMs:   3400,
+		PromptTokens:     1000,
+		CompletionTokens: 500,
+		Cost:             0.0015,
+		EndReason:        "done",
+	}
+	EnrichWithMetrics(root, m)
+	attrs := root.Attributes
+
+	if attrs["turns"] != 5 {
+		t.Errorf("turns = %v, want 5", attrs["turns"])
+	}
+	if attrs["tool_calls"] != 12 {
+		t.Errorf("tool_calls = %v, want 12", attrs["tool_calls"])
+	}
+	if attrs["tool_errors"] != 2 {
+		t.Errorf("tool_errors = %v, want 2", attrs["tool_errors"])
+	}
+	rate := attrs["tool_error_rate"].(float64)
+	want := 2.0 / 12.0
+	if math.Abs(rate-want) > 1e-9 {
+		t.Errorf("tool_error_rate = %v, want %v", rate, want)
+	}
+	if attrs["prompt_tokens"] != 1000 {
+		t.Errorf("prompt_tokens = %v, want 1000", attrs["prompt_tokens"])
+	}
+	if attrs["completion_tokens"] != 500 {
+		t.Errorf("completion_tokens = %v, want 500", attrs["completion_tokens"])
+	}
+	if attrs["cost_cny"] != 0.0015 {
+		t.Errorf("cost_cny = %v, want 0.0015", attrs["cost_cny"])
+	}
+	if attrs["end_reason"] != "done" {
+		t.Errorf("end_reason = %v, want done", attrs["end_reason"])
+	}
+}
+
+// TestBudgetAlert 验证预算预警：超轮次或超 token 返回非空警告。
+func TestBudgetAlert(t *testing.T) {
+	tests := []struct {
+		name string
+		m    Metrics
+		want int // 警告条数
+	}{
+		{"正常范围", Metrics{Turns: 10, PromptTokens: 20000, CompletionTokens: 10000}, 0},
+		{"超轮次", Metrics{Turns: 25, PromptTokens: 10000, CompletionTokens: 5000}, 1},
+		{"超 token", Metrics{Turns: 10, PromptTokens: 30000, CompletionTokens: 25000}, 1},
+		{"双超", Metrics{Turns: 25, PromptTokens: 30000, CompletionTokens: 25000}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			warns := BudgetAlert(tt.m)
+			if len(warns) != tt.want {
+				t.Errorf("警告数 = %d, want %d: %v", len(warns), tt.want, warns)
+			}
+		})
+	}
+}
+

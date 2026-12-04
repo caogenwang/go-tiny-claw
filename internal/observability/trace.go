@@ -157,3 +157,50 @@ func ExportTraceToFile(root *Span, workDir, sessionID string) error {
 	}
 	return os.WriteFile(filename, data, 0o644)
 }
+
+// EnrichWithMetrics 把四类指标（延迟、成本、工具错误率、轮次）注入根 Span 的 attributes，
+// 使导出的 trace JSON 自包含，不需要再反查事件日志。
+// 纯函数：只修改传入的 root，不读文件、不调模型。
+func EnrichWithMetrics(root *Span, m Metrics) {
+	if root == nil {
+		return
+	}
+	attrs := root.Attributes
+	if attrs == nil {
+		attrs = map[string]interface{}{}
+		root.Attributes = attrs
+	}
+	// 延迟
+	attrs["turns"] = m.Turns
+	attrs["tool_calls"] = m.ToolCalls
+	attrs["tool_duration_ms"] = m.ToolDurationMs
+	// 成本
+	attrs["prompt_tokens"] = m.PromptTokens
+	attrs["completion_tokens"] = m.CompletionTokens
+	attrs["cost_cny"] = m.Cost
+	// 错误率
+	attrs["tool_errors"] = m.ToolErrors
+	if m.ToolCalls > 0 {
+		attrs["tool_error_rate"] = float64(m.ToolErrors) / float64(m.ToolCalls)
+	}
+	// 会话结束原因（判断是正常结束还是超预算）
+	attrs["end_reason"] = m.EndReason
+}
+
+// BudgetAlert 检查指标是否超出预算上限，返回非空警告列表。
+// 阈值来自 docs/budget.md 单任务建议值；调用方可选择打日志或拦截。
+func BudgetAlert(m Metrics) []string {
+	const (
+		maxTurns  = 25
+		maxTokens = 50_000
+	)
+	var warnings []string
+	if m.Turns >= maxTurns {
+		warnings = append(warnings, fmt.Sprintf("轮次 %d 已达上限 %d", m.Turns, maxTurns))
+	}
+	total := m.PromptTokens + m.CompletionTokens
+	if total >= maxTokens {
+		warnings = append(warnings, fmt.Sprintf("Token 消耗 %d 达到单任务上限 %d", total, maxTokens))
+	}
+	return warnings
+}
