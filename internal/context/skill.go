@@ -11,7 +11,10 @@ import (
 type Skill struct {
 	Name        string
 	Description string
-	Body        string
+	// Triggers 是触发自动加载的关键词列表（大小写不敏感）。
+	// frontmatter 格式：triggers: nginx, 5xx, error.log
+	Triggers []string
+	Body     string
 }
 
 type SkillLoader struct {
@@ -96,6 +99,40 @@ func ResolveSkillFromPrompt(prompt, workDir string) (skillBody, actualPrompt str
 	return sk.Body, rest, nil
 }
 
+// LoadAll 读取 .claw/skills/ 下所有技能（含正文和触发词），供自动匹配使用。
+func (s *SkillLoader) LoadAll() []*Skill {
+	skillBaseDir := filepath.Join(s.workDir, ".claw", "skills")
+	var skills []*Skill
+	_ = filepath.WalkDir(skillBaseDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != "SKILL.md" {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		sk := parseSkillMD(string(content))
+		skills = append(skills, &sk)
+		return nil
+	})
+	return skills
+}
+
+// AutoResolveSkill 扫描所有技能的触发词，返回第一个命中的技能。
+// 匹配规则：prompt 中包含任意一个触发词（大小写不敏感）即算命中。
+// 未命中时返回 nil。
+func AutoResolveSkill(prompt, workDir string) *Skill {
+	lower := strings.ToLower(prompt)
+	for _, sk := range NewSkillLoader(workDir).LoadAll() {
+		for _, kw := range sk.Triggers {
+			if strings.Contains(lower, strings.ToLower(strings.TrimSpace(kw))) {
+				return sk
+			}
+		}
+	}
+	return nil
+}
+
 func parseSkillMD(content string) Skill {
 	skill := Skill{
 		Name:        "Unknown Skill",
@@ -112,10 +149,19 @@ func parseSkillMD(content string) Skill {
 			lines := strings.Split(frontmatter, "\n")
 			for _, line := range lines {
 				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "name:") {
+				switch {
+				case strings.HasPrefix(line, "name:"):
 					skill.Name = strings.TrimSpace(strings.TrimPrefix(line, "name:"))
-				} else if strings.HasPrefix(line, "description:") {
+				case strings.HasPrefix(line, "description:"):
 					skill.Description = strings.TrimSpace(strings.TrimPrefix(line, "description:"))
+				case strings.HasPrefix(line, "triggers:"):
+					raw := strings.TrimSpace(strings.TrimPrefix(line, "triggers:"))
+					for _, kw := range strings.Split(raw, ",") {
+						kw = strings.TrimSpace(kw)
+						if kw != "" {
+							skill.Triggers = append(skill.Triggers, kw)
+						}
+					}
 				}
 			}
 		}

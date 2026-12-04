@@ -140,6 +140,11 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		}
 		// 更新 engineOpts 中的 Prompt（已加入 opts 的原始值）
 		engineOpts[0] = engine.WithPrompt(b.Prompt)
+	} else if sk := ctxpkg.AutoResolveSkill(opts.Prompt, opts.WorkDir); sk != nil {
+		// 关键词自动匹配：prompt 不含斜杠但命中某技能的触发词
+		log.Printf("[Harness] 关键词匹配自动加载技能 %q", sk.Name)
+		b.Prompt.Playbook = strings.TrimRight(b.Prompt.Playbook, "\n") + "\n\n# 激活技能\n" + sk.Body
+		engineOpts[0] = engine.WithPrompt(b.Prompt)
 	}
 
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)
