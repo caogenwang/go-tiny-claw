@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 )
 
 // rpcRequest 是 JSON-RPC 2.0 请求。
@@ -130,7 +132,7 @@ func (c *Client) call(ctx context.Context, method string, params interface{}) (j
 		c.mu.Unlock()
 		return nil, ctx.Err()
 	case <-c.done:
-		return nil, fmt.Errorf("MCP server 已退出")
+		return nil, errkind.Errorf(errkind.Network, "MCP server 已退出")
 	case resp := <-ch:
 		if resp.Error != nil {
 			return nil, resp.Error

@@ -41,7 +41,13 @@ func main() {
 	summaryBaseURLPtr := flag.String("summary-base-url", "", "摘要模型端点；留空则用主端点")
 	mcpServerPtr := flag.String("mcp-server", "", "MCP server 命令（stdio transport，含参数整体传入，如 'npx -y @modelcontextprotocol/server-filesystem /tmp'）；可重复指定，逗号分隔多个")
 	mcpTimeoutPtr := flag.Int("mcp-timeout", 30, "MCP 工具单次调用超时（秒）")
+	versionPtr := flag.Bool("version", false, "打印版本号并退出")
 	flag.Parse()
+
+	if *versionPtr {
+		fmt.Printf("claw %s\n", version)
+		return
+	}
 
 	if *promptPtr == "" {
 		fmt.Println("用法: go-tiny-claw -prompt \"你的任务描述\" [-dir /path/to/workdir] [-session session_id]")
