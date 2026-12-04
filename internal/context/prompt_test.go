@@ -60,6 +60,37 @@ func TestLoadProjectContext(t *testing.T) {
 	}
 }
 
+// LayerTokens 应对各层分别估算，且 L0 对应内核提示、非零。
+func TestLayerTokensNonZeroL0(t *testing.T) {
+	layers := business.PromptLayers{
+		Role:     "运维助手",
+		Playbook: "遇到高危命令先停下来",
+		Dynamic:  func(business.State) string { return "当前是第 0 轮" },
+	}
+	l0, l1, l2, l3 := LayerTokens(layers, business.State{WorkDir: "/tmp"})
+	if l0 <= 0 {
+		t.Fatalf("L0 token 估算应 > 0，实际: %d", l0)
+	}
+	if l1 <= 0 || l2 <= 0 || l3 <= 0 {
+		t.Fatalf("各层 token 估算应 > 0: l1=%d l2=%d l3=%d", l1, l2, l3)
+	}
+	// L0 应当是最大的层（内核提示最长）
+	if l0 < l3 {
+		t.Fatalf("L0(%d) 应不小于 L3(%d)", l0, l3)
+	}
+}
+
+// 空层应估算为 0 token。
+func TestLayerTokensEmptyLayers(t *testing.T) {
+	l0, l1, l2, l3 := LayerTokens(business.PromptLayers{}, business.State{})
+	if l0 <= 0 {
+		t.Fatalf("L0 即使业务层为空也应 > 0，实际: %d", l0)
+	}
+	if l1 != 0 || l2 != 0 || l3 != 0 {
+		t.Fatalf("空业务层各层应为 0: l1=%d l2=%d l3=%d", l1, l2, l3)
+	}
+}
+
 // AGENTS.md 只进「标题 + 首句」的索引，正文不进系统提示。
 func TestSummarizeMarkdownKeepsFirstSentenceOnly(t *testing.T) {
 	in := "# 标题\n\n第一句。第二句被丢。\n\n## 子标题\n\n又一段。继续也丢。\n"

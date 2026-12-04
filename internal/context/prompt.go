@@ -9,6 +9,29 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
+// 四层预算上限（tokens）：超出时分层压缩或裁剪，内核不强制裁剪但记录预警。
+// 修改时同步更新 docs/context-management.md 的预算分配表。
+const (
+	BudgetL0Kernel  = 200  // L0 内核提示（固定，缓存后不重复计费）
+	BudgetL1Role    = 300  // L1 角色定义
+	BudgetL2Playbook = 500 // L2 行动手册 + 技能 / AGENTS.md 索引
+	BudgetL3Dynamic = 200  // L3 当前上下文（工作区、会话状态）
+)
+
+// LayerTokens 估算已组合系统提示中各层占用的 token 数。
+// 返回 (l0, l1, l2, l3)；l0 是内核提示的估算，其余是对应 layer 的估算。
+// 估算方式与 session.EstimateTokens 一致：4 字符 ≈ 1 token。
+func LayerTokens(layers business.PromptLayers, state business.State) (l0, l1, l2, l3 int) {
+	est := func(s string) int { return (len(s) + 3) / 4 }
+	l0 = est(kernelPrompt)
+	l1 = est(layers.Role)
+	l2 = est(layers.Playbook)
+	if layers.Dynamic != nil {
+		l3 = est(layers.Dynamic(state))
+	}
+	return
+}
+
 // kernelPrompt 是 L0：内核身份与硬规则。业务不能覆盖它。
 // 这里只写不随业务变化、且违反就会让任务失败的约束。
 const kernelPrompt = `# 核心身份

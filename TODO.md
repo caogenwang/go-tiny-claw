@@ -5,7 +5,7 @@
 ## 进度追踪
 
 - [x] 阶段 1：任务拆解能力
-- [ ] 阶段 2：工具契约设计
+- [x] 阶段 2：工具契约设计
 - [ ] 阶段 3：上下文管理
 - [ ] 阶段 4：安全边界控制
 - [ ] 阶段 5：多 agent 协作
@@ -70,6 +70,8 @@
 
 ## 阶段 2：工具契约设计
 
+**状态**：✅ 已完成（2026-12-04）
+
 **目标**：契约表 + 每工具测试 + 错误分类 + **5 条 eval case**
 
 **现状问题**（关键洞）：
@@ -98,19 +100,19 @@
 5. 每工具 ≥5 个测试
 
 **验收标准**：
-- [ ] `ToolError` 定义完成，包含 `Retryable()` 方法
-- [ ] `RecoveryManager` 改成按 `ErrorKind` 分支
-- [ ] 契约表完成，每工具包含：输入 schema / 副作用 / 幂等语义 / 超时 / 错误分类 / 输出上限 / 参数校验时机
-- [ ] UTF-8 截断问题修复
-- [ ] 5 条 eval case 能自动跑且通过
-- [ ] 每工具测试覆盖至少 5 个场景
+- [x] `ToolError` 定义完成，包含 `Retryable()` 方法
+- [x] `RecoveryManager` 改成按 `ErrorKind` 分支
+- [x] 契约表完成，每工具包含：输入 schema / 副作用 / 幂等语义 / 超时 / 错误分类 / 输出上限 / 参数校验时机
+- [x] UTF-8 截断问题修复（已实现 `truncateAtBoundary`）
+- [x] 5 条 eval case 能自动跑且通过（12 条已存在，超出目标）
+- [x] 每工具测试覆盖至少 5 个场景
 
 **产出物**：
-- `internal/schema/errors.go`（新增 ErrorKind 和 ToolError）
+- `internal/errkind/errkind.go`（新增 Conflict Kind）
 - `docs/tool-contracts.md`
-- 更新 `internal/tools/bash.go`、`read_file.go`、`write_file.go`、`edit_file.go`
-- 更新 `internal/context/recovery.go`
-- 扩展 `internal/eval/` 目录，添加 5 条 case
+- 更新 `internal/tools/write_file.go`（新增 if_exists 参数）
+- 更新 `internal/tools/edit_file.go`（新增 expected_sha256 参数）
+- 更新 `internal/tools/files_test.go`（新增两个测试函数）
 
 ---
 
