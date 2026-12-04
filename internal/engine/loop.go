@@ -332,10 +332,28 @@ func (e *AgentEngine) runTurn(
 	// Phase 2: Action
 	availableTools := e.registry.GetAvailableTools()
 
-	actionResp, err := e.provider.Generate(ctx, contextHistory, availableTools)
-
-	if err != nil {
-		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, err)
+	// 流式路径：provider 支持 Streaming 且 reporter 渲染 chunk 时边生成边显示。
+	// 事件日志不受影响——流结束后整条消息照常 AppendAssistantMessage 落盘（I1）。
+	var actionResp *schema.Message
+	var streamed bool
+	if sp, ok := e.provider.(provider.StreamingProvider); ok {
+		if cr, okReporter := reporter.(ChunkReporter); okReporter && reporter != nil {
+			resp, streamErr := sp.GenerateStream(ctx, contextHistory, availableTools, func(text string) {
+				cr.OnChunk(ctx, text)
+			})
+			if streamErr != nil {
+				return false, e.failTurn(ctx, sess, turn, session.PhaseAction, streamErr)
+			}
+			actionResp = resp
+			streamed = true
+		}
+	}
+	if actionResp == nil {
+		var genErr error
+		actionResp, genErr = e.provider.Generate(ctx, contextHistory, availableTools)
+		if genErr != nil {
+			return false, e.failTurn(ctx, sess, turn, session.PhaseAction, genErr)
+		}
 	}
 	if thinkingUsage != nil {
 		actionResp.Usage = mergeUsage(actionResp.Usage, thinkingUsage)
@@ -345,7 +363,8 @@ func (e *AgentEngine) runTurn(
 		return false, err
 	}
 
-	if actionResp.Content != "" && reporter != nil {
+	// 流式时 chunk 已经全部渲染过，OnMessage 再整段输出就是重播。
+	if actionResp.Content != "" && reporter != nil && !streamed {
 		reporter.OnMessage(ctx, actionResp.Content)
 	}
 
