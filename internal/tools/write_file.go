@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -25,6 +26,15 @@ func (t *WriteFileTool) Name() string {
 
 // Spec 声明副作用：该工具会改变工作区，默认被内核拒绝。
 func (t *WriteFileTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
+
+// Meta 声明元属性：写入文件、非幂等、15s 超时。
+func (t *WriteFileTool) Meta() schema.ToolMeta {
+	return schema.ToolMeta{
+		SideEffect: schema.SideEffectWrite,
+		Timeout:    15 * time.Second,
+		Idempotent: false,
+	}
+}
 
 func (t *WriteFileTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{

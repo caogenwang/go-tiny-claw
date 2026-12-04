@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -25,6 +26,15 @@ func (t *EditFileTool) Name() string {
 
 // Spec 声明副作用：该工具会改变工作区，默认被内核拒绝。
 func (t *EditFileTool) Spec() ToolSpec { return ToolSpec{SideEffect: true} }
+
+// Meta 声明元属性：写入文件、非幂等、20s 超时（含四级模糊匹配耗时）。
+func (t *EditFileTool) Meta() schema.ToolMeta {
+	return schema.ToolMeta{
+		SideEffect: schema.SideEffectWrite,
+		Timeout:    20 * time.Second,
+		Idempotent: false,
+	}
+}
 
 func (t *EditFileTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{

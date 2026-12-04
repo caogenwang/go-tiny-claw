@@ -22,6 +22,7 @@ type BaseTool interface {
 	Name() string
 	Definition() schema.ToolDefinition
 	Spec() ToolSpec
+	Meta() schema.ToolMeta
 	Execute(ctx context.Context, args json.RawMessage) (string, error)
 }
 

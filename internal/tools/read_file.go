@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -26,6 +27,15 @@ func (t *ReadFileTool) Name() string {
 
 // Spec 声明该工具只读，默认策略放行。
 func (t *ReadFileTool) Spec() ToolSpec { return ToolSpec{} }
+
+// Meta 声明元属性：只读、幂等、10s 超时（见 docs/task-decomposition.md）。
+func (t *ReadFileTool) Meta() schema.ToolMeta {
+	return schema.ToolMeta{
+		SideEffect: schema.SideEffectRead,
+		Timeout:    10 * time.Second,
+		Idempotent: true,
+	}
+}
 
 func (t *ReadFileTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{

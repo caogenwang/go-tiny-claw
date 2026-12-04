@@ -27,6 +27,10 @@ func (s *stubTool) Spec() ToolSpec {
 	return ToolSpec{SideEffect: s.sideEffect}
 }
 
+func (s *stubTool) Meta() schema.ToolMeta {
+	return schema.ToolMeta{SideEffect: schema.SideEffectNone}
+}
+
 func (s *stubTool) Execute(context.Context, json.RawMessage) (string, error) {
 	return s.output, s.err
 }

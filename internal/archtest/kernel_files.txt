@@ -28,3 +28,4 @@ internal/tools/registry.go
 internal/tools/spill.go
 internal/tools/subagent.go
 internal/tools/write_file.go
+internal/schema/tool.go
