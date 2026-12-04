@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -39,7 +41,7 @@ func (t *EditFileTool) Meta() schema.ToolMeta {
 func (t *EditFileTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),
-		Description: "对现有文件进行局部的字符串替换。这比重写整个文件更安全、更快速。请提供足够的 old_text 上下文以确保匹配的唯一性。",
+		Description: "对现有文件进行局部的字符串替换。这比重写整个文件更安全、更快速。请提供足够的 old_text 上下文以确保匹配的唯一性。若指定 expected_sha256，会在替换前校验文件内容，防止并发修改冲突。",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -55,6 +57,10 @@ func (t *EditFileTool) Definition() schema.ToolDefinition {
 					"type":        "string",
 					"description": "要替换成的新文本",
 				},
+				"expected_sha256": map[string]interface{}{
+					"type":        "string",
+					"description": "（可选）期望的文件 SHA-256 哈希值（十六进制）。若指定，会在替换前校验文件内容是否匹配，不匹配时返回 conflict 错误并附当前哈希值。用于防止并发修改冲突。",
+				},
 			},
 			"required": []string{"path", "old_text", "new_text"},
 		},
@@ -62,9 +68,10 @@ func (t *EditFileTool) Definition() schema.ToolDefinition {
 }
 
 type editFileArgs struct {
-	Path    string `json:"path"`
-	OldText string `json:"old_text"`
-	NewText string `json:"new_text"`
+	Path           string `json:"path"`
+	OldText        string `json:"old_text"`
+	NewText        string `json:"new_text"`
+	ExpectedSHA256 string `json:"expected_sha256"` // 可选：并发冲突检测
 }
 
 func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
@@ -83,6 +90,17 @@ func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		return "", errkind.Wrap(errkind.KindFS(err), fmt.Errorf("读取文件失败，请确认路径是否正确: %w", err))
 	}
 	originalContent := string(contentBytes)
+
+	// SHA-256 校验：防止并发修改冲突
+	if input.ExpectedSHA256 != "" {
+		actualHash := sha256.Sum256(contentBytes)
+		actualHex := hex.EncodeToString(actualHash[:])
+		if actualHex != input.ExpectedSHA256 {
+			return "", errkind.Errorf(errkind.Conflict,
+				"文件内容已变化，拒绝修改以避免覆盖其他修改。期望 SHA-256: %s，实际: %s。请重新读取文件并计算新的哈希值",
+				input.ExpectedSHA256, actualHex)
+		}
+	}
 
 	newContent, err := fuzzyReplace(originalContent, input.OldText, input.NewText)
 	if err != nil {

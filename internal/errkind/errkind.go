@@ -28,6 +28,8 @@ const (
 	Canceled Kind = "canceled"
 	// ExitCode 表示命令非零退出，回给模型并附 stderr。
 	ExitCode Kind = "exit_code"
+	// Conflict 表示并发冲突或多处匹配，提示加上下文或重新读取。
+	Conflict Kind = "conflict"
 	// RateLimit 表示限流，退避重试。
 	RateLimit Kind = "rate_limit"
 	// Auth 表示凭证无效，立即终止不重试。
@@ -44,7 +46,7 @@ const (
 func (k Kind) Valid() bool {
 	switch k {
 	case InvalidArgs, NotFound, Denied, Timeout, Canceled, ExitCode,
-		RateLimit, Auth, ContextOverflow, Network, Internal:
+		Conflict, RateLimit, Auth, ContextOverflow, Network, Internal:
 		return true
 	default:
 		return false

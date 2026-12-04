@@ -2,6 +2,9 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,6 +65,81 @@ func TestWriteFileCreatesNestedDirs(t *testing.T) {
 	}
 	if string(raw) != "hello" {
 		t.Fatalf("内容不符: %q", raw)
+	}
+}
+
+func TestWriteFileIfExistsFail(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+
+	// 先创建文件
+	_, err := NewWriteFileTool(root).Execute(ctx, []byte(`{"path":"exist.txt","content":"original"}`))
+	if err != nil {
+		t.Fatalf("准备文件失败: %v", err)
+	}
+
+	// if_exists=fail 应拒绝覆盖
+	_, err = NewWriteFileTool(root).Execute(ctx, []byte(`{"path":"exist.txt","content":"new","if_exists":"fail"}`))
+	if err == nil {
+		t.Fatal("if_exists=fail 时文件已存在必须返回错误")
+	}
+
+	// 确认原文件未被修改
+	raw, _ := os.ReadFile(filepath.Join(root, "exist.txt"))
+	if string(raw) != "original" {
+		t.Fatalf("文件被意外修改: %q", raw)
+	}
+
+	// if_exists=overwrite 应允许覆盖
+	_, err = NewWriteFileTool(root).Execute(ctx, []byte(`{"path":"exist.txt","content":"overwritten","if_exists":"overwrite"}`))
+	if err != nil {
+		t.Fatalf("if_exists=overwrite 应允许覆盖: %v", err)
+	}
+
+	raw, _ = os.ReadFile(filepath.Join(root, "exist.txt"))
+	if string(raw) != "overwritten" {
+		t.Fatalf("覆盖失败: %q", raw)
+	}
+}
+
+func TestEditFileWithSHA256Check(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+
+	// 准备文件
+	content := "line1\nline2\nline3"
+	writeArgs, _ := json.Marshal(map[string]string{"path": "test.txt", "content": content})
+	_, err := NewWriteFileTool(root).Execute(ctx, writeArgs)
+	if err != nil {
+		t.Fatalf("准备文件失败: %v", err)
+	}
+
+	// 计算正确的 SHA-256
+	correctHash := sha256.Sum256([]byte(content))
+	correctHex := hex.EncodeToString(correctHash[:])
+
+	// 用正确的哈希值修改应成功
+	editArgs1, _ := json.Marshal(map[string]string{
+		"path":            "test.txt",
+		"old_text":        "line2",
+		"new_text":        "LINE2",
+		"expected_sha256": correctHex,
+	})
+	_, err = NewEditFileTool(root).Execute(ctx, editArgs1)
+	if err != nil {
+		t.Fatalf("正确哈希值应允许修改: %v", err)
+	}
+
+	// 再次修改，用旧哈希值应失败
+	editArgs2, _ := json.Marshal(map[string]string{
+		"path":            "test.txt",
+		"old_text":        "LINE2",
+		"new_text":        "line2",
+		"expected_sha256": correctHex,
+	})
+	_, err = NewEditFileTool(root).Execute(ctx, editArgs2)
+	if err == nil {
+		t.Fatal("旧哈希值应被拒绝，防止覆盖中间修改")
 	}
 }
 
