@@ -23,6 +23,8 @@ internal/session/log.go
 internal/session/writer.go
 internal/tools/bash.go
 internal/tools/edit_file.go
+internal/tools/glob.go
+internal/tools/grep.go
 internal/tools/paths.go
 internal/tools/read_file.go
 internal/tools/registry.go

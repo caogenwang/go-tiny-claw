@@ -18,6 +18,8 @@ func clawBusiness(planMode bool) business.Business {
 				tools.NewWriteFileTool(workDir),
 				tools.NewBashTool(workDir),
 				tools.NewEditFileTool(workDir),
+				tools.NewGrepTool(workDir),
+				tools.NewGlobTool(workDir),
 			}
 		},
 		Prompt: business.PromptLayers{
