@@ -25,8 +25,8 @@ func NewSkillLoader(workDir string) *SkillLoader {
 	return &SkillLoader{workDir: workDir}
 }
 
-// List 返回技能的清单（名字 + 触发条件），不含正文。正文属于按需读取的内容：
-// 模型需要时用 read_file 读 `.claw/skills/<name>/SKILL.md`，系统提示只保留索引。
+// List 返回技能的清单（名字 + 描述 + 触发词），不含正文。
+// 模型需要时用 load_skill 工具按名称加载正文，系统提示只保留索引。
 // 把全文常驻进系统提示会随技能数量无限膨胀，且绝大多数技能一次任务都用不到。
 func (s *SkillLoader) List() string {
 	skillBaseDir := filepath.Join(s.workDir, ".claw", "skills")
@@ -37,7 +37,7 @@ func (s *SkillLoader) List() string {
 
 	var skillsBuilder strings.Builder
 	skillsBuilder.WriteString("\n### 可用专业技能 (Agent Skills)\n")
-	skillsBuilder.WriteString("以下技能按需加载：先用 read_file 读 `.claw/skills/<技能名>/SKILL.md` 拿到正文，再严格照它执行。\n\n")
+	skillsBuilder.WriteString("以下技能按需加载：用 load_skill 工具传入技能名称获取正文，再严格照它执行。\n\n")
 
 	err := filepath.WalkDir(skillBaseDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -47,7 +47,11 @@ func (s *SkillLoader) List() string {
 			content, err := os.ReadFile(path)
 			if err == nil {
 				skill := parseSkillMD(string(content))
-				fmt.Fprintf(&skillsBuilder, "- **%s**：%s\n", skill.Name, skill.Description)
+				triggers := ""
+				if len(skill.Triggers) > 0 {
+					triggers = fmt.Sprintf("（触发词：%s）", strings.Join(skill.Triggers, ", "))
+				}
+				fmt.Fprintf(&skillsBuilder, "- **%s**：%s%s\n", skill.Name, skill.Description, triggers)
 			}
 		}
 		return nil
@@ -118,19 +122,30 @@ func (s *SkillLoader) LoadAll() []*Skill {
 	return skills
 }
 
-// AutoResolveSkill 扫描所有技能的触发词，返回第一个命中的技能。
-// 匹配规则：prompt 中包含任意一个触发词（大小写不敏感）即算命中。
-// 未命中时返回 nil。
+// AutoResolveSkill 扫描所有技能的触发词，返回得分最高且过阈值的技能。
+// 评分规则：每命中一个触发词得 1 分，命中至少 1 个即过阈值。
+// 多个技能同时过阈值时返回命中数最多的，平局取先遍历到的。
+// 无触发词的技能不参与自动匹配。未命中时返回 nil。
 func AutoResolveSkill(prompt, workDir string) *Skill {
 	lower := strings.ToLower(prompt)
+	var best *Skill
+	bestScore := 0
 	for _, sk := range NewSkillLoader(workDir).LoadAll() {
+		if len(sk.Triggers) == 0 {
+			continue
+		}
+		score := 0
 		for _, kw := range sk.Triggers {
 			if strings.Contains(lower, strings.ToLower(strings.TrimSpace(kw))) {
-				return sk
+				score++
 			}
 		}
+		if score > 0 && score > bestScore {
+			bestScore = score
+			best = sk
+		}
 	}
-	return nil
+	return best
 }
 
 func parseSkillMD(content string) Skill {

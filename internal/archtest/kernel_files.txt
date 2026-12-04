@@ -25,6 +25,7 @@ internal/tools/bash.go
 internal/tools/edit_file.go
 internal/tools/glob.go
 internal/tools/grep.go
+internal/tools/load_skill.go
 internal/tools/paths.go
 internal/tools/read_file.go
 internal/tools/registry.go

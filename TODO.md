@@ -338,7 +338,7 @@
 
 ## 阶段 10：技能加载工具化 + 触发词加权
 
-**状态**：未开始
+**状态**：✅ 已完成（2026-12-04）
 
 **目标**：消除 triggers 裸词误触发；技能决策从 harness 移到模型
 
@@ -348,8 +348,15 @@
 3. 技能索引 prompt 中展示触发词
 
 **验收标准**：
-- [ ] 单词误触发率显著下降（测例：提到但不相关的 prompt 不激活）
-- [ ] 模型可自主 load_skill
+- [x] 单词误触发率显著下降（测例：提到但不相关的 prompt 不激活）
+- [x] 模型可自主 load_skill
+
+**产出物**：
+- `internal/tools/load_skill.go`（`load_skill` 工具，路径固定，拒绝路径注入）
+- `internal/tools/load_skill_test.go`（6 个测试）
+- 更新 `internal/context/skill.go`（`AutoResolveSkill` 评分制，触发词展示）
+- 更新 `cmd/claw/business.go`（注册 `load_skill` 工具）
+- 更新 `internal/archtest/kernel_files.txt`
 
 ---
 

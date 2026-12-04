@@ -20,6 +20,7 @@ func clawBusiness(planMode bool) business.Business {
 				tools.NewEditFileTool(workDir),
 				tools.NewGrepTool(workDir),
 				tools.NewGlobTool(workDir),
+				tools.NewLoadSkillTool(workDir),
 			}
 		},
 		Prompt: business.PromptLayers{
