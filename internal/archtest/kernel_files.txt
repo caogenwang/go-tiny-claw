@@ -14,6 +14,7 @@ internal/provider/classify.go
 internal/provider/claude.go
 internal/provider/endpoint.go
 internal/provider/interface.go
+internal/provider/mock.go
 internal/provider/openai.go
 internal/schema/message.go
 internal/session/compact.go

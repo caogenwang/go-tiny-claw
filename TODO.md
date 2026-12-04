@@ -405,18 +405,21 @@
 
 ## 阶段 13：CI 与发布
 
-**状态**：未开始
+**状态**：✅ 已完成（2026-12-04）
 
 **目标**：回归自动化、产物可安装
 
-**改进方向**：
-1. GitHub Actions：test + race + vet，bench 用 mock provider
-2. mock provider 进 internal/provider
-3. goreleaser 或手写 release workflow
-
 **验收标准**：
-- [ ] push 即跑 CI，全绿
-- [ ] tag 触发产物发布
+- [x] push 即跑 CI，全绿
+- [x] tag 触发产物发布
+
+**产出物**：
+- `.github/workflows/ci.yml`（push/PR 触发 vet + test + race，ubuntu + macos 双平台）
+- `.github/workflows/release.yml`（v*.*.* tag 触发 5 平台交叉编译 + GitHub Release）
+- `internal/provider/mock.go`（MockProvider 供全项目测试共用）
+- `internal/provider/mock_test.go`（3 个测试）
+- 更新 `internal/archtest/kernel_files.txt`（mock.go 纳入内核）
+- 更新 `cmd/claw/main.go`（`version` 变量供 ldflags 注入）
 
 ---
 

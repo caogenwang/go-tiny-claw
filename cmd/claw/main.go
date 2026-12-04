@@ -20,6 +20,9 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
+// version 由 release 构建时通过 -ldflags "-X main.version=..." 注入。
+var version = "dev"
+
 func main() {
 	// 1. 命令行参数解析
 	promptPtr := flag.String("prompt", "", "要交给 Agent 执行的任务描述")
