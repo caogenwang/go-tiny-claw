@@ -45,6 +45,8 @@ type TestResult struct {
 	TotalCostCNY float64
 	DurationMs   int64
 	ErrorMsg     string
+	// FailureCategory 是失败归因分类：model_error（模型逻辑错误）/ tool_error（工具超时/崩溃）/ task_overscope（超预算/资源不存在）
+	FailureCategory string
 }
 
 // 终止原因。区分「预算耗尽」与「崩溃」是归因的前提：
@@ -54,6 +56,14 @@ const (
 	ReasonMaxTurns         = "max_turns"
 	ReasonError            = "error"
 	ReasonValidationFailed = "validation_failed"
+)
+
+// 失败归因分类。按故障发生的层次分三类，便于统计哪类问题是瓶颈。
+const (
+	CategoryModelError     = "model_error"      // 模型逻辑错误：invalid_args / 推理失败
+	CategoryToolError      = "tool_error"       // 工具层错误：timeout / external / internal
+	CategoryTaskOverscope  = "task_overscope"   // 任务超纲：超 MaxTurns / 资源不存在
+	CategoryValidationFail = "validation_failed" // 验收脚本失败（产物不符合预期）
 )
 
 type BenchmarkRunner struct {
@@ -123,12 +133,21 @@ type TrackReport struct {
 	Passed int
 }
 
+// FailureStats 汇总各失败分类的计数，便于识别哪层是瓶颈。
+type FailureStats struct {
+	ModelError     int
+	ToolError      int
+	TaskOverscope  int
+	ValidationFail int
+}
+
 // Report 是一次完整跑分的结果。通过率按轨道拆开统计。
 type Report struct {
 	Model        string
 	Results      []TestResult
 	ByTrack      map[Track]TrackReport
 	TotalCostCNY float64
+	Failures      FailureStats
 }
 
 // PassRate 返回某条轨道的通过率（0–1）；轨道没有用例时返回 0。
@@ -163,6 +182,18 @@ func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) *R
 			tr.Passed++
 		}
 		report.ByTrack[tc.Track] = tr
+		if !res.Passed {
+			switch res.FailureCategory {
+			case CategoryModelError:
+				report.Failures.ModelError++
+			case CategoryToolError:
+				report.Failures.ToolError++
+			case CategoryTaskOverscope:
+				report.Failures.TaskOverscope++
+			case CategoryValidationFail:
+				report.Failures.ValidationFail++
+			}
+		}
 		totalTurns += res.Turns
 		totalToolCalls += res.ToolCalls
 
@@ -187,6 +218,8 @@ func (b *BenchmarkRunner) RunSuite(ctx context.Context, testcases []TestCase) *R
 	log.Printf("harness 轨道: %d/%d | model 轨道: %d/%d\n",
 		report.ByTrack[TrackHarness].Passed, report.ByTrack[TrackHarness].Total,
 		report.ByTrack[TrackModel].Passed, report.ByTrack[TrackModel].Total)
+	log.Printf("失败归因: 模型错误=%d | 工具错误=%d | 任务超纲=%d | 验收失败=%d\n",
+		report.Failures.ModelError, report.Failures.ToolError, report.Failures.TaskOverscope, report.Failures.ValidationFail)
 	log.Printf("总消耗成本: ¥%.6f\n", totalCost)
 	log.Println("==================================================")
 	report.TotalCostCNY = totalCost
@@ -256,18 +289,21 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 
 	if err != nil {
 		reason, msg := ReasonError, fmt.Sprintf("Agent 崩溃: %v", err)
+		category := CategoryToolError
 		if errors.Is(err, engine.ErrMaxTurnsExceeded) || errors.Is(err, engine.ErrBudgetExceeded) {
 			reason = ReasonMaxTurns
 			msg = fmt.Sprintf("轮数预算耗尽（%d 轮），任务未完成", turns)
+			category = CategoryTaskOverscope
 		}
 		return TestResult{
-			TestCaseID: tc.ID,
-			Passed:     false,
-			Reason:     reason,
-			Turns:      turns,
-			ToolCalls:  toolCalls,
-			DurationMs: time.Since(startTime).Milliseconds(),
-			ErrorMsg:   msg,
+			TestCaseID:      tc.ID,
+			Passed:          false,
+			Reason:          reason,
+			Turns:           turns,
+			ToolCalls:       toolCalls,
+			DurationMs:      time.Since(startTime).Milliseconds(),
+			ErrorMsg:        msg,
+			FailureCategory: category,
 		}
 	}
 
@@ -280,14 +316,15 @@ func (b *BenchmarkRunner) runSingleTest(ctx context.Context, tc TestCase) TestRe
 
 	if err != nil {
 		return TestResult{
-			TestCaseID:   tc.ID,
-			Passed:       false,
-			Reason:       ReasonValidationFailed,
-			Turns:        turns,
-			ToolCalls:    toolCalls,
-			TotalCostCNY: cost,
-			DurationMs:   duration,
-			ErrorMsg:     fmt.Sprintf("%s\n产物:\n%s", strings.TrimSpace(string(out)), describeArtifacts(workDir)),
+			TestCaseID:      tc.ID,
+			Passed:          false,
+			Reason:          ReasonValidationFailed,
+			Turns:           turns,
+			ToolCalls:       toolCalls,
+			TotalCostCNY:    cost,
+			DurationMs:      duration,
+			ErrorMsg:        fmt.Sprintf("%s\n产物:\n%s", strings.TrimSpace(string(out)), describeArtifacts(workDir)),
+			FailureCategory: CategoryValidationFail,
 		}
 	}
 
