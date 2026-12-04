@@ -29,6 +29,10 @@ func main() {
 	maxTurnsPtr := flag.Int("max-turns", engine.DefaultMaxTurns, "轮数上限；到点以 max_turns 结束")
 	maxTokensPtr := flag.Int("max-tokens", 0, "会话累计 token 上限（输入+输出）；0 表示不限")
 	maxSecondsPtr := flag.Int("max-seconds", 0, "本次运行的墙钟上限（秒）；0 表示不限")
+	compactTriggerPtr := flag.Int("compact-trigger", 0, "上下文压缩触发阈值（估算 token 数）；0 表示禁用压缩")
+	compactRetainPtr := flag.Int("compact-retain", 3, "压缩时保留的最近轮数（早期轮被丢弃或摘要）")
+	summaryModelPtr := flag.String("summary-model", "", "压缩摘要专用的廉价模型；留空则用主模型")
+	summaryBaseURLPtr := flag.String("summary-base-url", "", "摘要模型端点；留空则用主端点")
 	flag.Parse()
 
 	if *promptPtr == "" {
@@ -53,6 +57,21 @@ func main() {
 	}
 	realProvider := provider.NewOpenAICompatibleProvider(ep.BaseURL, ep.APIKey, ep.Model)
 
+	// 压缩摘要可走专用廉价模型：任一项指定即构造独立 provider。
+	var summaryProvider provider.LLMProvider
+	if *summaryModelPtr != "" || *summaryBaseURLPtr != "" {
+		sep, err := provider.ResolveEndpoint(*summaryBaseURLPtr, *summaryModelPtr, "")
+		if err != nil {
+			log.Fatalf("解析摘要模型端点失败: %v", err)
+		}
+		summaryProvider = provider.NewOpenAICompatibleProvider(sep.BaseURL, sep.APIKey, sep.Model)
+	}
+
+	var compact session.CompactPolicy
+	if *compactTriggerPtr > 0 {
+		compact = session.CompactPolicy{TriggerTokens: *compactTriggerPtr, RetainTurns: *compactRetainPtr}
+	}
+
 	// trace 与指标由 harness 从事件日志派生，这里只记一个起点用于收尾文案。
 	start := time.Now()
 
@@ -60,16 +79,18 @@ func main() {
 
 	// 2. 装配并启动：业务、模型、预算都从参数来，内核只负责组装
 	res, runErr := harness.Run(context.Background(), clawBusiness(*planPtr), harness.Options{
-		WorkDir:     workDir,
-		Model:       ep.Model,
-		Provider:    realProvider,
-		SessionID:   *sessionPtr,
-		Prompt:      *promptPtr,
-		Thinking:    *thinkingPtr,
-		Reporter:    engine.NewTerminalReporter(),
-		MaxTurns:    *maxTurnsPtr,
-		MaxTokens:   *maxTokensPtr,
-		MaxDuration: time.Duration(*maxSecondsPtr) * time.Second,
+		WorkDir:         workDir,
+		Model:           ep.Model,
+		Provider:        realProvider,
+		SessionID:       *sessionPtr,
+		Prompt:          *promptPtr,
+		Thinking:        *thinkingPtr,
+		Reporter:        engine.NewTerminalReporter(),
+		MaxTurns:        *maxTurnsPtr,
+		MaxTokens:       *maxTokensPtr,
+		MaxDuration:     time.Duration(*maxSecondsPtr) * time.Second,
+		Compact:         compact,
+		SummaryProvider: summaryProvider,
 		// 审批通道：策略返回 Ask 时从终端问一次（业务策略默认全开，不会触发；接入受限策略即生效）。
 		Approver: stdinApprover(os.Stdin, os.Stdout),
 		OnSession: func(sess *session.Session, resumed bool) {

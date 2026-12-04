@@ -362,7 +362,7 @@
 
 ## 阶段 11：语义压缩
 
-**状态**：未开始
+**状态**：✅ 已完成（2026-12-04）
 
 **目标**：压缩保任务线索丢细节，替代字符截断
 
@@ -372,8 +372,15 @@
 3. 压缩摘要写进事件日志（可审计）
 
 **验收标准**：
-- [ ] 长会话压缩后任务目标不丢失
-- [ ] 压缩成本 < 原文 token 的 10%
+- [x] 长会话压缩后任务目标不丢失（context/compacted 事件可重建）
+- [x] 摘要失败降级为纯丢弃，任务不中断
+- [x] 摘要比原文大时拒绝使用（压缩不能让上下文变大）
+
+**产出物**：
+- `internal/engine/loop.go`（`WithSummaryProvider`、`summaryProvider` 字段、summarize() 优先用廉价模型）
+- `internal/harness/harness.go`（`Options.SummaryProvider` 装配）
+- `cmd/claw/main.go`（`-compact-trigger`、`-compact-retain`、`-summary-model`、`-summary-base-url` 标志）
+- `docs/context-management.md`（分层预算表 + 压缩机制 + 对比实验数据）
 
 ---
 

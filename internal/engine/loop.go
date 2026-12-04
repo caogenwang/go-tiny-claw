@@ -134,6 +134,16 @@ func WithCompactPolicy(p session.CompactPolicy) EngineOption {
 	return func(e *AgentEngine) { e.compactPolicy = p }
 }
 
+// WithSummaryProvider 注入专门用于摘要的廉价模型。设置后 summarize() 用它而非主 provider。
+// 传入 nil 不生效，保留用主 provider 摘要的行为。
+func WithSummaryProvider(p provider.LLMProvider) EngineOption {
+	return func(e *AgentEngine) {
+		if p != nil {
+			e.summaryProvider = p
+		}
+	}
+}
+
 // WithTokenCounter 注入 token 计量实现（如真实 tokenizer）。默认按字符近似；
 // 传入 nil 不生效，保持默认，避免装配疏忽把计量退化成 nil。
 func WithTokenCounter(c session.TokenCounter) EngineOption {
@@ -161,20 +171,21 @@ func WithInbox(in *Inbox) EngineOption {
 }
 
 type AgentEngine struct {
-	provider       provider.LLMProvider
-	registry       tools.Registry
-	EnableThinking bool
-	promptLayers   business.PromptLayers
-	maxTurns       int
-	maxTokens      int
-	maxDuration    time.Duration
-	policyFn       policy.Func
-	compactPolicy  session.CompactPolicy
-	tokenCounter   session.TokenCounter
-	approver       policy.Approver
-	inbox          *Inbox
-	repeatFailures map[string]int // 同参连续失败次数，decide 据此拦截死循环
-	repeatMu       sync.Mutex
+	provider        provider.LLMProvider
+	summaryProvider provider.LLMProvider // 可选：专用廉价摘要模型；nil 时用主 provider
+	registry        tools.Registry
+	EnableThinking  bool
+	promptLayers    business.PromptLayers
+	maxTurns        int
+	maxTokens       int
+	maxDuration     time.Duration
+	policyFn        policy.Func
+	compactPolicy   session.CompactPolicy
+	tokenCounter    session.TokenCounter
+	approver        policy.Approver
+	inbox           *Inbox
+	repeatFailures  map[string]int // 同参连续失败次数，decide 据此拦截死循环
+	repeatMu        sync.Mutex
 }
 
 func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking bool, opts ...EngineOption) *AgentEngine {
@@ -462,12 +473,17 @@ func (e *AgentEngine) runTurn(
 }
 
 // summarize 是 session.Summarizer 的实现：调一次模型把被丢弃的旧对话压成摘要。
+// 摘要模型优先用 summaryProvider（廉价专用模型），未装配时用主 provider。
 // 失败返回错误，由 CompactIfNeeded 降级为纯丢弃——摘要失败不能让任务崩。
 func (e *AgentEngine) summarize(ctx context.Context, msgs []schema.Message) (string, error) {
 	if len(msgs) == 0 {
 		return "", nil
 	}
-	resp, err := e.provider.Generate(ctx, session.SummaryMessages(summarySystemPrompt, renderForSummary(msgs)), nil)
+	p := e.provider
+	if e.summaryProvider != nil {
+		p = e.summaryProvider
+	}
+	resp, err := p.Generate(ctx, session.SummaryMessages(summarySystemPrompt, renderForSummary(msgs)), nil)
 	if err != nil {
 		return "", err
 	}

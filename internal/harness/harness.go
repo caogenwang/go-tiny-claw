@@ -45,6 +45,8 @@ type Options struct {
 	MaxDuration time.Duration
 	// Compact 是上下文压缩策略；零值禁用（默认）。
 	Compact session.CompactPolicy
+	// SummaryProvider 是压缩时专用的廉价摘要模型；nil 时用主 Provider。
+	SummaryProvider provider.LLMProvider
 	// Approver 是审批通道：策略返回 Ask 时由它决定是否放行。为 nil 时 Ask 按拒绝处理。
 	Approver policy.Approver
 	// Inbox 是运行期输入通道：Run 在轮边界排空它，实现「运行中插话」。为 nil 表示不接受中途输入。
@@ -117,6 +119,10 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	// 零值策略不生效，压缩默认关闭。
 	if opts.Compact.TriggerTokens > 0 && opts.Compact.RetainTurns > 0 {
 		engineOpts = append(engineOpts, engine.WithCompactPolicy(opts.Compact))
+	}
+	// 专用摘要模型：为 nil 时 summarize() 回退到主 provider。
+	if opts.SummaryProvider != nil {
+		engineOpts = append(engineOpts, engine.WithSummaryProvider(opts.SummaryProvider))
 	}
 	// 审批通道为 nil 时不装配，Ask 仍按拒绝处理。
 	if opts.Approver != nil {
