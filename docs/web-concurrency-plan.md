@@ -3,7 +3,7 @@
 ## 1. 状态、目标与范围
 
 - 制定日期：2026-12-06；本次按 [方案评审](web-concurrency-plan-review.md) 修订。
-- 状态：已开始步骤 1，契约/案例/静态检查测试已落盘，待执行验证及独立提交推送；新 Web 功能尚未接入，不代表已实现或验收。
+- 状态：步骤 1 静态验收通过，用户确认已提交推送；步骤 2 格式化、Web 专项及全量 test/race/vet 回归通过，待本步独立提交推送。尚无多用户身份/数据库/新 v1 接入，不代表里程碑 A 已完成。
 - 步骤 1 产物：[API 与状态契约](web-api-contract.md)、[OpenAPI 3.1](web-openapi.json)、[验收案例](web-contract-cases.json)。
 - 实施进度：[TODO.md 阶段 15](../TODO.md#阶段-15web-多用户与高并发改造)。
 - 环境准备：[web-concurrency-environment.md](web-concurrency-environment.md)（数据库、目录、测试身份、模型与网络；待实际准备和验收）。
@@ -145,7 +145,7 @@ PostgreSQL 替换会话日志不意味着 trace、工具输出自动安全：平
 
 ## 4. API 目标契约与安全投影
 
-以下为目标接口，尚未实现。步骤 1 已落盘本地 [OpenAPI](web-openapi.json) 和 [平台语义](web-api-contract.md)，待验证；后续字段/类型以 OpenAPI 为权威，本文不另立接口定义。
+以下为目标接口，尚未实现。步骤 1 已落盘本地 [OpenAPI](web-openapi.json) 和 [平台语义](web-api-contract.md)，标准校验与静态契约检查已通过；后续字段/类型以 OpenAPI 为权威，本文不另立接口定义。
 
 | 方法与路径 | 行为 |
 |---|---|
@@ -202,6 +202,8 @@ PostgreSQL 替换会话日志不意味着 trace、工具输出自动安全：平
 **实现**：正确关闭非空 Run 结果，覆盖成功/失败/取消；限制方法、请求体、运行预算；优雅退出；区分无历史与读失败；SSE 处理写/flush 错误并设置单次写期限，不用短全局 WriteTimeout 截断长连接。
 
 **验收**：FD/goroutine 不持续积累；取消与退出释放资源；错误响应符合已确定的 DTO，不直接泄露路径。暂时保留旧功能用于本地回归，不提前对外部署共享入口。
+
+**当前落盘与回归**：[步骤 2 实现与验收记录](web-http-foundation.md)。`cmd/web/chat.go` 管理关闭/取消/有限预算，`http.go` 管理严格请求、安全错误与有界 SSE；Web 专项及全量 test/race/vet 已通过，本步待独立提交推送。真实本地 socket 测试不替代实际进程/浏览器/模型或多用户验收。
 
 ### 步骤 3：身份、私有工作区与平台目录隔离
 

@@ -4,21 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"log"
-	"net/http"
+	"net"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
+	"syscall"
 
 	"github.com/caogenwang/go-tiny-claw/internal/business"
 	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
-	"github.com/caogenwang/go-tiny-claw/internal/harness"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
-	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
@@ -55,24 +54,41 @@ func chatBusiness() business.Business {
 
 // sseReporter 把运行过程广播给所有 SSE 订阅者。它实现 engine.Reporter。
 type sseReporter struct {
-	mu   sync.Mutex
-	subs map[chan string]bool
+	mu     sync.Mutex
+	subs   map[chan string]bool
+	closed bool
 }
 
 func newSSEReporter() *sseReporter { return &sseReporter{subs: map[chan string]bool{}} }
 
 func (r *sseReporter) sub() chan string {
-	ch := make(chan string, 32)
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || len(r.subs) >= maxLegacyStreams {
+		return nil
+	}
+	ch := make(chan string, 32)
 	r.subs[ch] = true
-	r.mu.Unlock()
 	return ch
 }
 
 func (r *sseReporter) unsub(ch chan string) {
 	r.mu.Lock()
-	delete(r.subs, ch)
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	if r.subs[ch] {
+		delete(r.subs, ch)
+		close(ch)
+	}
+}
+
+func (r *sseReporter) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	for ch := range r.subs {
+		delete(r.subs, ch)
+		close(ch)
+	}
 }
 
 func (r *sseReporter) broadcast(v any) {
@@ -85,7 +101,9 @@ func (r *sseReporter) broadcast(v any) {
 	for ch := range r.subs {
 		select {
 		case ch <- string(data):
-		default: // 慢订阅者丢弃，不阻塞运行
+		default: // 慢订阅者断开，不静默丢消息，也不阻塞运行。
+			delete(r.subs, ch)
+			close(ch)
 		}
 	}
 }
@@ -116,144 +134,26 @@ var (
 	_ engine.ThoughtReporter = (*sseReporter)(nil)
 )
 
-// PLACEHOLDER_CHAT
-
-// chat 持有一个会话的运行状态：inbox 收集中途消息，running/cancel 管理当前这次 Run。
-type chat struct {
-	workDir   string
-	sessionID string
-	model     string
-	thinking  bool // 为真时每轮先跑一次思考阶段，正文经 SSE 推给前端
-	provider  provider.LLMProvider
-	biz       business.Business
-	inbox     *engine.Inbox
-	rep       *sseReporter
-
-	mu      sync.Mutex
-	running bool
-	cancel  context.CancelFunc
-}
-
-// start 在空闲时启动一次 Run；运行中收到消息则进 inbox，由当前 Run 在轮边界排空。
-func (c *chat) start(prompt string) {
-	c.mu.Lock()
-	if c.running {
-		if prompt != "" {
-			c.inbox.Push(prompt)
-		}
-		c.mu.Unlock()
-		return
-	}
-	c.running = true
-	ctx, cancel := context.WithCancel(context.Background())
-	c.cancel = cancel
-	c.mu.Unlock()
-
-	go func() {
-		err := c.doRun(ctx, prompt)
-		c.mu.Lock()
-		c.running = false
-		c.cancel = nil
-		c.mu.Unlock()
-		c.rep.broadcast(map[string]any{"type": "done", "error": errString(err)})
-		// 末轮之后到达的消息还留在 inbox：用空 prompt 再跑一次把它排空。
-		if c.inbox.HasPending() {
-			c.start("")
-		}
-	}()
-}
-
-func (c *chat) doRun(ctx context.Context, prompt string) error {
-	_, err := harness.Run(ctx, c.biz, harness.Options{
-		WorkDir:   c.workDir,
-		Model:     c.model,
-		Provider:  c.provider,
-		SessionID: c.sessionID,
-		Prompt:    prompt,
-		Thinking:  c.thinking,
-		Reporter:  c.rep,
-		Inbox:     c.inbox,
-		MaxTurns:  engine.DefaultMaxTurns,
-	})
-	return err
-}
-
-func (c *chat) cancelRun() {
-	c.mu.Lock()
-	cancel := c.cancel
-	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-// PLACEHOLDER_HANDLERS
-
-func (c *chat) handleMessage(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Text string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Text == "" {
-		http.Error(w, "缺少 text", http.StatusBadRequest)
-		return
-	}
-	c.start(body.Text)
-	w.WriteHeader(http.StatusOK)
-}
-
-func (c *chat) handleCancel(w http.ResponseWriter, _ *http.Request) {
-	c.cancelRun()
-	w.WriteHeader(http.StatusOK)
-}
-
-func (c *chat) handleStream(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "不支持流式", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	ch := c.rep.sub()
-	defer c.rep.unsub(ch)
-	for {
-		select {
-		case msg := <-ch:
-			fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
-		case <-r.Context().Done():
-			return
-		}
-	}
-}
-
-func (c *chat) handleSession(w http.ResponseWriter, _ *http.Request) {
-	path := filepath.Join(c.workDir, ".claw", "sessions", c.sessionID+".jsonl")
-	events, err := session.Read(path)
-	if err != nil {
-		// 会话尚不存在时返回空列表，前端按新会话渲染。
-		events = []session.Event{}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(events)
-}
-
 func main() {
 	workDirPtr := flag.String("dir", ".", "Agent 运行的工作区目录")
 	sessionPtr := flag.String("session", "web_default", "会话 ID，刷新后按它重放历史")
 	baseURLPtr := flag.String("base-url", "", "OpenAI 兼容端点；留空读 CLAW_BASE_URL，再缺省为智谱")
 	modelPtr := flag.String("model", "", "模型名；留空读 CLAW_MODEL，再缺省为 glm-4.5-air")
-	addrPtr := flag.String("addr", "0.0.0.0:8787", "监听地址；本机访问用 127.0.0.1:8787，局域网访问用 0.0.0.0:8787")
+	addrPtr := flag.String("addr", "127.0.0.1:8787", "旧 Web 仅用于本地回归；容器内可显式监听 0.0.0.0，宿主机端口仍须仅发布到回环")
 	thinkingPtr := flag.Bool("thinking", false, "每轮先请求一次思考阶段并在页面显示思考过程（每轮多一次模型调用）")
+	defaults := defaultRunLimits()
+	turnsPtr := flag.Int("max-turns", defaults.turns, "服务器每次运行的有限轮数上限，必须为正")
+	tokensPtr := flag.Int("max-tokens", defaults.tokens, "服务器每次运行的已记录 token 额度，非硬性账单上限，必须为正")
+	durationPtr := flag.Duration("max-duration", defaults.duration, "服务器每次运行时长上限，必须为正")
 	flag.Parse()
+	if *turnsPtr <= 0 || *tokensPtr <= 0 || *durationPtr <= 0 {
+		log.Fatal("Web 运行预算必须为正数，不能禁用限制")
+	}
+	if *sessionPtr == "" || strings.ContainsAny(*sessionPtr, "/\\\\") || *sessionPtr == "." || *sessionPtr == ".." {
+		log.Fatal("会话 ID 无效")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	workDir, err := filepath.Abs(*workDirPtr)
 	if err != nil {
@@ -273,31 +173,20 @@ func main() {
 		biz:       chatBusiness(),
 		inbox:     new(engine.Inbox),
 		rep:       newSSEReporter(),
+		parent:    ctx,
+		limits:    runLimits{turns: *turnsPtr, tokens: *tokensPtr, duration: *durationPtr},
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, chatPage)
-	})
-	mux.HandleFunc("/api/message", c.handleMessage)
-	mux.HandleFunc("/api/cancel", c.handleCancel)
-	mux.HandleFunc("/api/stream", c.handleStream)
-	mux.HandleFunc("/api/session", c.handleSession)
-
-	displayAddr := strings.Replace(*addrPtr, "0.0.0.0", "127.0.0.1", 1)
+	listener, err := net.Listen("tcp", *addrPtr)
+	if err != nil {
+		log.Fatalf("监听失败: %v", err)
+	}
+	displayAddr := strings.Replace(listener.Addr().String(), "0.0.0.0", "127.0.0.1", 1)
 	log.Printf("🌐 go-tiny-claw Web 启动: http://%s  (监听 %s, 工作区: %s, 模型: %s, 会话: %s, 显示思考: %v)",
-		displayAddr, *addrPtr, workDir, ep.Model, *sessionPtr, *thinkingPtr)
-	srv := &http.Server{
-		Addr:              *addrPtr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatalf("服务退出: %v", err)
+		displayAddr, listener.Addr(), workDir, ep.Model, *sessionPtr, *thinkingPtr)
+	log.Printf("[Web] 旧共享入口仅用于本地回归，尚无多用户鉴权；预算 turns=%d tokens=%d duration=%s", *turnsPtr, *tokensPtr, *durationPtr)
+	if err := runWebServer(ctx, newWebServer(*addrPtr, c), listener, c); err != nil {
+		log.Printf("[Web] 服务退出未完成正常收尾: %v", err)
+		os.Exit(1)
 	}
 }
