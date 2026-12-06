@@ -1,0 +1,4 @@
+# Development-only OpenAPI 3.1 validator; not a Go/runtime dependency.
+# Installation and full contract check verified locally on 2026-12-06.
+# Transitive dependencies are not locked; other environments remain unverified.
+openapi-spec-validator==0.7.2

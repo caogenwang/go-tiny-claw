@@ -427,12 +427,12 @@ func contractBounds(schema map[string]any, value float64, minimum, maximum strin
 func TestWebContractPublicFieldsAndStates(t *testing.T) {
 	root := loadContractJSON(t, "web-openapi.json")
 	fields := map[string][]string{
-		"Session": {"corpus", "created_at", "id", "recovery_required", "restart_from_run_id"},
-		"Run": {"created_at", "event_range", "finished_at", "id", "reason", "recorded_usage", "session_id", "started_at", "status", "version"},
-		"ToolCall": {"call_id", "name", "status"},
+		"Session":        {"corpus", "created_at", "id", "recovery_required", "restart_from_run_id"},
+		"Run":            {"created_at", "event_range", "finished_at", "id", "reason", "recorded_usage", "session_id", "started_at", "status", "version"},
+		"ToolCall":       {"call_id", "name", "status"},
 		"ToolResultData": {"call_id", "error_kind", "name", "status"},
-		"PublicEvent": {"data", "run_id", "seq", "ts", "type"},
-		"Checkpoint": {"next_seq"},
+		"PublicEvent":    {"data", "run_id", "seq", "ts", "type"},
+		"Checkpoint":     {"next_seq"},
 	}
 	for name, want := range fields {
 		schema, err := resolveContractRef(root, "#/components/schemas/"+name)
@@ -453,10 +453,10 @@ func TestWebContractPublicFieldsAndStates(t *testing.T) {
 	}
 	transitions := contractObject(t, root["x-run-transitions"])
 	wantTransitions := map[string][]any{
-		"queued": {"running", "canceled"},
-		"running": {"cancel_requested", "succeeded", "failed", "interrupted"},
+		"queued":           {"running", "canceled"},
+		"running":          {"cancel_requested", "succeeded", "failed", "interrupted"},
 		"cancel_requested": {"succeeded", "failed", "canceled", "interrupted"},
-		"succeeded": {}, "failed": {}, "canceled": {}, "interrupted": {},
+		"succeeded":        {}, "failed": {}, "canceled": {}, "interrupted": {},
 	}
 	if len(transitions) != len(wantTransitions) {
 		t.Fatal("run states changed without updating contract tests")

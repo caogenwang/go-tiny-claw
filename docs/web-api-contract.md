@@ -1,14 +1,14 @@
 # Web API 契约与平台状态语义（里程碑 A）
 
 - 日期：2026-12-06；来源：[开发方案](web-concurrency-plan.md)。
-- 状态：步骤 1 的契约、案例和静态检查测试已编写，**尚未执行验证、接入服务或提交推送**。
+- 状态：步骤 1 的标准 OpenAPI/严格 JSON、契约测试与全量 Go 回归已通过；**新 Web 尚未接入，本次验证入口与验收记录待独立提交推送**。
 - 字段、类型、HTTP 响应与错误 code 的权威定义：[web-openapi.json](web-openapi.json)，OpenAPI 3.1。本文补充其无法仅靠 Schema 表达的事务和跨字段规则；冲突时先修订契约，不让实现另立定义。
 - [web-contract-cases.json](web-contract-cases.json) 是虚构的验收输入，不是运行记录。Go 静态检查见 `docs/web_contract_test.go`。
 - 不创建第二份手写 Postman collection、不绑定或发布工作区。本步没有登录、数据库、调度器或 SSE 实现。
 
 ## 1. 范围与身份
 
-保持 Go + PostgreSQL，CLI 默认 JSONL。当前本机 MySQL 安装成功不改变数据库选型；PostgreSQL 集成验收需另有环境。只承诺单实例、多用户、只读工具与有界资源，不开放写入、执行、MCP、上传、删除、任意路径或模型端点配置。
+保持 Go + PostgreSQL，CLI 默认 JSONL。本机 PostgreSQL 17.12 开发/测试库已准备，安装证据见环境清单；Go 数据库适配与通知/恢复集成仍待实现验收。MySQL 不改变数据库选型。只承诺单实例、多用户、只读工具与有界资源，不开放写入、执行、MCP、上传、删除、任意路径或模型端点配置。
 
 所有 v1 API 都需可信身份 `(tenant_id, user_id)`。同源认证适配器签发不透明 `claw_web_session` Cookie（HttpOnly、SameSite=Strict，生产 Secure），身份和有效期由服务端验证，不能相信 `X-User-ID` / `X-Tenant-ID` 等自报头。认证 bootstrap 同时向页面提供绑定会话的 CSRF token；外部认证/登录过程不属于 Agent API，步骤 3 必须接入，不允许为了跑通而默认为管理员。
 
@@ -130,15 +130,31 @@ Run 返回 nil error **不足以成功**；不能用上一段 session/end 解释
 
 后续 HTTP 验收案例包括 ownership、目录拒绝、内字段过滤、幂等竞争、恢复阻断与重开失败，保存在案例文件。步骤 3/5/6 必须将其变为真实实现测试，不能把本步 Schema 通过当作隔离或恢复通过。
 
-待执行：
+标准校验入口已编写：[scripts/web-contract-check.sh](../scripts/web-contract-check.sh)。它使用独立 Python 环境中的 `openapi-spec-validator==0.7.2` 做标准 OpenAPI 3.1 校验，并严格拒绝重复 JSON 字段和非本地引用；Go 测试继续验证案例及项目特有语义。不安装依赖、不启动服务、不暂存或提交；仅格式化本步 `docs/web_contract_test.go`。该开发依赖不进入 Go/runtime，固定了直接校验器版本，但未锁定所有传递依赖；当前宿主机独立 Python 环境的安装与执行已验证，其他环境兼容性不作承诺。
+
+复现命令（在项目根目录）：
 
 ```bash
-gofmt -w docs/web_contract_test.go
-go test ./docs -count=1
-go test ./...
-go test -race ./...
-go vet ./...
-git diff --check
+check_env=$(mktemp -d "${TMPDIR:-/tmp}/claw-web-contract.XXXXXX")
+python3 -I -m venv "$check_env"
+"$check_env/bin/python" -I -m pip install -r requirements-web-contract.txt
+bash -n scripts/web-contract-check.sh
+bash scripts/web-contract-check.sh --python "$check_env/bin/python"
 ```
 
-2026-12-06：Git 只读检查被自动权限评估服务不可用阻断；未确认分支/暂存区，尚未运行上述检查、标准 OpenAPI 校验、数据库/浏览器/真实模型测试或提交推送。当前步骤不能标为已验收。每步验收后单独提交推送；本步未验证/推送前不进入步骤 2，Docker/MySQL 改动不混入该步提交。
+默认执行标准 OpenAPI 校验、Go 契约检查、全量 test/race/vet 和本步相关已跟踪差异的格式检查；失败即停止。`--contract-only` 可用于快速定位契约问题，但跳过全量 Go 回归，不能据此勾选阶段验收。新建虚拟环境保留，不自动删除或修改既有 Python 环境；依赖安装仍需网络，TLS 校验不关闭。
+
+### 2026-12-06 静态验收记录
+
+用户在本会话执行独立环境安装与完整验证命令；后台任务 `bui64lky8` 完成，完整输出退出码为 **0**。实际通过：
+
+- 独立 Python 环境安装 `openapi-spec-validator==0.7.2`。
+- `bash -n scripts/web-contract-check.sh` 与脚本完整执行。
+- 标准 OpenAPI 3.1 校验及契约/案例文件严格 JSON 解析。
+- 格式化契约测试，执行 `go test ./docs -count=1`。
+- `go test ./...`、`go test -race ./...`、`go vet ./...`。
+- 本步相关已跟踪差异的 `git diff --check`（本次记录更新后仍需提交前检查，不替代暂存区审查）。
+
+这是契约静态验收及既有 Go 回归证据，不代表新 HTTP 服务、数据库适配、隔离、调度、恢复、SSE、浏览器或真实模型验收。PostgreSQL 的安装验收单独记录。
+
+先前用户提供的 Git 状态为 main、暂存区空、四项待提交；本次提交前的历史/最新差异查询仍被自动权限评估服务不可用阻断，尚未创建分支、暂存、提交或推送。既有契约文件不在先前未提交清单中，不能据此推断其验收或远端提交情况。每步验收后单独提交推送，本次补齐改动推送完成前不进入步骤 2；Docker/MySQL/PostgreSQL 安装改动不混入本步提交。
