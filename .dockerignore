@@ -1,0 +1,24 @@
+# Only source files needed to build claw enter the Docker build context.
+**
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/
+!cmd/claw/
+!cmd/claw/**
+!cmd/web/
+!cmd/web/**
+!internal/
+!internal/**
+
+# Keep runtime data and credentials out even if placed beside source files.
+**/.git
+**/.git/**
+**/.claw
+**/.claw/**
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/id_rsa*
+**/id_ed25519*

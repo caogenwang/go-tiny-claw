@@ -30,3 +30,18 @@ jobs:
 
       - name: go test -race
         run: go test -race ./... -timeout 120s
+
+  docker-sandbox:
+    name: Docker sandbox isolation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell syntax
+        run: bash -n scripts/docker-sandbox.sh scripts/docker-sandbox-smoke.sh
+
+      - name: Build sandbox image
+        run: bash scripts/docker-sandbox.sh build --version ci
+
+      - name: Check container isolation and offline MCP
+        run: bash scripts/docker-sandbox-smoke.sh

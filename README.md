@@ -13,6 +13,36 @@
 3. **手脚 (Tool Registry)**: 支持并发执行的动态工具集。
 4. **神经元 (Reporter)**: 已成功接入飞书群聊事件流。
 
+## Docker 沙盒运行
+
+将整个 claw（包括 bash、文件工具及 MCP 子进程）放入 Docker，只挂载指定工作区：
+
+```bash
+# 构建一次；需要 Docker daemon，构建过程需要下载依赖。
+bash scripts/docker-sandbox.sh build
+
+# 使用本机 LM Studio；容器中不能用 localhost 指向宿主机。
+bash scripts/docker-sandbox.sh run --workspace ./workspace -- \
+  -base-url http://host.docker.internal:1234/v1 \
+  -model qwen2.5-coder-7b-instruct \
+  -plan=false -session docker-demo \
+  -prompt "使用工具检查 /workspace 中的文件"
+```
+
+默认非 root、根目录只读、移除 capabilities，并限制内存/CPU/PID。支持 `--dry-run` 查看命令、`--offline` 禁用运行时网络。**工作区是读写挂载，修改仍会影响宿主机；不可信任务请使用无凭证的工作区副本。** 默认网络不是出口白名单。
+
+CLI 镜像预装 filesystem MCP server，可追加 `-mcp-server "mcp-server-filesystem /workspace"`。
+
+网页测试使用同一镜像：
+
+```bash
+bash scripts/docker-sandbox.sh web --workspace ./workspace -- \
+  -base-url http://host.docker.internal:1234/v1 \
+  -model qwen2.5-coder-7b-instruct -session docker_web_test
+```
+
+浏览器访问 `http://127.0.0.1:8787`，测试结束后用 `docker stop go-tiny-claw-web` 停止容器。Web 仍保留只读工具策略。完整配置、权限边界和测试见 [Docker 沙盒方案](docs/docker-sandbox.md)。
+
 ## 文档
 
 | 文件 | 内容 |
