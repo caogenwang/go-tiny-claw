@@ -8,47 +8,43 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/business"
-	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
+	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
-	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
-// chatBusiness 是网页聊天业务：只读模式，bash/write 全部拒绝。
+// chatBusiness registers ONLY a confined read tool. It does not automatically
+// load host/project prompts through a filesystem path outside that boundary.
 func chatBusiness() business.Business {
 	return business.Business{
 		Name: "web",
 		Tools: func(workDir string) []tools.BaseTool {
-			return []tools.BaseTool{
-				tools.NewReadFileTool(workDir),
-				tools.NewWriteFileTool(workDir),
-				tools.NewBashTool(workDir),
-				tools.NewEditFileTool(workDir),
+			return []tools.BaseTool{newWorkspaceReadTool(workDir)}
+		},
+		Policy: func(_ context.Context, call policy.Call) policy.Verdict {
+			deny := policy.Verdict{Decision: policy.Deny, Reason: "Web 仅允许读取当前私有工作区的非平台文件"}
+			if !call.Known || call.SideEffect || call.Tool != "read_file" {
+				return deny
 			}
-		},
-		Prompt: business.PromptLayers{
-			Dynamic: func(state business.State) string {
-				return ctxpkg.LoadProjectContext(state.WorkDir)
-			},
-		},
-		// Web 环境：read 放行，bash/write/edit 拒绝（规则链已包含策略判定）
-		Policy: func(ctx context.Context, call policy.Call) policy.Verdict {
-			rules := policy.WebServerRules()
-			approver := policy.NewPolicyApprover(rules)
-			allowed, reason := approver(ctx, call, "")
-			if allowed {
-				return policy.Verdict{Decision: policy.Allow}
+			var args struct {
+				Path string `json:"path"`
 			}
-			return policy.Verdict{Decision: policy.Deny, Reason: reason}
+			if json.Unmarshal(call.Arguments, &args) != nil {
+				return deny
+			}
+			if _, err := workspace.RelativeReadPath(args.Path); err != nil {
+				return deny
+			}
+			return policy.Verdict{Decision: policy.Allow}
 		},
-		EnableSubagent: false, // Web 只读环境，subagent 意义不大
+		EnableSubagent: false,
 	}
 }
 
@@ -135,58 +131,76 @@ var (
 )
 
 func main() {
-	workDirPtr := flag.String("dir", ".", "Agent 运行的工作区目录")
-	sessionPtr := flag.String("session", "web_default", "会话 ID，刷新后按它重放历史")
-	baseURLPtr := flag.String("base-url", "", "OpenAI 兼容端点；留空读 CLAW_BASE_URL，再缺省为智谱")
-	modelPtr := flag.String("model", "", "模型名；留空读 CLAW_MODEL，再缺省为 glm-4.5-air")
-	addrPtr := flag.String("addr", "127.0.0.1:8787", "旧 Web 仅用于本地回归；容器内可显式监听 0.0.0.0，宿主机端口仍须仅发布到回环")
-	thinkingPtr := flag.Bool("thinking", false, "每轮先请求一次思考阶段并在页面显示思考过程（每轮多一次模型调用）")
+	addr := flag.String("addr", "127.0.0.1:8787", "Web 监听地址；本地身份模式仅允许显式回环 IP")
+	configFile := flag.String("platform-config", "", "管理员平台目录、不可变语料与本地虚构身份配置文件")
+	localDev := flag.Bool("local-dev-auth", false, "显式启用仅限回环的虚构身份登录；不是生产认证")
+	// Retain model/budget flags for the later executor, but NEVER start legacy
+	// chat while durable scheduling and safe event projection are unavailable.
+	flag.String("base-url", "", "服务器模型端点；步骤 5 接入执行器后生效")
+	flag.String("model", "", "服务器模型；步骤 5 接入执行器后生效")
+	flag.Bool("thinking", false, "预留服务器思考配置；不向浏览器公开思考正文")
+	flag.String("dir", "", "已停用：共享宿主工作区不能用于多用户 Web")
+	flag.String("session", "", "已停用：会话 ID 必须由平台生成")
 	defaults := defaultRunLimits()
-	turnsPtr := flag.Int("max-turns", defaults.turns, "服务器每次运行的有限轮数上限，必须为正")
-	tokensPtr := flag.Int("max-tokens", defaults.tokens, "服务器每次运行的已记录 token 额度，非硬性账单上限，必须为正")
-	durationPtr := flag.Duration("max-duration", defaults.duration, "服务器每次运行时长上限，必须为正")
+	turns := flag.Int("max-turns", defaults.turns, "服务器每次运行轮数上限，必须为正")
+	tokens := flag.Int("max-tokens", defaults.tokens, "服务器每次运行额度，必须为正")
+	duration := flag.Duration("max-duration", defaults.duration, "服务器每次运行时长上限，必须为正")
 	flag.Parse()
-	if *turnsPtr <= 0 || *tokensPtr <= 0 || *durationPtr <= 0 {
-		log.Fatal("Web 运行预算必须为正数，不能禁用限制")
+	if *turns <= 0 || *tokens <= 0 || *duration <= 0 {
+		log.Fatal("Web 运行预算必须为正数")
 	}
-	if *sessionPtr == "" || strings.ContainsAny(*sessionPtr, "/\\\\") || *sessionPtr == "." || *sessionPtr == ".." {
-		log.Fatal("会话 ID 无效")
+	deprecated := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "dir" || f.Name == "session" {
+			deprecated = true
+		}
+	})
+	if deprecated {
+		log.Fatal("旧共享 -dir/-session 入口已关闭；请使用平台私有工作区配置")
+	}
+	// Fail closed until a deployment's trusted login adapter is wired. There is
+	// no fallback identity, no default administrator and no trusted client header.
+	if !*localDev {
+		log.Fatal("生产认证适配器尚未配置；拒绝启动。仅本地测试可显式使用 -local-dev-auth")
+	}
+	if err := auth.ValidateLocalAddress(*addr); err != nil {
+		log.Fatal(err)
+	}
+	cfg, err := loadPlatformConfig(*configFile)
+	if err != nil {
+		log.Fatal("平台配置无效，请检查受控配置与分离目录")
+	}
+	catalog, err := workspace.NewCatalog(cfg.Corpora)
+	if err != nil {
+		log.Fatal("语料清单无效")
+	}
+	manager, err := workspace.NewManager(cfg.Roots, catalog, workspace.DefaultLimits())
+	if err != nil {
+		log.Fatal("私有工作区管理器初始化失败，请检查目录权限与创建记录")
+	}
+	defer manager.Close()
+	login, err := localLoginAdapter(cfg.Roots.State, cfg.LocalPrincipals)
+	if err != nil {
+		log.Fatal("本地登录凭证文件初始化失败；不会覆盖已有文件或输出凭证")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	workDir, err := filepath.Abs(*workDirPtr)
+	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
-		log.Fatalf("解析工作区失败: %v", err)
+		log.Fatal("Web 监听失败")
 	}
-	ep, err := provider.ResolveEndpoint(*baseURLPtr, *modelPtr, "")
+	defer listener.Close()
+	origin := "http://" + listener.Addr().String()
+	browserAuth, err := auth.New(origin, false, 128, time.Hour)
 	if err != nil {
-		log.Fatalf("解析模型端点失败: %v", err)
+		log.Fatal("本地认证配置无效")
 	}
-
-	c := &chat{
-		workDir:   workDir,
-		sessionID: *sessionPtr,
-		model:     ep.Model,
-		thinking:  *thinkingPtr,
-		provider:  provider.NewOpenAICompatibleProvider(ep.BaseURL, ep.APIKey, ep.Model),
-		biz:       chatBusiness(),
-		inbox:     new(engine.Inbox),
-		rep:       newSSEReporter(),
-		parent:    ctx,
-		limits:    runLimits{turns: *turnsPtr, tokens: *tokensPtr, duration: *durationPtr},
-	}
-
-	listener, err := net.Listen("tcp", *addrPtr)
-	if err != nil {
-		log.Fatalf("监听失败: %v", err)
-	}
-	displayAddr := strings.Replace(listener.Addr().String(), "0.0.0.0", "127.0.0.1", 1)
-	log.Printf("🌐 go-tiny-claw Web 启动: http://%s  (监听 %s, 工作区: %s, 模型: %s, 会话: %s, 显示思考: %v)",
-		displayAddr, listener.Addr(), workDir, ep.Model, *sessionPtr, *thinkingPtr)
-	log.Printf("[Web] 旧共享入口仅用于本地回归，尚无多用户鉴权；预算 turns=%d tokens=%d duration=%s", *turnsPtr, *tokensPtr, *durationPtr)
-	if err := runWebServer(ctx, newWebServer(*addrPtr, c), listener, c); err != nil {
-		log.Printf("[Web] 服务退出未完成正常收尾: %v", err)
+	platform := &webPlatform{auth: browserAuth, local: browserAuth, localLogin: login, workspaces: manager, catalog: catalog}
+	server := newHTTPServer(*addr, platform) // never mount shared-chat handlers
+	log.Printf("[Web] 本地身份边界启动：%s；旧共享路由已关闭，持久 API 尚未就绪", origin)
+	log.Printf("[Web] 虚构身份登录凭证仅保存在平台 state/local-login.json；不要写入聊天、仓库或 Agent 工作区")
+	if err := runWebServer(ctx, server, listener, platform); err != nil {
+		log.Printf("[Web] 服务退出未完成正常收尾")
 		os.Exit(1)
 	}
 }

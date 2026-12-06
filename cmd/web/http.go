@@ -372,8 +372,12 @@ func newWebMux(c *chat) http.Handler {
 }
 
 func newWebServer(addr string, c *chat) *http.Server {
+	return newHTTPServer(addr, newWebMux(c))
+}
+
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
-		Addr: addr, Handler: newWebMux(c),
+		Addr: addr, Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -382,7 +386,9 @@ func newWebServer(addr string, c *chat) *http.Server {
 	}
 }
 
-func runWebServer(ctx context.Context, srv *http.Server, listener net.Listener, c *chat) error {
+type webShutdown interface{ shutdown(context.Context) error }
+
+func runWebServer(ctx context.Context, srv *http.Server, listener net.Listener, c webShutdown) error {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
 	var serveErr error

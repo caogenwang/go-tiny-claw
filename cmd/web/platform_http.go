@@ -1,0 +1,249 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
+	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
+)
+
+// Implemented by the authoritative PostgreSQL adapter in step 4. Authorization
+// must query owner-bound records; nil is unavailable, never an implicit admin.
+type resourceOwners interface {
+	AuthorizeSession(context.Context, auth.Principal, string) error
+	AuthorizeRun(context.Context, auth.Principal, string) error
+}
+
+type webPlatform struct {
+	auth       auth.Verifier
+	owners     resourceOwners
+	workspaces *workspace.Manager
+	catalog    *workspace.Catalog
+	// Explicit local adapter only; maps server-issued random login tokens to
+	// server-configured claims. Client-supplied tenant/user claims are not accepted.
+	local      *auth.Manager
+	localLogin func(string) (auth.Principal, bool)
+}
+
+func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Path == "/" {
+		if !requireMethod(w, r, http.MethodGet) {
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		io.WriteString(w, "<!doctype html><html lang=\"zh\"><meta charset=\"utf-8\"><title>go-tiny-claw</title><h1>Web 多用户改造中</h1><p>旧共享聊天入口已关闭。数据库、持久任务、安全事件与新前端按后续步骤接入。</p></html>")
+		return
+	}
+	if r.URL.Path == "/auth/local/login" {
+		p.handleLocalLogin(w, r)
+		return
+	}
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/") && r.URL.Path != "/auth/session" && r.URL.Path != "/auth/logout" {
+		// All four legacy APIs are closed in the executable. Legacy test helpers
+		// remain unreachable here and cannot leak shared history or subscriptions.
+		writeAPIError(w, 404, "not_found", "资源不存在", nil)
+		return
+	}
+	if p.auth == nil {
+		writeAPIError(w, 401, "unauthenticated", "请先登录", nil)
+		return
+	}
+	identity, err := p.auth.Authenticate(r)
+	if err != nil || !identity.Principal.Valid() || len(identity.CSRFToken) < 16 || len(identity.CSRFToken) > 256 || !time.Now().Before(identity.ExpiresAt) {
+		writeAPIError(w, 401, "unauthenticated", "请先登录", nil)
+		return
+	}
+	if r.Method == http.MethodPost {
+		if err := p.auth.CheckMutation(r, identity); err != nil {
+			writeAPIError(w, 403, "csrf_rejected", "请求来源或会话校验失败", nil)
+			return
+		}
+	}
+	if r.URL.Path == "/auth/session" {
+		if !requireMethod(w, r, http.MethodGet) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(struct {
+			CSRF string `json:"csrf_token"`
+		}{identity.CSRFToken})
+		return
+	}
+	if r.URL.Path == "/auth/logout" {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
+		var body struct{}
+		if !decodeBody(w, r, &body, true) {
+			return
+		}
+		if p.local == nil {
+			unavailable(w)
+			return
+		}
+		p.local.Revoke(r)
+		http.SetCookie(w, p.local.ExpiredCookie())
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	path := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
+	method := http.MethodGet
+	var sid, rid string
+	switch {
+	case len(path) == 1 && path[0] == "corpora":
+	case len(path) == 1 && path[0] == "sessions":
+		if r.Method == http.MethodPost {
+			method = http.MethodPost
+		} else if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET, POST")
+			writeAPIError(w, 405, "method_not_allowed", "请求方法不支持", nil)
+			return
+		}
+	case len(path) == 3 && path[0] == "sessions" && (path[2] == "events" || path[2] == "stream" || path[2] == "runs"):
+		sid = path[1]
+		if !workspace.ValidSessionID(sid) {
+			writeAPIError(w, 400, "invalid_request", "会话 ID 无效", nil)
+			return
+		}
+		if path[2] == "runs" {
+			if r.Method == http.MethodPost {
+				method = http.MethodPost
+			} else if r.Method != http.MethodGet {
+				w.Header().Set("Allow", "GET, POST")
+				writeAPIError(w, 405, "method_not_allowed", "请求方法不支持", nil)
+				return
+			}
+		}
+	case len(path) == 2 && path[0] == "runs":
+		rid = path[1]
+	case len(path) == 3 && path[0] == "runs" && path[2] == "cancel":
+		rid, method = path[1], http.MethodPost
+	default:
+		writeAPIError(w, 404, "not_found", "资源不存在", nil)
+		return
+	}
+	if rid != "" && !workspace.ValidRunID(rid) {
+		writeAPIError(w, 400, "invalid_request", "任务 ID 无效", nil)
+		return
+	}
+	if !requireMethod(w, r, method) {
+		return
+	}
+	corpusID, restartID, valid := validatePlatformBody(w, r, sid, rid)
+	if !valid {
+		return
+	}
+	if restartID != "" {
+		rid = restartID
+	}
+	if corpusID != "" {
+		if p.catalog == nil {
+			unavailable(w)
+			return
+		}
+		if _, err := p.catalog.Authorized(identity.Principal, corpusID); err != nil {
+			writeAPIError(w, 404, "not_found", "资源不存在", nil)
+			return
+		}
+	}
+	// Ownership precedes all resource reads, subscriptions, cancellation and
+	// future idempotent response replay. Missing storage never yields [] or 201.
+	if sid != "" || rid != "" {
+		if p.owners == nil {
+			unavailable(w)
+			return
+		}
+		if sid != "" {
+			err = p.owners.AuthorizeSession(r.Context(), identity.Principal, sid)
+		} else {
+			err = p.owners.AuthorizeRun(r.Context(), identity.Principal, rid)
+		}
+		if errors.Is(err, workspace.ErrNotFound) {
+			writeAPIError(w, 404, "not_found", "资源不存在", nil)
+			return
+		}
+		if err != nil {
+			unavailable(w)
+			return
+		}
+	}
+	paged := r.Method == http.MethodGet && (len(path) == 1 || sid != "" && path[2] == "runs")
+	stream := sid != "" && path[2] == "stream"
+	events := sid != "" && path[2] == "events"
+	if !validatePlatformQuery(w, r, sid, stream, events, paged) {
+		return
+	}
+	// No success DTO is fabricated from temporary memory state. Steps 4–6 replace
+	// this dependency gate AFTER persistence/projection guarantees are implemented.
+	unavailable(w)
+}
+
+func unavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeAPIError(w, 503, "service_unavailable", "持久存储、任务或安全投影尚未就绪", nil)
+}
+
+func (p *webPlatform) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
+	if p.local == nil || p.localLogin == nil {
+		writeAPIError(w, 404, "not_found", "资源不存在", nil)
+		return
+	}
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	// JSON plus exact Origin/Host prevents login CSRF without a pre-login session;
+	// authenticated Agent POSTs additionally require the bound CSRF token.
+	if err := p.local.CheckOrigin(r); err != nil {
+		writeAPIError(w, 403, "csrf_rejected", "请求来源校验失败", nil)
+		return
+	}
+	var body struct {
+		Token string `json:"login_token"`
+	}
+	if !decodeBody(w, r, &body, false, "login_token") {
+		return
+	}
+	if len(body.Token) != 43 {
+		writeAPIError(w, 401, "unauthenticated", "登录凭证无效", nil)
+		return
+	}
+	principal, ok := p.localLogin(body.Token)
+	if !ok {
+		writeAPIError(w, 401, "unauthenticated", "登录凭证无效", nil)
+		return
+	}
+	cookie, csrf, err := p.local.Issue(principal)
+	if errors.Is(err, auth.ErrCapacity) {
+		w.Header().Set("Retry-After", "1")
+		writeAPIError(w, 503, "service_unavailable", "登录会话已达上限", nil)
+		return
+	}
+	if err != nil {
+		writeAPIError(w, 500, "internal_error", "无法建立登录会话", nil)
+		return
+	}
+	http.SetCookie(w, cookie)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(struct {
+		CSRF string `json:"csrf_token"`
+	}{csrf})
+}
+
+func (p *webPlatform) shutdown(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.workspaces != nil {
+		return p.workspaces.Close()
+	}
+	return nil
+}

@@ -1,0 +1,12 @@
+{
+  "roots": {
+    "corpora": "/absolute/path/outside-agent/corpora",
+    "workspaces": "/absolute/path/outside-agent/workspaces",
+    "state": "/absolute/path/outside-agent/state"
+  },
+  "corpora": [],
+  "local_principals": [
+    {"tenant_id": "demo_tenant_a", "user_id": "demo_user_a"},
+    {"tenant_id": "demo_tenant_b", "user_id": "demo_user_b"}
+  ]
+}
