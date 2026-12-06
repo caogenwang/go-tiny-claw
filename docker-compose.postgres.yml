@@ -1,0 +1,49 @@
+# First local installation only: bash scripts/postgres-local.sh
+# Passwords are generated outside the repository, not placed in environment values.
+services:
+  postgres:
+    image: ${CLAW_POSTGRES_IMAGE:-m.daocloud.io/docker.io/library/postgres:17-bookworm}
+    container_name: go-tiny-claw-postgres
+    restart: unless-stopped
+    labels:
+      go-tiny-claw.postgres-installation: "${CLAW_POSTGRES_INSTALLATION_ID:?Start through scripts/postgres-local.sh}"
+    ports:
+      - "127.0.0.1:${CLAW_POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8 --auth-host=scram-sha-256 --auth-local=peer"
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      TZ: UTC
+    command: ["postgres", "-c", "timezone=UTC"]
+    secrets:
+      - postgres_admin_password
+      - postgres_dev_pgpass
+      - postgres_test_pgpass
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 256
+    shm_size: 256m
+    healthcheck:
+      # Authenticated TCP query; pg_isready alone does not prove authentication.
+      test: ["CMD", "env", "PGPASSFILE=/run/secrets/postgres_dev_pgpass", "psql", "--no-psqlrc", "--no-password", "--host=127.0.0.1", "--port=5432", "--username=claw_app", "--dbname=claw_dev", "--set=ON_ERROR_STOP=1", "--quiet", "--tuples-only", "--no-align", "--command=SELECT 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+secrets:
+  postgres_admin_password:
+    file: "${CLAW_POSTGRES_SECRETS_DIR:?Start through scripts/postgres-local.sh}/admin-password"
+  postgres_dev_pgpass:
+    file: "${CLAW_POSTGRES_SECRETS_DIR:?Start through scripts/postgres-local.sh}/dev-container.pgpass"
+  postgres_test_pgpass:
+    file: "${CLAW_POSTGRES_SECRETS_DIR:?Start through scripts/postgres-local.sh}/test-container.pgpass"
+
+volumes:
+  postgres_data:
+    external: true
+    name: go-tiny-claw-postgres-data
