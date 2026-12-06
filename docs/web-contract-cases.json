@@ -1,0 +1,91 @@
+{
+  "description": "虚构的契约验收输入；不是服务执行记录。schema_cases 可静态校验，http_cases 留待后续实现测试，usage_cases 仅验证声明式口径。",
+  "schema_cases": [
+    {"name": "create_empty_workspace", "schema": "CreateSessionRequest", "valid": true, "value": {}},
+    {"name": "create_authorized_corpus", "schema": "CreateSessionRequest", "valid": true, "value": {"corpus_id": "c_demo0001"}},
+    {"name": "restart_acknowledged", "schema": "CreateSessionRequest", "valid": true, "value": {"restart_from_run_id": "r_demo0001", "acknowledge_uncertainty": true}},
+    {"name": "restart_requires_ack", "schema": "CreateSessionRequest", "valid": false, "value": {"restart_from_run_id": "r_demo0001"}},
+    {"name": "restart_rejects_false_ack", "schema": "CreateSessionRequest", "valid": false, "value": {"restart_from_run_id": "r_demo0001", "acknowledge_uncertainty": false}},
+    {"name": "restart_and_corpus_mutually_exclusive", "schema": "CreateSessionRequest", "valid": false, "value": {"corpus_id": "c_demo0001", "restart_from_run_id": "r_demo0001", "acknowledge_uncertainty": true}},
+    {"name": "create_rejects_host_path", "schema": "CreateSessionRequest", "valid": false, "value": {"workdir": "/private/example"}},
+    {"name": "create_rejects_identity_override", "schema": "CreateSessionRequest", "valid": false, "value": {"tenant_id": "tenant_other"}},
+    {"name": "submit_prompt", "schema": "SubmitRunRequest", "valid": true, "value": {"prompt": "检查配置"}},
+    {"name": "submit_empty", "schema": "SubmitRunRequest", "valid": false, "value": {"prompt": ""}},
+    {"name": "submit_ascii_blank", "schema": "SubmitRunRequest", "valid": false, "value": {"prompt": " \n\t"}},
+    {"name": "submit_unicode_blank", "schema": "SubmitRunRequest", "valid": false, "value": {"prompt": "　 "}},
+    {"name": "submit_rejects_model_endpoint", "schema": "SubmitRunRequest", "valid": false, "value": {"prompt": "检查配置", "base_url": "https://example.invalid"}},
+    {"name": "seq_zero", "schema": "Seq", "valid": true, "value": "0"},
+    {"name": "seq_preserves_int64", "schema": "Seq", "valid": true, "value": "9223372036854775807"},
+    {"name": "seq_overflow", "schema": "Seq", "valid": false, "value": "9223372036854775808"},
+    {"name": "seq_no_leading_zero", "schema": "Seq", "valid": false, "value": "03"},
+    {"name": "seq_not_json_number", "schema": "Seq", "valid": false, "value": 3},
+    {"name": "version_positive", "schema": "PositiveSeq", "valid": false, "value": "0"},
+    {"name": "queued_run", "schema": "Run", "valid": true, "value": {"id": "r_demo0001", "session_id": "s_demo0001", "version": "1", "status": "queued", "reason": null, "created_at": "2026-12-06T00:00:00Z", "started_at": null, "finished_at": null, "event_range": {"before_seq": null, "start_seq": null, "end_seq": null}, "recorded_usage": {"prompt_tokens": null, "completion_tokens": null, "completeness": "unknown"}}},
+    {"name": "unknown_usage_not_zero", "schema": "RecordedUsage", "valid": false, "value": {"prompt_tokens": 0, "completion_tokens": 0, "completeness": "unknown"}},
+    {"name": "explicit_zero_usage_is_partial", "schema": "RecordedUsage", "valid": true, "value": {"prompt_tokens": 0, "completion_tokens": 0, "completeness": "partial"}},
+    {"name": "negative_usage_rejected", "schema": "RecordedUsage", "valid": false, "value": {"prompt_tokens": -1, "completion_tokens": 2, "completeness": "partial"}},
+    {"name": "usage_cannot_claim_full_bill", "schema": "RecordedUsage", "valid": false, "value": {"prompt_tokens": 10, "completion_tokens": 3, "completeness": "complete"}},
+    {"name": "budget_is_failure_not_success", "schema": "RunEndData", "valid": false, "value": {"status": "succeeded", "reason": "max_turns", "recorded_usage": {"prompt_tokens": 10, "completion_tokens": 3, "completeness": "partial"}}},
+    {"name": "explained_budget_failure", "schema": "RunEndData", "valid": true, "value": {"status": "failed", "reason": "budget", "recorded_usage": {"prompt_tokens": 10, "completion_tokens": 3, "completeness": "partial"}}},
+    {"name": "user_message_projection", "schema": "PublicEvent", "valid": true, "value": {"seq": "3", "ts": "2026-12-06T00:00:00Z", "run_id": "r_demo0001", "type": "user/message", "data": {"content": "检查配置"}}},
+    {"name": "system_prompt_not_public", "schema": "PublicEvent", "valid": false, "value": {"seq": "2", "ts": "2026-12-06T00:00:00Z", "run_id": "r_demo0001", "type": "system/prompt", "data": {"content": "FORBIDDEN_SENTINEL", "hash": "internal"}}},
+    {"name": "thinking_phase_not_public", "schema": "PublicEvent", "valid": false, "value": {"seq": "4", "ts": "2026-12-06T00:00:00Z", "run_id": "r_demo0001", "type": "assistant/message", "data": {"phase": "thinking", "content": "FORBIDDEN_SENTINEL", "tool_calls": []}}},
+    {"name": "safe_tool_metadata", "schema": "ActionData", "valid": true, "value": {"content": "检查文件", "tool_calls": [{"call_id": "call_demo", "name": "read_file", "status": "requested"}]}},
+    {"name": "raw_tool_args_not_public", "schema": "ActionData", "valid": false, "value": {"content": "检查文件", "tool_calls": [{"call_id": "call_demo", "name": "read_file", "status": "requested", "arguments": {"path": "/private/example"}}]}},
+    {"name": "raw_tool_output_not_public", "schema": "ToolResultData", "valid": false, "value": {"call_id": "call_demo", "name": "read_file", "status": "succeeded", "error_kind": null, "output": "FORBIDDEN_SENTINEL"}},
+    {"name": "success_cannot_have_error_kind", "schema": "ToolResultData", "valid": false, "value": {"call_id": "call_demo", "name": "read_file", "status": "succeeded", "error_kind": "internal"}},
+    {"name": "session_dto_no_internal_path", "schema": "Session", "valid": false, "value": {"id": "s_demo0001", "created_at": "2026-12-06T00:00:00Z", "corpus": null, "recovery_required": false, "restart_from_run_id": null, "workdir": "/private/example"}},
+    {"name": "filtered_page_advances_checkpoint", "schema": "EventPage", "valid": true, "value": {"items": [], "next_seq": "5", "high_water_seq": "9", "has_more": true}},
+    {"name": "checkpoint_has_no_hidden_payload", "schema": "Checkpoint", "valid": false, "value": {"next_seq": "5", "content": "FORBIDDEN_SENTINEL"}},
+    {"name": "safe_error", "schema": "ErrorEnvelope", "valid": true, "value": {"error": {"code": "not_found", "message": "资源不存在或不可访问", "request_id": "req_demo0001"}}},
+    {"name": "error_rejects_raw_exception", "schema": "ErrorEnvelope", "valid": false, "value": {"error": {"code": "internal_error", "message": "服务暂时不可用", "request_id": "req_demo0001", "cause": "FORBIDDEN_SENTINEL"}}},
+    {"name": "run_sync_no_content_cursor", "schema": "RunSync", "valid": true, "value": {"session_id": "s_demo0001", "refresh_runs": true}}
+  ],
+  "http_cases": [
+    {"name": "cross_user_history", "step": 3, "operation": "listEvents", "expected_status": "404", "expected_code": "not_found", "setup": "identity=A; session owned by B in same tenant", "assert": "与不存在的资源相同安全错误，不读原始事件"},
+    {"name": "cross_tenant_stream", "step": 3, "operation": "streamSession", "expected_status": "404", "expected_code": "not_found", "setup": "identity=A; session owned by other tenant; Last-Event-ID guessed", "assert": "不建立订阅，猜测 cursor 不产生授权"},
+    {"name": "cross_user_cancel", "step": 3, "operation": "cancelRun", "expected_status": "404", "expected_code": "not_found", "setup": "identity=A; run owned by B", "assert": "不改变任务状态和 version"},
+    {"name": "cross_user_run_details", "step": 3, "operation": "getRun", "expected_status": "404", "expected_code": "not_found", "setup": "identity=A; run owned by B", "assert": "不泄露用量、区间或状态"},
+    {"name": "forged_identity_header", "step": 3, "operation": "listSessions", "expected_status": "401", "expected_code": "unauthenticated", "setup": "no verified cookie; forged X-User-ID and X-Tenant-ID", "assert": "不能用自报头替代可信身份"},
+    {"name": "csrf_cancel_rejected", "step": 3, "operation": "cancelRun", "expected_status": "403", "expected_code": "csrf_rejected", "setup": "valid identity; missing CSRF or foreign Origin", "assert": "任务保持原状态"},
+    {"name": "recovery_blocks_new_key", "step": 5, "operation": "submitRun", "expected_status": "409", "expected_code": "recovery_required", "setup": "owned session interrupted; new Idempotency-Key", "assert": "不接收新任务；旧 queued 不调度但仍可查询和取消"},
+    {"name": "restart_without_ack", "step": 5, "operation": "createSession", "expected_status": "400", "expected_code": "invalid_request", "setup": "restart_from_run_id set; acknowledge_uncertainty missing", "assert": "不创建目录或会话"},
+    {"name": "restart_revoked_corpus", "step": 5, "operation": "createSession", "expected_status": "404", "expected_code": "not_found", "setup": "owned interrupted run; original corpus authorization revoked", "assert": "不使用缓存绕过授权，不换快照"},
+    {"name": "restart_missing_snapshot", "step": 5, "operation": "createSession", "expected_status": "409", "expected_code": "corpus_unavailable", "setup": "owned interrupted run; original authorized snapshot missing", "assert": "不替换版本或复制原对话"},
+    {"name": "restart_non_interrupted", "step": 5, "operation": "createSession", "expected_status": "409", "expected_code": "restart_not_interrupted", "setup": "owned succeeded run; acknowledged restart", "assert": "不新建会话"},
+    {"name": "idempotency_changed_prompt", "step": 5, "operation": "submitRun", "expected_status": "409", "expected_code": "idempotency_conflict", "setup": "same identity/key/session; different normalized prompt", "assert": "不覆盖原任务，不新建第二任务"},
+    {"name": "idempotency_response_lost", "step": 5, "operation": "submitRun", "expected_status": "202", "setup": "first transaction committed; response lost; retry same fingerprint and key", "assert": "返回同一个 run ID 和首次接收快照，不重复执行"},
+    {"name": "create_in_progress", "step": 3, "operation": "createSession", "expected_status": "409", "expected_code": "idempotency_in_progress", "setup": "concurrent same identity/key and private-copy not finalized", "assert": "Retry-After 为正整数，不创建第二份私有目录"},
+    {"name": "filter_cursor_progress", "step": 6, "operation": "listEvents", "expected_status": "200", "setup": "after_seq=0; first five raw events all internal; committed high water 9; limit=5", "assert": "items=[]、next_seq=5、has_more=true；不要求公开 seq 连续"},
+    {"name": "future_cursor", "step": 6, "operation": "listEvents", "expected_status": "400", "expected_code": "cursor_out_of_range", "setup": "after_seq=10; committed high water=9", "assert": "不静默回退到 0 或伪装空历史"},
+    {"name": "cursor_wrong_session", "step": 6, "operation": "streamSession", "expected_status": "400", "expected_code": "invalid_cursor", "setup": "owned s_demo0001; Last-Event-ID=s_demo0002:5", "assert": "不建立流，重连身份校验仍执行"},
+    {"name": "history_read_failure", "step": 4, "operation": "listEvents", "expected_status": "503", "expected_code": "service_unavailable", "setup": "database read unavailable", "assert": "不返回 200 items=[]，不透传 SQL 或路径"},
+    {"name": "body_limit", "step": 2, "operation": "submitRun", "expected_status": "413", "expected_code": "request_too_large", "setup": "JSON request body exceeds 65536 bytes", "assert": "有界读取，任务没有被接收"},
+    {"name": "user_quota", "step": 5, "operation": "submitRun", "expected_status": "429", "expected_code": "quota_exceeded", "setup": "per-user queue quota exhausted", "assert": "携带 Retry-After，不持久接收新任务"},
+    {"name": "global_overload", "step": 5, "operation": "submitRun", "expected_status": "503", "expected_code": "service_unavailable", "setup": "global queue quota exhausted", "assert": "携带 Retry-After，原键重试不双接收"},
+    {"name": "late_cancel", "step": 5, "operation": "cancelRun", "expected_status": "200", "setup": "owned succeeded run; cancel arrives after confirmed terminal commit", "assert": "仍 succeeded；version 不变；不能覆盖为 canceled"},
+    {"name": "private_artifact_denial", "step": 3, "operation": "getRun", "expected_status": "200", "setup": "owned run attempts read .claw/sessions/other.jsonl, normalized aliases, trace and symlink escapes", "assert": "工具返回 denied；不读取平台目录；同一用户不同会话也隔离；HTTP 成功不代表工具放行"},
+    {"name": "raw_metadata_filtered", "step": 6, "operation": "listEvents", "expected_status": "200", "setup": "raw events contain system prompt, thinking, workdir, policy, tool args and output sentinel", "assert": "返回纯白名单 DTO；不存在 FORBIDDEN_SENTINEL（用户/action 正文不含该值）"},
+    {"name": "end_event_waits_for_finalization", "step": 6, "operation": "streamSession", "expected_status": "200", "setup": "session/end committed; run not finalized until close succeeds", "assert": "确认前游标不越过该结束事件；确认后仅发布一次；run_state 没有 SSE id"}
+  ],
+  "usage_cases": [
+    {"name": "two_runs_not_cumulative", "events": [
+      {"seq": 1, "type": "session/start"},
+      {"seq": 2, "type": "assistant/message", "phase": "thinking", "usage": {"prompt_tokens": 4, "completion_tokens": 1}},
+      {"seq": 3, "type": "assistant/message", "phase": "action", "usage": {"prompt_tokens": 6, "completion_tokens": 2}},
+      {"seq": 4, "type": "session/end", "usage": {"prompt_tokens": 10, "completion_tokens": 3}},
+      {"seq": 5, "type": "assistant/message", "phase": "action", "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+      {"seq": 6, "type": "session/end", "usage": {"prompt_tokens": 17, "completion_tokens": 5}}
+    ], "runs": [
+      {"before_seq": 1, "start_seq": 2, "end_seq": 4, "expected": {"prompt_tokens": 10, "completion_tokens": 3, "completeness": "partial"}},
+      {"before_seq": 4, "start_seq": 5, "end_seq": 6, "expected": {"prompt_tokens": 7, "completion_tokens": 2, "completeness": "partial"}}
+    ]},
+    {"name": "missing_usage_is_unknown_not_zero", "events": [
+      {"seq": 1, "type": "session/start"},
+      {"seq": 2, "type": "assistant/message", "phase": "action"},
+      {"seq": 3, "type": "session/end", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+    ], "runs": [
+      {"before_seq": 1, "start_seq": 2, "end_seq": 3, "expected": {"prompt_tokens": null, "completion_tokens": null, "completeness": "unknown"}}
+    ]}
+  ]
+}

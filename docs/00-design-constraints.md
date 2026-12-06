@@ -124,6 +124,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 | `timeout` | 工具 / provider | 超时 | 允许有限重试 |
 | `canceled` | harness | 被调用方主动终止（Ctrl-C、预算闸） | 不重试，立即收尾 |
 | `exit_code` | 工具 | 命令非零退出 | 回给模型，附 stderr |
+| `conflict` | 工具 | 并发冲突或多处匹配 | 提示重新读取或补充上下文 |
 | `rate_limit` | provider | 限流 | 退避重试 |
 | `auth` | provider | 凭证无效 | 立即终止，不重试 |
 | `context_overflow` | provider | 超出上下文窗口 | 触发压缩后重试一次 |
@@ -313,3 +314,20 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 > 第 5 步的「压缩」是丢弃式（`context/compacted` 记 `dropped[]`）；摘要式压缩（`context/compacted.summary` + LLM 摘要，保留早期关键结论）已在 [01-delivery-plan.md](01-delivery-plan.md) 阶段 G 落地：`summary` 是可选字段，重放时作为一条消息注入，摘要失败或超长则降级为纯丢弃。
 
 与 `../BASELINE.md` 的关系：BASELINE 记录「已知问题在哪个阶段修」，本文件记录「改成什么样算完成」。两者冲突时以本文件为准，并回改 BASELINE。
+
+---
+
+## 9. Web 平台扩展约束（2026-12-06，目标契约，待实现验收）
+
+依据：[Web 开发方案](web-concurrency-plan.md)、[API 与状态契约](web-api-contract.md)、[OpenAPI](web-openapi.json)。新增的是业务外层契约，不改变 §2 的事件信封、格式版本或 I1–I8。§2.4 补记源码已经存在的 `conflict`，没有新增 ErrorKind 实现或平台错误分类。
+
+1. **内核单一真相与平台事实分离。** 内核事件是模型输入/调用/工具结果的唯一事实源；trace、公开事件、已记录用量与缓存只读派生。平台任务接收、ownership、语料授权、状态版本、恢复确认是平台数据库中的独立事实，不是另一份模型历史，不能回写为平台专用内核事件。HTTP 错误 code 不加入 ErrorKind 闭集。
+2. **通用存储迁移先守 I1/I7。** CLI 保留 JSONL；Web 使用 PostgreSQL。后续通用接口只表达创建/打开、追加、增量读取、关闭，不携带租户、run ID、实例代次、通知或租约。平台在适配器构造时绑定 run，连续 seq 的事务追加与 run 区间更新原子提交，NOTIFY 仅平台实现；失败不继续写入或调用模型。可重建的增量派生缓存不成为另一份输入。
+3. **run 不等于 session。** 一个会话可包含多个 Run/session-end；创建时初始化 session/start。运行前取 before_seq；首条为 before+1，end 为已经确认提交的本次前缀。用量仅累加本次区间的 assistant/message.usage，不能把累计 Session.Usage、Result.Usage 或 session/end.usage 当作本次值；缺 usage 使用 unknown/partial，不声称完整上游账单。指标仍能追溯到该区间。
+4. **预算口径不改变 CLI。** 当前 MaxTokens 是会话累计闸；Web 将已记录基线与本次额度 checked-add 后传入，不能传本次额度直接代替累计上限。平台另控制主/摘要请求的调用槽位、有限输出和未知消费保守预留；在服务层先包装 Provider/SummaryProvider 再传入 Options，不使用评测 WrapProvider。非正数/溢出不能退化为无限制。
+5. **私有工作区与默认拒绝。** 管理员不可变语料实体复制到每会话私有目录，不共享硬链接/符号链接，不接受客户端宿主机路径。Web 在 read 放行之前拒绝规范化的 `.claw/sessions`/`.claw/traces`；平台状态和凭证放工作区之外。只读/目录隔离不等于 OS 强沙盒，不更改本地 CLI 策略，也不放宽 Web 写/执行/MCP。
+6. **公开投影不是原始日志。** 历史/SSE 共用字段/类型白名单；隐藏系统提示、thinking、原始工具参数/输出和内部路径。公开 seq 允许跳号，扫描游标包含被过滤事件；内核 seq 连续不变。run version 独立同步，不更新内容 Last-Event-ID。待确认的结束事件不能先被 checkpoint 越过再晚公开。
+7. **取消与终态需收尾证据。** 浏览器断线不取消任务；cancel_requested 不是已停止。成功须本次结束记录、执行资源关闭和已提交区间确认，不能仅凭 nil error 或上一 run 的结束事件。关闭/持久完成无法确认则中断处理；确认的用户取消可无正常结束事件，但不伪造内核记录。终态条件转换不可被迟到取消覆盖。
+8. **单实例重启不是分布式故障接管。** 持有部署排他许可和唯一启动代次；仅确认旧进程退出后处理可归属遗留运行。interrupted 与 recovery_required 持久化，原会话阻止新 run 和已有 queued 调度，保留查询/取消。用户确认后只重开新会话，不复制原对话、不自动重提交/原地续跑；消息配对补出的“未执行”不证明工具无副作用。未知旧执行者未停止则拒绝接管。
+
+静态契约测试：`docs/web_contract_test.go`；它不代表 HTTP/数据库/隔离/恢复或 I1–I8 已通过。通用内核接口扩展留到步骤 4，单独提交并同步基线；本步未修改内核 Go 实现。

@@ -51,6 +51,10 @@ bash scripts/docker-sandbox.sh web --workspace ./workspace -- \
 | [docs/00-design-constraints.md](docs/00-design-constraints.md) | 目标架构的验收标准：八条不变量、事件模型、三个注册点、迁移判据 |
 | [docs/01-delivery-plan.md](docs/01-delivery-plan.md) | 「可用」的五条验收、四个阶段的任务与进度 |
 | [docs/testing.md](docs/testing.md) | 四层测试（单元 / 本地模型 / 真实 API / 跑分）各自能证明什么 |
+| [docs/web-concurrency-plan.md](docs/web-concurrency-plan.md) | Web 七步单实例方案：步骤 1 契约已落盘待验证，功能待接入；多实例和任务沙盒另行评估 |
+| [docs/web-api-contract.md](docs/web-api-contract.md) | Web API、安全投影、幂等、run 用量、取消与中断重开语义（待验收） |
+| [docs/web-openapi.json](docs/web-openapi.json) | OpenAPI 3.1 权威字段/响应与 SSE 帧定义；案例及静态检查已编写，未运行 |
+| [docs/web-concurrency-environment.md](docs/web-concurrency-environment.md) | 里程碑 A 环境准备：PostgreSQL、隔离目录、脱敏语料、测试身份、模型与网络（待准备/验收） |
 | [BASELINE.md](BASELINE.md) | 每个已知问题在哪个阶段修，以及已完成的验收记录 |
 
 ## 开发注意：module path 必须等于仓库地址

@@ -1,0 +1,144 @@
+# Web API 契约与平台状态语义（里程碑 A）
+
+- 日期：2026-12-06；来源：[开发方案](web-concurrency-plan.md)。
+- 状态：步骤 1 的契约、案例和静态检查测试已编写，**尚未执行验证、接入服务或提交推送**。
+- 字段、类型、HTTP 响应与错误 code 的权威定义：[web-openapi.json](web-openapi.json)，OpenAPI 3.1。本文补充其无法仅靠 Schema 表达的事务和跨字段规则；冲突时先修订契约，不让实现另立定义。
+- [web-contract-cases.json](web-contract-cases.json) 是虚构的验收输入，不是运行记录。Go 静态检查见 `docs/web_contract_test.go`。
+- 不创建第二份手写 Postman collection、不绑定或发布工作区。本步没有登录、数据库、调度器或 SSE 实现。
+
+## 1. 范围与身份
+
+保持 Go + PostgreSQL，CLI 默认 JSONL。当前本机 MySQL 安装成功不改变数据库选型；PostgreSQL 集成验收需另有环境。只承诺单实例、多用户、只读工具与有界资源，不开放写入、执行、MCP、上传、删除、任意路径或模型端点配置。
+
+所有 v1 API 都需可信身份 `(tenant_id, user_id)`。同源认证适配器签发不透明 `claw_web_session` Cookie（HttpOnly、SameSite=Strict，生产 Secure），身份和有效期由服务端验证，不能相信 `X-User-ID` / `X-Tenant-ID` 等自报头。认证 bootstrap 同时向页面提供绑定会话的 CSRF token；外部认证/登录过程不属于 Agent API，步骤 3 必须接入，不允许为了跑通而默认为管理员。
+
+每个 POST 校验 `Origin` 和 `X-CSRF-Token`，包括取消；不开放跨域 CORS。缺失/失效身份返回 401；认证后的资源越权与不存在同为 404。CSRF/Origin 失败返回 403，不能用 403 表示资源 ownership。SSE 只用同源 Cookie，不在 URL 放长期 token。生产必须 HTTPS；开发身份只在显式本地模式中允许且不能开启远端监听。
+
+授权先于资源读取、幂等响应重放和订阅。列表只列本人/本租户的资源；同一用户的不同会话工作区也相互隔离。错误固定为 `{error:{code,message,request_id}}`，内部路径、SQL、Provider 原始错误、栈和凭证仅留在受控服务端日志，通过 request_id 关联。
+
+## 2. 会话与语料
+
+`corpus_id` 标识一个已发布的不可变快照，不是可自动升级版本的逻辑别名。快照提供展示名和版本；内容、源目录和授权由管理员配置。新版本使用新 ID。创建时再次检查授权与可用性；不传 corpus_id 则创建空工作区。
+
+普通创建 `{}` / `{corpus_id}` 与重开 `{restart_from_run_id, acknowledge_uncertainty:true}` 严格互斥；未知字段拒绝。客户端不能指定 workdir、session ID、租户、模型、Docker 参数、凭证或预算。
+
+创建工作区使用服务端随机 ID，实体复制，无共享硬链接或符号链接；复制入口拒绝源快照中的平台会话/trace、环境凭证文件与未审核内容，限制文件数、大小和总磁盘额度。只有本次管理器新建的目录可在失败时清理，不删除已有用户目录。创建成功必须同时具备已登记的私有工作区、来源版本、初始化 `session/start` 与幂等成功结果，再返回 201。文件系统与数据库不能单事务提交：使用持久创建记录/本次所有权标记完成补偿，步骤 3/4 必须验证崩溃窗口，不能声称跨介质原子事务。
+
+corpora、workspaces、state 使用分离目录。Web read 放行前额外拒绝规范化后的 `.claw/sessions`、`.claw/traces` 及子路径，覆盖 `./`、`..`、别名、分量边界、符号链接和跨会话；数据库替代 JSONL 后也保留规则。目录隔离不等于 OS 强沙盒，CLI 策略不随之收紧。
+
+### 明确重开
+
+仅允许引用本人、本租户且状态为 interrupted 的原 run。先检查 ownership；不是 interrupted 返回 409 restart_not_interrupted；未确认不确定性返回 400 invalid_request。重新验证原语料快照：无权使用返回 404 not_found；有权但快照不可用返回 409 corpus_unavailable，不能替换成新版本。
+
+新会话使用原固定快照（或原空工作区来源），不复制原对话、内部日志或运行产生的文件，不自动重提交任务。新会话记录 restart_from_run_id 作为平台审计事实。原会话保持 recovery_required，既有 queued 任务仍可查询/取消，但不继续调度。
+
+## 3. HTTP、错误与幂等
+
+所有 POST 请求体最多 **65536 字节**；有请求体必须是 UTF-8 `application/json`，拒绝压缩 Content-Encoding。先限流、限大小，再严格解码一份 JSON，拒绝重复 JSON 字段、未知字段、尾随 JSON、重复查询参数、非 UTF-8、非法 ID 和游标。prompt 最多 16384 个 Unicode 字符，至少包含一个非 Unicode 空白字符；不裁切原正文来改变幂等指纹。空取消体或 `{}` 均可。
+
+错误分类：400 参数/游标，401 身份，403 CSRF，404 ownership，405 方法并带 Allow，409 恢复/幂等/快照冲突，413 大小，415 媒体/压缩，429 主体额度，500 内部故障，503 全局过载/依赖不可用。响应定义见 OpenAPI。不能将数据库读取失败当作成功空历史。
+
+429、可重试 503 和 409 idempotency_in_progress 带正整数秒 Retry-After，表示建议等待而非恢复保证；recovery_required、同键异请求和快照不可用不带 Retry-After。客户端仅对网络错误、可重试 503 或明确可重试响应使用原键重试，不刷新自动 POST。
+
+### 幂等
+
+创建/重开会话和提交 run 必须带 Idempotency-Key，取消天然幂等，不要求键。
+
+范围与保存期以 OpenAPI `x-idempotency` 为准：身份 + 操作 + 目标会话；成功接收后保存至少 24 小时。服务端校验并展开默认值后规范化 JSON、保留 prompt 正文、计算指纹，不能仅比较键或原始 JSON 字节。身份/CSRF 不进入指纹，但每次重试重新校验。
+
+- 同范围同键同指纹：返回首次持久接收的相同状态码、资源 ID、响应体及原响应存在的 Location；不重新执行。创建会话返回 Session DTO，不虚构不存在的单会话 GET；提交 run 的 Location 指向可查询的 run。接收快照可以仍为 queued，当前状态用 GET 查询。
+- 同键不同指纹：409 idempotency_conflict，不覆盖原记录。
+- 并发创建尚未完成：有界等待或 409 idempotency_in_progress + Retry-After；不分配第二工作区。
+- run 与幂等成功记录在同一数据库事务提交后才返回 202，响应丢失不等于任务未接收。
+- 对已经成功接收的 run 重放只读结果，不创建任务，因此原会话后来进入 recovery_required 时仍可返回原接收结果；**新键**提交必须拒绝。
+- 撤销语料权限或资源 ownership 后不得借幂等缓存泄露原响应，重新授权失败返回 404。
+- 超过保存期的键可能成为新请求；不确定旧结果时先查询已知资源，不能盲目换键自动重试。
+
+## 4. 分页、事件游标和 SSE
+
+普通列表为 keyset 分页，默认 50，最大 100。corpora 按 ID 稳定排序；sessions/runs 按 `(created_at,id)` 降序。签名游标绑定身份、操作、目标资源和首屏创建高水位，避免分页时新插入项挤入；状态是各页读取时的当前快照，不承诺所有页同一事务快照。游标有效期 24 小时，过期明确返回 400 cursor_expired。`next_cursor=null` 表示该次分页已扫描完，受授权过滤影响，空页仍可能有下一页。
+
+所有源 seq、run version 通过 **十进制 int64 字符串**传递（最大 9223372036854775807），前端按 BigInt/十进制比较，不按字典序或 JavaScript Number 比较。拒绝负数、前导零、溢出和伪造范围；数字不是身份授权。
+
+历史 after_seq 默认 `"0"`，排他读取。limit 默认 100、最大 500，限制**扫描的原始事件数**。响应 items 是允许展示的子集；next_seq 是已安全扫描到的位置，high_water_seq 是该次读取持久高水位；`has_more = next_seq < high_water_seq`。公开序号可跳号。所有事件被过滤时仍推进 next_seq；不能以 items 为空停止读取。里程碑 A 不裁剪持久历史；超高水位游标是 400 cursor_out_of_range，不是静默回退。
+
+### SSE 帧
+
+帧类型由 OpenAPI `x-sse-frames` 定义：
+
+| event | data | id / 语义 |
+|---|---|---|
+| content | PublicEvent | `{session_id}:{seq}`；与历史共用投影 |
+| checkpoint | `{next_seq}` | `{session_id}:{next_seq}`；推进被过滤事件的扫描位置，不携带正文 |
+| run_state | Run | 不写 id；客户端按 run ID/version 取较新快照 |
+| run_sync | `{session_id,refresh_runs:true}` | 不写 id；连接/重连时分页 GET runs，恢复全部当前状态 |
+| stream_error | ErrorEnvelope | 不写 id；响应开始后的安全错误，随后断开 |
+
+Last-Event-ID 必须与请求 sid 一致；存在时优先于 after_seq，但两者格式都要合法。初次连接也可以使用完整的会话绑定 header；无 header 时用 query 游标。run_state 不修改内容 Last-Event-ID。快照流覆盖有界活跃任务和最新终态；不是所有旧终态和中间状态的完整 SSE 重放，run_sync + 分页 runs 用于刷新恢复。
+
+监听/追赶先建立再读取，NOTIFY 仅唤醒，共享有界会话追赶器与定时补偿闭合通知遗漏/补发窗口。缓存只放已提交且已安全投影的内容，不是第二份模型历史。慢客户端断开，浏览器断线不取消任务；每次写/flush 有期限，不能短全局 WriteTimeout 截断正常 SSE。长连接仍需会话有效期/授权撤销检查，失效后关闭。
+
+**不可晚发布已经 checkpoint 越过的事件。** `session/end` 写入时，执行资源可能尚未关闭、平台终态尚未确认。扫描到这种待确认结束事件，游标停在它之前，等待 run 终态事务通知/定时追赶，而不是先把它过滤、推进再补出内容。finalized 后用本次区间与终态投影一次；无完整结束事件的 interrupted 仅靠 run_state/runs 查询解释，不能伪造内核事件。等待要有界退避，不能 has_more 紧循环。
+
+## 5. 白名单与数据安全
+
+PublicEvent 仅含 seq、ts、run_id、type、data。原始 Event.Data 不得直接序列化；schema 中所有公开对象默认拒绝额外字段。只公开：用户正文、action 正文和受控工具调用元信息、工具结果状态/分类、受控 assistant/error、轮次进度与确认后的 session/end 投影。
+
+`session/start`、system/prompt、policy/decision、context/compacted、thinking 正文默认过滤。工具 name 从 Web 注册白名单映射（read_file/grep/glob）；未知名称展示 unknown，不透传不受控名字。工具调用仅 call_id/name/requested，requested 不表示已执行。tool/result 默认不展示 output、duration_ms、原始参数或内部错误文本；产物下载 API 不在本版本，不能临时增加未授权 URL。
+
+用户/模型正文仍可能含用户主动输入或模型复述的信息；契约不宣称靠字符串脱敏杜绝所有敏感信息。前端按纯文本或经安全处理的 Markdown 渲染，不信任 HTML。私有源目录、策略和提示不能通过内部元数据主动泄露。
+
+## 6. run 区间、用量与预算
+
+平台记录实例 ID、部署 ID、启动代次、before/start/end seq；只向 API 返回安全区间，不返回实例信息。创建会话初始化 session/start 不算 run 调用。领取后，在会话唯一执行权内、引擎写入前取 before_seq=n；首条本次事件 start_seq=n+1，end_seq 始终是本次已确认提交前缀末尾。queued/未执行的队列取消三个值均 null；领取但还没事件时 before 已知、start/end 为空，不能伪造边界。
+
+同一会话多个 run 的区间不重叠；同会话只允许一个有效写入者。平台适配器构造时绑定当前 run，事件追加、seq 分配、区间和 version 更新同事务；run ID/用户/NOTIFY 不进入内核事件或 Append 签名。不使用会回滚跳号的数据库 sequence 产生内核 seq。
+
+单次已记录用量仅对 `[start_seq,end_seq]` 内 assistant/message.usage 求和，含 thinking 与 action，忽略所有 session/end 累计快照；不拿 Result.Usage 或 Session.Usage 当本次值。无有效 usage 时 completeness=unknown、计数为 null；有可累加 usage 时为 partial（包括明确记录的零），**永远不称完整上游账单**。摘要、失败调用等可能无 usage；负数/累加溢出是数据错误，不能替换为零，超过公开安全整数范围不能无损返回时拒绝投影。
+
+两个连续 run 的例子见案例文件：第一段 10/3、第二段 7/2，第二段不能返回累计 17/5，即使 session/end 快照为 17/5。I8 保证的是已记录值可落回源区间，未知上游消耗不冒充事件派生事实。
+
+Web 每次运行设置有限 maxTurns、maxTokens、maxDuration（服务器配置、用户请求不可提升）。当前内核 MaxTokens 是**会话累计**闸：已记录累计基线 B 加本次额度 Q，checked-add 后向内核传 B+Q，不直接传 Q；会话总额度存在时取更小的剩余额度，剩余额度不足拒绝调度。负数/溢出/未知账目不能用非正数“无限制”绕过预算。
+
+这个累计闸只在调用前检查，可能被单次响应超出，不是硬性账单上限。平台主/摘要 Provider 包装器还需调用槽位、模型输出上限、在途/失败/摘要的保守预留，流式持有槽位直到关闭；无法保守界定未知消费时停止继续调用并给出 budget/执行失败。缺失 usage 不退款为零。步骤 5 验证这些规则，不使用评测 WrapProvider。
+
+## 7. 终态、取消和重启
+
+所有合法状态转换以 OpenAPI `x-run-transitions` 为准。version 初始 1，状态/区间/已记录用量的可观察变化同事务递增；重复取消/只读 GET 不递增。终态不可覆写，写入关闭后才冻结最终区间/用量。
+
+| 条件（必须属于本次区间/执行器） | 状态 / 原因 |
+|---|---|
+| 有本次正常 model_stopped 结束记录，资源关闭和区间持久确认成功，无未解释执行失败 | succeeded / model_stopped |
+| 本次轮数耗尽且结束记录可解释 | failed / max_turns |
+| token/墙钟预算终止且完成收尾 | failed / token_budget 或 duration_budget；无法细分时 budget |
+| 本次执行失败已解释，结束记录/区间确认并关闭成功 | failed / execution_error |
+| queued 被取消，未领取/调用 | canceled / user_canceled，无事件区间 |
+| 取消请求持久化，执行仍未停止 | cancel_requested，reason=null，不允许下一任务执行 |
+| 明确用户取消已停止、关闭、确认前缀并提交终态 | canceled / user_canceled；可以没有正常 session/end，但不得伪造 |
+| 执行者退出，确认旧进程已停止但无完整结束 | interrupted / executor_lost |
+| 完整结束/持久区间或资源关闭无法确认 | interrupted / persistence_unconfirmed；无法持久化时先停止服务，不给成功 ACK |
+
+Run 返回 nil error **不足以成功**；不能用上一段 session/end 解释本次。资源关闭失败或必要结束记录缺失不能标 succeeded。取消/完成竞争用数据库条件转换：完成先确认则迟到取消返回原终态；取消请求先记录后仍可能被已确认正常完成赢得终态，不把 cancel_requested 解释为必将 canceled。预算取消不能被伪装成用户取消。
+
+启动取得固定部署的单实例排他许可并生成唯一代次；许可仅防止重叠启动，不是故障接管租约。确认旧进程已停止后，保留 queued，仅将本部署可确认旧归属的 running/cancel_requested 转 interrupted，并与会话 recovery_required 原子提交；未知归属不擅自改写。失去许可立刻停止调度、取消执行；无法确认执行已停止则拒绝新实例运行，不能仅凭数据库连接断开认为旧进程已死。
+
+中断会话不接受新 run，也不调度已有 queued；查询和取消仍可用。DeriveMessages 补的“未执行”只保证消息配对，不能证明工具没有副作用。重开规则见 §2；不在原会话静默续跑、自动重试或复制对话。不支持多副本、重叠滚动部署、自动跨主机接管。
+
+## 8. 本步验证与后续交付
+
+静态测试使用 Go 标准库，检查 JSON 解析、引用、9 个 operation 的基本结构、认证/CSRF/幂等声明、Schema 案例、int64 字符串、枚举与终态原因映射、两个 run 的声明式用量例子、SSE frame 定义和公开字段白名单。它实现的是当前契约使用到的 Schema 子集，**不替代标准 OpenAPI 3.1 元 Schema 校验，也不测试 HTTP/投影/调度实现**。
+
+后续 HTTP 验收案例包括 ownership、目录拒绝、内字段过滤、幂等竞争、恢复阻断与重开失败，保存在案例文件。步骤 3/5/6 必须将其变为真实实现测试，不能把本步 Schema 通过当作隔离或恢复通过。
+
+待执行：
+
+```bash
+gofmt -w docs/web_contract_test.go
+go test ./docs -count=1
+go test ./...
+go test -race ./...
+go vet ./...
+git diff --check
+```
+
+2026-12-06：Git 只读检查被自动权限评估服务不可用阻断；未确认分支/暂存区，尚未运行上述检查、标准 OpenAPI 校验、数据库/浏览器/真实模型测试或提交推送。当前步骤不能标为已验收。每步验收后单独提交推送；本步未验证/推送前不进入步骤 2，Docker/MySQL 改动不混入该步提交。
