@@ -27,6 +27,15 @@ func OpenPool(ctx context.Context, dsnFile string, readableRoots []string) (*sql
 	if err != nil {
 		return nil, errors.New("invalid PostgreSQL credential path")
 	}
+	// Resolve parent aliases before walking inode ancestors. A symlink outside a
+	// readable root may point deep inside it, so walking the lexical alias path
+	// would skip the real root ancestor. Keep the final component unresolved:
+	// Lstat above must still reject a credential-file symlink.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL credential path")
+	}
+	path = filepath.Join(parent, filepath.Base(path))
 	for _, root := range readableRoots {
 		rootInfo, err := os.Stat(root)
 		if err != nil || !rootInfo.IsDir() {
@@ -43,7 +52,7 @@ func OpenPool(ctx context.Context, dsnFile string, readableRoots []string) (*sql
 			}
 		}
 	}
-	f, err := os.Open(dsnFile)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("cannot open PostgreSQL credentials")
 	}

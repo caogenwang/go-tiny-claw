@@ -67,6 +67,10 @@ func NewWorkspaceAuthorizerWithArtifacts(source AuthorizationReader, manager *wo
 			return errors.Join(ErrArtifactsUnconfirmed, err)
 		}
 		env.Artifacts = newArtifacts(allocator, allocation)
+		artifacts := env.Artifacts
+		env.Business.Tools = func(string) []tools.BaseTool {
+			return []tools.BaseTool{workspace.NewReadToolWithCloseFault(claim.WorkDir, func(err error) { artifacts.fail(err) })}
+		}
 		return nil
 	})
 }

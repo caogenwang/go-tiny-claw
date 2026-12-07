@@ -1,10 +1,16 @@
 # Web API 契约与平台状态语义（里程碑 A）
 
 - 日期：2026-12-06；来源：[开发方案](web-concurrency-plan.md)。
-- 状态：步骤 1 静态验证、步骤 2/3 核心回归通过；用户确认步骤 4 已提交并要求继续步骤 5。许可夹具修复后，用户已完成 scheduler 专项、全量 test/race/vet 和 diff/status；任务/许可基础回归通过，真实 PostgreSQL 未取得专项证据。共享预算/调用槽位已通过用户后续专项及全量 Go 回归；含 OpenAI 后端/控制层增量的 modelcall 全部 21 项及全量 Go 回归已通过用户执行；用户随后已完成 executor 初版 14 项、run/storage 非数据库专项与全量 test/race/vet/diff/status，全部通过；所有 PostgreSQL 用例因测试凭证未配置而跳过。之后的轮边界终态解释与 Worker/coordinator 增量尚未验证，最新记录见持久任务文档。保持公开字段、状态与 HTTP 形状；轮边界结束记录的有限解释见 §7。当前 [持久任务基础与验证记录](web-durable-runs.md)不等于完整交付；**目标 v1 成功处理、数据库生命周期、真实执行器、Provider 输出/流关闭及预算接入与安全事件尚未接通**，503 闸保持。真实 socket 测试不等于实际进程或生产认证验收，身份边界见 [身份与私有工作区](web-identity-workspaces.md)。
+- 历史验证（最新状态见下方接线说明）：步骤 1 静态验证、步骤 2/3 核心回归通过；用户确认步骤 4 已提交并要求继续步骤 5。许可夹具修复后，用户已完成 scheduler 专项、全量 test/race/vet 和 diff/status；任务/许可基础回归通过，真实 PostgreSQL 未取得专项证据。共享预算/调用槽位已通过用户后续专项及全量 Go 回归；含 OpenAI 后端/控制层增量的 modelcall 全部 21 项及全量 Go 回归已通过用户执行；用户随后已完成 executor 初版 14 项、run/storage 非数据库专项与全量 test/race/vet/diff/status，全部通过；所有 PostgreSQL 用例因测试凭证未配置而跳过。之后的轮边界终态解释与 Worker/coordinator 增量尚未验证，最新记录见持久任务文档。保持公开字段、状态与 HTTP 形状；轮边界结束记录的有限解释见 §7。当前 [持久任务基础与验证记录](web-durable-runs.md)不等于完整交付；**目标 v1 成功处理、数据库生命周期、真实执行器、Provider 输出/流关闭及预算接入与安全事件尚未接通**，503 闸保持。真实 socket 测试不等于实际进程或生产认证验收，身份边界见 [身份与私有工作区](web-identity-workspaces.md)。
 - 字段、类型、HTTP 响应与错误 code 的权威定义：[web-openapi.json](web-openapi.json)，OpenAPI 3.1。本文补充其无法仅靠 Schema 表达的事务和跨字段规则；冲突时先修订契约，不让实现另立定义。
 - [web-contract-cases.json](web-contract-cases.json) 是虚构的验收输入，不是运行记录。Go 静态检查见 `docs/web_contract_test.go`。
 - 不创建第二份手写 Postman collection、不绑定或发布工作区。步骤 1 仅建立契约；随后身份/存储/持久任务基础按步骤落盘，不以这些基础代替完整认证部署、执行器、HTTP 或 SSE 验收。
+
+### 当前接线状态（2026-12-07；不改变 OpenAPI）
+
+以上验证过程保留为历史；最新 Artifacts 12 项已由用户独立通过，完整证据见中央记录。此后实际 cmd/web 的固定 runtime/permit/PG/保守完整启动核验/allocator-aware Worker/HTTP 停接入与实际 join 源码已落盘，新增 16 项顶层测试；用户独立完成本批 14 文件格式化、五包专项及全量 test/race/vet/diff/status，助手核验 b9rflv23m.txt，新增 15 项非 PG PASS、PG 四个子场景 SKIP，不沿用旧结果，不算 SQL 或完整应用验收。主/摘要使用同一有界 Backend，压缩默认关闭。v1 成功处理仍返回 503，不伪造 201/202，不更改公开 DTO/状态/SSE 或恢复阻断规则。pending 创建占位保留并拒绝启动，不自动接管/释放；创建及任务 HTTP 成功协调、占位恢复/释放、生产认证/安全投影和实际应用验收仍待完成。[生命周期说明](web-runtime-lifecycle.md)区分源码、fixture、真实 PG 与应用证据；未启动实际应用或模型。
+
+后续 connect.go 凭证父目录别名补强及 1 项非 PG 测试源码已落盘：规范化父目录再拒绝可读根深层别名，不改变 HTTP/OpenAPI/TLS 或读取真实凭证。历史：助手两文件验证链被安全评估服务不可用阻断，未启动。用户随后独立完成两文件 gofmt、凭证专项及全量 test/race/vet/diff/status，完整链通过，新加 1 项 PASS，不沿用首批 b9rflv23m.txt；累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭，不能称 SQL 或完整应用验收。详细范围见[中央记录](web-durable-runs.md)。
 
 ## 1. 范围与身份
 

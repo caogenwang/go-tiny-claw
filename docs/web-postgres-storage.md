@@ -52,7 +52,11 @@ NOTIFY、安全历史/SSE、任务接收/领取/终态、单实例代次与未�
 
 平台产物适配增量（2026-12-07）：Artifacts/WithArtifacts/Executor opt-in 源码和 12 项测试已落盘；当前再授权后 Prepare，写入 fault 停服务，实际模型/Store 关闭及写入 join 后才 Seal，最后才尝试 Finalize。用户随后独立完成本批六文件 gofmt、三包专项和全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS，含绑定前故障子场景，部分其他包缓存。助手此前被阻断记录是历史，本批结果独立，不沿用通用 hooks 的 9 PASS；真实 PG 显式关闭，storage 缓存通过不算 SQL/实际 Web 验收。Seal 不是 PostgreSQL 终态或旧执行已死亡的证明；未新增 SQL/迁移/Store 行为、数据库终态清理查询或 fallback。完整生产 lifecycle、权威 Prune 回调与真实数据库验收仍待接入，详见步骤 5 中央记录。
 
-目前缺少 HTTP 创建协调器、失败且未接受占位的明确释放、已确认旧进程停止后的启动对账/占位恢复、受控配置与池生命周期装配；因此现有 v1 成功闸保持。数据库测试中的 running/终态是明确的 SQL 行 fixture，不是持久队列、真实执行器关闭或进程重启证明。
+最新实际生命周期源码已接固定配置/许可/pool/CheckVersion/StartInstance。新增 `StartupWorkspaces` 在已登记本次 permit 下以只读 RepeatableRead 短事务获取有限完整会话来源，核对 owner/journal/固定 model/seq=1；任何 `web_session_creations.response IS NULL` 直接拒绝，不删除、按年龄释放或接管占位，错误不返回部分清单。Manager 在 HTTP/Worker 前双向核验 DB 与文件清单，不调用递归删除 Reconcile。正常启动不迁移，不改已有 SQL 迁移或内核 Store。收尾实际 join 请求/Worker/产物/Manager 后才 pool→permit；不明确保留 authority 并驻留。
+
+本批新增 16 项顶层测试，包含 1 项显式新 schema 的 PG 清单/占位拒绝测试。用户已独立完成本批 14 文件格式化、五包专项及全量 test/race/vet/diff/status，助手核验 b9rflv23m.txt；15 项非 PG 全部 PASS。命令显式关闭真实 PG，新增清单测试 complete/pending/corrupt_source/unregistered 四个子场景全部 SKIP，父测试 PASS 不证明新 SQL 已验收。HTTP 创建协调器、失败且未接受占位的安全恢复/明确释放及实际应用重启仍缺失，因此现有 v1 成功闸保持。数据库测试中的 running/终态是明确的 SQL 行 fixture，不是完整 Web、真实模型、执行器关闭或进程重启证明。详见[生命周期说明](web-runtime-lifecycle.md)与中央记录。
+
+后续连接装配隔离补强：OpenPool 先规范化凭证父目录，再按 inode 祖先拒绝读取根深层别名，打开已核验路径并保留最终文件 Lstat/SameFile 检查；不放宽 TLS/证书验证。新增 connection_path_test.go 的 1 项非 PG 测试，以合成非法连接内容断言拒绝先于解析并保留工作区外合法别名；不连接 PG、不读取真实凭证。历史：助手的两文件验证尝试被安全评估服务不可用阻断，未启动。用户随后独立完成两文件 gofmt、凭证专项及全量 test/race/vet/diff/status，完整链通过、stderr 空，新加测试 PASS；结果不沿用首批 b9rflv23m.txt。专项 storage 0.661s，全量 Web/storage/archtest 1.245s/0.763s/1.207s，race 2.521s/2.199s/2.760s，部分其他包缓存。累计生命周期测试 17 项中 16 非 PG 已通过，真实 PG 显式关闭，不能称全部 PASS 或 SQL 验收。后续重验链见[中央记录](web-durable-runs.md)。
 
 ### 可复现入口
 

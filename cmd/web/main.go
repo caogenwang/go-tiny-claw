@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"net"
 	"os"
 	"os/signal"
+	goruntime "runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -134,11 +136,11 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "Web 监听地址；本地身份模式仅允许显式回环 IP")
 	configFile := flag.String("platform-config", "", "管理员平台目录、不可变语料与本地虚构身份配置文件")
 	localDev := flag.Bool("local-dev-auth", false, "显式启用仅限回环的虚构身份登录；不是生产认证")
-	// Retain model/budget flags for the later executor, but NEVER start legacy
-	// chat while durable scheduling and safe event projection are unavailable.
-	flag.String("base-url", "", "服务器模型端点；步骤 5 接入执行器后生效")
-	flag.String("model", "", "服务器模型；步骤 5 接入执行器后生效")
-	flag.Bool("thinking", false, "预留服务器思考配置；不向浏览器公开思考正文")
+	// Fixed model/backend identity now comes only from trusted runtime config.
+	// Retained names reject explicit use rather than silently ignoring flags.
+	flag.String("base-url", "", "已停用：模型端点由私有 runtime 配置固定")
+	flag.String("model", "", "已停用：模型名称由私有 runtime 配置固定")
+	flag.Bool("thinking", false, "已停用：思考模式由私有 runtime 配置固定")
 	flag.String("dir", "", "已停用：共享宿主工作区不能用于多用户 Web")
 	flag.String("session", "", "已停用：会话 ID 必须由平台生成")
 	defaults := defaultRunLimits()
@@ -151,12 +153,12 @@ func main() {
 	}
 	deprecated := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "dir" || f.Name == "session" {
+		if f.Name == "dir" || f.Name == "session" || f.Name == "base-url" || f.Name == "model" || f.Name == "thinking" {
 			deprecated = true
 		}
 	})
 	if deprecated {
-		log.Fatal("旧共享 -dir/-session 入口已关闭；请使用平台私有工作区配置")
+		log.Fatal("共享目录/会话和模型覆盖参数已停用；请使用平台私有 runtime 配置")
 	}
 	// Fail closed until a deployment's trusted login adapter is wired. There is
 	// no fallback identity, no default administrator and no trusted client header.
@@ -170,37 +172,53 @@ func main() {
 	if err != nil {
 		log.Fatal("平台配置无效，请检查受控配置与分离目录")
 	}
-	catalog, err := workspace.NewCatalog(cfg.Corpora)
-	if err != nil {
-		log.Fatal("语料清单无效")
-	}
-	manager, err := workspace.NewManager(cfg.Roots, catalog, workspace.DefaultLimits())
-	if err != nil {
-		log.Fatal("私有工作区管理器初始化失败，请检查目录权限与创建记录")
-	}
-	defer manager.Close()
-	login, err := localLoginAdapter(cfg.Roots.State, cfg.LocalPrincipals)
-	if err != nil {
-		log.Fatal("本地登录凭证文件初始化失败；不会覆盖已有文件或输出凭证")
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	listener, err := net.Listen("tcp", *addr)
+	r, err := serveWebRuntime(ctx, *addr, cfg, *turns, *tokens, *duration)
 	if err != nil {
-		log.Fatal("Web 监听失败")
+		// No raw startup error: DB/credential paths and DSN must not enter logs.
+		log.Printf("[Web] 启动或收尾失败；未开放持久成功路由")
+		if r != nil && r.retained {
+			log.Printf("[Web] 停止监听并故障驻留：权威资源收尾未确认，不自动释放许可；管理员需调查并明确终止旧进程")
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for range ticker.C {
+				goruntime.KeepAlive(r) // Keep the permit/pool reachable during hold.
+			}
+		}
+		os.Exit(1) // Only after confirmed cleanup (or before resources existed).
 	}
-	defer listener.Close()
+}
+
+func serveWebRuntime(ctx context.Context, addr string, cfg platformConfig, turns, tokens int, duration time.Duration) (*webRuntime, error) {
+	r, err := bootWebRuntime(ctx, cfg, turns, tokens, duration)
+	if err != nil {
+		if r != nil {
+			return r, r.Close(err)
+		}
+		return nil, err
+	}
+	login, err := localLoginAdapter(cfg.Roots.State, cfg.LocalPrincipals)
+	if err != nil {
+		return r, r.Close(err)
+	}
+	if err := r.ctx.Err(); err != nil {
+		return r, r.Close(err)
+	}
+	listener, err := net.Listen("tcp", addr) // Only after durable dependencies exist.
+	if err != nil {
+		return r, r.Close(err)
+	}
 	origin := "http://" + listener.Addr().String()
 	browserAuth, err := auth.New(origin, false, 128, time.Hour)
 	if err != nil {
-		log.Fatal("本地认证配置无效")
+		closeErr := listener.Close()
+		return r, r.Close(errors.Join(err, closeErr))
 	}
-	platform := &webPlatform{auth: browserAuth, local: browserAuth, localLogin: login, workspaces: manager, catalog: catalog}
-	server := newHTTPServer(*addr, platform) // never mount shared-chat handlers
-	log.Printf("[Web] 本地身份边界启动：%s；旧共享路由已关闭，持久 API 尚未就绪", origin)
-	log.Printf("[Web] 虚构身份登录凭证仅保存在平台 state/local-login.json；不要写入聊天、仓库或 Agent 工作区")
-	if err := runWebServer(ctx, server, listener, platform); err != nil {
-		log.Printf("[Web] 服务退出未完成正常收尾")
-		os.Exit(1)
-	}
+	platform := &webPlatform{lifecycle: r, auth: browserAuth, local: browserAuth, localLogin: login,
+		workspaces: r.workspaces, catalog: r.catalog, owners: r.db}
+	server := newHTTPServer(addr, platform) // Never mount shared-chat handlers.
+	log.Printf("[Web] 生命周期启动：%s；旧共享路由关闭，v1 成功处理仍受 503 闸保护", origin)
+	log.Printf("[Web] 虚构身份凭证仅在私有 state/local-login.json；不要输出到聊天或仓库")
+	return r, runWebServer(ctx, server, listener, platform)
 }

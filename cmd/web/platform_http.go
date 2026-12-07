@@ -21,6 +21,7 @@ type resourceOwners interface {
 }
 
 type webPlatform struct {
+	lifecycle  *webRuntime
 	auth       auth.Verifier
 	owners     resourceOwners
 	workspaces *workspace.Manager
@@ -34,6 +35,13 @@ type webPlatform struct {
 func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if p.lifecycle != nil {
+		if !p.lifecycle.BeginHTTP() {
+			unavailable(w)
+			return
+		}
+		defer p.lifecycle.EndHTTP()
+	}
 	if r.URL.Path == "/" {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
@@ -239,6 +247,10 @@ func (p *webPlatform) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *webPlatform) shutdown(ctx context.Context) error {
+	if p.lifecycle != nil {
+		p.lifecycle.Stop() // Stop admission first; never block HTTP closure on join.
+		return ctx.Err()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -246,4 +258,21 @@ func (p *webPlatform) shutdown(ctx context.Context) error {
 		return p.workspaces.Close()
 	}
 	return nil
+}
+
+func (p *webPlatform) shutdownDone() <-chan struct{} {
+	if p.lifecycle != nil {
+		return p.lifecycle.Done()
+	}
+	return nil
+}
+
+func (p *webPlatform) join(prior error) error {
+	if p.lifecycle != nil {
+		return p.lifecycle.Close(prior)
+	}
+	if p.workspaces != nil {
+		return errors.Join(prior, p.workspaces.Join())
+	}
+	return prior
 }

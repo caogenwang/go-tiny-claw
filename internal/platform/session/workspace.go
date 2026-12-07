@@ -142,43 +142,35 @@ func NewManager(roots Roots, catalog *Catalog, limits Limits) (*Manager, error) 
 			return nil, ErrReconcile
 		}
 	}
-	// Bound enumeration as well as resident records. No unknown directory is
-	// adopted, overwritten, or deleted. State contains other platform files too.
-	f, err := os.Open(roots.State)
+	// Bound ALL entries, not just accepted journals, before parsing. A directory
+	// full of unrelated files must not cause an unbounded startup scan. The same
+	// allowance is used by VerifyStartup; traceEntries joins/checks actual Close.
+	// Unknown entries are never adopted, overwritten or deleted.
+	entries, err := traceEntries(roots.State, limits.MaxWorkspaces+32)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	for {
-		entries, err := f.ReadDir(100)
-		if err != nil && !errors.Is(err, io.EOF) {
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "workspace-") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if len(m.journals) >= limits.MaxWorkspaces {
+			return nil, ErrQuota
+		}
+		raw, err := privateRead(filepath.Join(roots.State, entry.Name()))
+		if err != nil {
 			return nil, err
 		}
-		for _, entry := range entries {
-			if !strings.HasPrefix(entry.Name(), "workspace-") || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
-			}
-			if len(m.journals) >= limits.MaxWorkspaces {
-				return nil, ErrQuota
-			}
-			raw, err := privateRead(filepath.Join(roots.State, entry.Name()))
-			if err != nil {
-				return nil, err
-			}
-			var journal Journal
-			dec := json.NewDecoder(bytes.NewReader(raw))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&journal); err != nil {
-				return nil, ErrReconcile
-			}
-			if dec.Decode(new(any)) != io.EOF || !ValidSessionID(journal.ID) || journal.Manager != m.managerID || len(journal.Token) != 43 || !journal.Owner.Valid() || entry.Name() != m.journalName(journal.ID) {
-				return nil, ErrReconcile
-			}
-			m.journals[journal.ID] = journal
+		var journal Journal
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&journal); err != nil {
+			return nil, ErrReconcile
 		}
-		if errors.Is(err, io.EOF) {
-			break
+		if dec.Decode(new(any)) != io.EOF || !ValidSessionID(journal.ID) || journal.Manager != m.managerID || len(journal.Token) != 43 || !journal.Owner.Valid() || entry.Name() != m.journalName(journal.ID) {
+			return nil, ErrReconcile
 		}
+		m.journals[journal.ID] = journal
 	}
 	if int64(len(m.journals)) > limits.MaxManagedBytes/limits.MaxWorkspaceBytes {
 		return nil, ErrQuota
@@ -189,7 +181,7 @@ func NewManager(roots Roots, catalog *Catalog, limits Limits) (*Manager, error) 
 func (m *Manager) journalName(id string) string { return "workspace-" + id + ".json" }
 func (m *Manager) container(id string) string   { return filepath.Join(m.roots.Workspaces, id) }
 
-func privateRead(name string) ([]byte, error) {
+func privateRead(name string) (raw []byte, resultErr error) {
 	info, err := os.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -201,7 +193,11 @@ func privateRead(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() {
+		if file.Close() != nil {
+			raw, resultErr = nil, ErrReconcile
+		}
+	}()
 	after, err := file.Stat()
 	if err != nil || !os.SameFile(info, after) {
 		return nil, ErrReconcile
@@ -366,6 +362,13 @@ func directoryMissing(name string) bool {
 func (m *Manager) Confirm(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopped.Load() {
+		return ErrBusy
+	}
+	return m.confirmLocked(id)
+}
+
+func (m *Manager) confirmLocked(id string) error {
 	j, ok := m.journals[id]
 	if !ok {
 		return ErrNotFound
@@ -419,6 +422,9 @@ func (m *Manager) Reconcile(ctx context.Context, committed func(context.Context,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopped.Load() {
+		return ErrBusy
+	}
 	for id, j := range m.journals {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -465,7 +471,7 @@ func (m *Manager) Reconcile(ctx context.Context, committed func(context.Context,
 }
 
 // Close refuses new preparations and cancels setup without waiting on the copy
-// mutex. HTTP Shutdown subsequently waits for request cleanup under its deadline.
+// mutex. Lifecycle owners must also call Join before releasing DB/permit resources.
 func (m *Manager) Close() error {
 	m.stopped.Store(true)
 	m.cancelMu.Lock()

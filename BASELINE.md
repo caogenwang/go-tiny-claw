@@ -240,7 +240,9 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 
 `go.mod` 加入固定候选 pgx/v5 v5.7.6；模块版本查询、格式化/mod tidy/编译/专项/全量 test/race/vet/diff 与 Git 状态被权限评估服务阻断，未执行。原有 go.sum 存在，新增依赖校验项未解析补齐，不称依赖已下载或实现已经编译。助手当时未连接、迁移、重启或重装数据库，未启动应用/模型，未提交推送 4B；用户随后确认步骤 4 已提交并授权继续，不把提交确认当作联调通过。HTTP 创建协调器、失败占位释放、完整启动对账及连接池生命周期尚未接入，现有 503 依赖闸保留。
 
-## Web 步骤 5：持久任务、预算与单实例重启（2026-12-07，组件 Go 回归通过，含 executor 26 项及 Worker；生产装配未完成）
+## Web 步骤 5：持久任务、预算与单实例重启（2026-12-07，组件 Go 回归通过；最新生命周期已接线，首批及凭证别名补强均已通过独立非 PG Go 回归）
+
+**最新生命周期增量**：实际 `cmd/web` 已落盘固定私有 runtime、permit/pool、仅检查版本、已知旧代次恢复、DB 完整有限来源清单与 Manager 双向保守核验、TraceAllocator/WithArtifacts/有界主摘要/Worker 和最后监听 HTTP。Manager 构造也限制全部 state 条目；不调用递归删除 Reconcile，pending 创建或未知证据保留并拒绝。停止先关闭接入/socket，再实际 join handler、Worker、槽位、产物和 Manager，全部确认才 pool→permit；不明确锁存并故障驻留，不把 Done/取消当停止证明。新增 16 项顶层测试；用户已独立完成本批 14 文件 gofmt、五包专项及全量 test/race/vet/diff/status，助手核验完整输出 b9rflv23m.txt。新增 15 项非 PG 全部 PASS，新增 PG 四个子场景 SKIP，不能用父 PASS 证明 SQL；部分其他包缓存，不沿用旧 Artifacts 12 PASS。助手此前 Git 查询/验证链/文档 Agent 被服务不可用阻断仍保留为历史，用户已执行链不能继续记为未执行；当时 main...origin/main、无暂存条目，不是实时远端证据。Compact 零值仍关闭压缩；未运行真实 PG/模型/应用，HTTP 成功处理/占位释放/Prune/下载/生产认证和完整重启未完成，503 保持。完整契约与复现链见 [中央记录](docs/web-durable-runs.md)和[生命周期说明](docs/web-runtime-lifecycle.md)；此后实际 OpenPool 的凭证父目录深层别名隔离补强及 1 项非 PG 测试源码已落盘：父目录规范化后按 inode 祖先拒绝可读根并打开已核验路径，不放宽 TLS。助手两文件验证链被安全评估服务不可用阻断是历史，用户随后独立完成两文件 gofmt、凭证专项及全量 test/race/vet/diff/status，完整链通过，新加 1 项 PASS。专项 storage 0.661s，全量 Web/storage/archtest 1.245s/0.763s/1.207s，race 2.521s/2.199s/2.760s，部分其他包缓存；不沿用首批 b9rflv23m.txt。累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭，不算 SQL 或完整应用验收。以下保留各批历史证据，步骤 5 不标完成。
 
 依据与完整缺口见 `docs/web-durable-runs.md`。此前已验证的增量仅在平台层，不修改内核、CLI、kernel_files.txt 或已提交的 001.sql；最新通用输出扩展另按设计约束 §9.3 记录，不能继续概括成纯平台零内核修改：
 

@@ -1,6 +1,6 @@
 # 步骤 5：持久任务、预算与单实例重启
 
-日期：2026-12-07。状态：步骤 5 开发中。持久任务/许可、共享预算/有界槽位，以及含 OpenAI 协议后端和控制层硬错误增量的 modelcall 全部 21 项测试，已通过用户执行的专项、全量 test/race/vet/diff/status。用户随后实际格式化并验证可信单任务 executor、绑定执行状态探针及预算终态映射：executor 14 项顶层测试、run/storage 非数据库专项及全量 test/race/vet/diff/status 全部通过；所有 PostgreSQL 用例因 CLAW_POSTGRES_TEST_DSN_FILE 未设置而跳过。用户最新已格式化七份轮边界与有界 Worker/coordinator 增量文件，并完成 executor 26 项顶层测试、run/storage 非数据库专项及全量 test/race/vet/diff/status，完整链通过；本次结果覆盖 transition 闸及全部 11 项 Worker 测试。此后又落盘生产再授权适配与共享隔离读工具，新增 15 项顶层测试（其中 1 项显式 PG）；用户已另行完成这批 12 文件格式化、四包专项和全量 test/race/vet/diff/status，完整链通过；新增 15 项测试中 14 项 PASS、1 项 PG 因未配置连接而 SKIP，不算真实数据库验收。此后 TraceAllocator/Manager 绑定三文件已由用户格式化并完成三包专项及全量 Go test/race/vet/diff/status，助手核验完整输出 bm02qw6vf.txt，新增 12 项测试全部 PASS，PG 仍显式跳过；资源组件未生产装配。通用 TraceOutput/SpillOutput 装配入口及 9 项测试已由用户独立格式化并完成专项/全量 test/race/vet/diff/status，助手核验 brwv1gd7f.txt，全部 9 项 PASS。此后新增平台 Artifacts、WithArtifacts 再授权入口及 Executor 输出接入，六文件已由用户独立格式化并完成三包专项、全量 test/race/vet/diff/status，助手核验完整输出 bd2z2uesf.txt，新增 12 项顶层测试全部 PASS，包含绑定前故障拒绝。助手此前被安全评估服务阻断的尝试保留为历史，当前结果独立覆盖本批，不沿用通用 hooks 的通过记录。真实 PostgreSQL、Worker 生产装配、完整产物预算、HTTP/配置/池生命周期、完整启动对账和实际 Web 重启未验收。用户已确认步骤 4 提交并要求继续；该确认不替代数据库联调或远端核验。
+日期：2026-12-07。状态：步骤 5 开发中。持久任务/许可、共享预算/有界槽位，以及含 OpenAI 协议后端和控制层硬错误增量的 modelcall 全部 21 项测试，已通过用户执行的专项、全量 test/race/vet/diff/status。用户随后实际格式化并验证可信单任务 executor、绑定执行状态探针及预算终态映射：executor 14 项顶层测试、run/storage 非数据库专项及全量 test/race/vet/diff/status 全部通过；所有 PostgreSQL 用例因 CLAW_POSTGRES_TEST_DSN_FILE 未设置而跳过。用户最新已格式化七份轮边界与有界 Worker/coordinator 增量文件，并完成 executor 26 项顶层测试、run/storage 非数据库专项及全量 test/race/vet/diff/status，完整链通过；本次结果覆盖 transition 闸及全部 11 项 Worker 测试。此后又落盘生产再授权适配与共享隔离读工具，新增 15 项顶层测试（其中 1 项显式 PG）；用户已另行完成这批 12 文件格式化、四包专项和全量 test/race/vet/diff/status，完整链通过；新增 15 项测试中 14 项 PASS、1 项 PG 因未配置连接而 SKIP，不算真实数据库验收。此后 TraceAllocator/Manager 绑定三文件已由用户格式化并完成三包专项及全量 Go test/race/vet/diff/status，助手核验完整输出 bm02qw6vf.txt，新增 12 项测试全部 PASS，PG 仍显式跳过；资源组件未生产装配。通用 TraceOutput/SpillOutput 装配入口及 9 项测试已由用户独立格式化并完成专项/全量 test/race/vet/diff/status，助手核验 brwv1gd7f.txt，全部 9 项 PASS。此后新增平台 Artifacts、WithArtifacts 再授权入口及 Executor 输出接入，六文件已由用户独立格式化并完成三包专项、全量 test/race/vet/diff/status，助手核验完整输出 bd2z2uesf.txt，新增 12 项顶层测试全部 PASS，包含绑定前故障拒绝。助手此前被安全评估服务阻断的尝试保留为历史，当前结果独立覆盖本批，不沿用通用 hooks 的通过记录。此后实际 cmd/web/Worker/allocator-aware 输出及固定配置/池/HTTP 生命周期、保守完整启动核验源码已接线，新增 16 项顶层测试源码；用户随后独立完成本批 14 文件 gofmt、五包专项和全量 test/race/vet/diff/status，助手核验 b9rflv23m.txt；新增 15 项非 PG PASS，新增 PG 四个子场景 SKIP，不算 SQL 验收，结果独立覆盖增量。随后 OpenPool 凭证父目录别名补强及 1 项新测试也已由用户独立完成两文件 gofmt、凭证专项及全量 test/race/vet/diff/status；累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭，不沿用首批结果。真实 PostgreSQL、模型边界、完整应用启停/重启、HTTP 成功协调与占位/权威清理未验收；步骤 5 未完成。用户已确认步骤 4 提交并要求继续；该确认不替代数据库联调或远端核验。
 
 依据：[开发方案](web-concurrency-plan.md)、[API 与状态契约](web-api-contract.md)、[设计约束 §9](00-design-constraints.md)。公开字段与状态转换继续以 `web-openapi.json` 为准，不另立接口。
 
@@ -15,6 +15,92 @@
 7. 启动恢复只处理已登记旧代次的 running/cancel_requested；中断与会话 recovery_required 同事务提交，保留区间和 queued。未知归属拒绝启动，不自动重试。同代次重复登记仍检查未知归属，但不打断自己的有效执行者。原会话查询/取消可用，重开另建会话。
 8. queued 取消不运行模型、区间全空；运行中只持久设置 cancel_requested。重复取消及迟到终态取消不增加 version。真实执行器必须在执行停止、资源关闭和前缀确认后提交终态，不能用 HTTP 200 或 nil Run error 证明完成。
 9. 主/摘要 Provider 后续共享有限调用预算及可取消槽位，先包装再注入 Options，不使用评测 WrapProvider。未知 usage 不按零退款；字符估算不是输入 token 硬上界。当前累计预算 B+Q 必须 checked-add，不更改 CLI 语义；该算术函数不是上游费用硬上限。
+
+## 实际 Web 生命周期实施契约（2026-12-07，本批非 PG Go 回归已通过）
+
+本批只接服务资源生命周期，不提前开放 v1 成功响应、安全 SSE 或新前端。管理员私有配置新增 `runtime`，固定部署/机器、数据库凭证文件/schema、独立 trace 根、模型端点/名称/可信输入与输出边界、调用/执行额度；浏览器不能控制这些参数。缺失 runtime 的实际入口拒绝启动，不退回内存/JSONL/SQLite。生产认证仍未配置，仅允许显式回环本地虚构身份。
+
+启动顺序：signal/service context → 固定本机 permit → 私有连接文件/OpenPool → CheckVersion（不迁移）→ StartInstance（仅已知旧代次）→ Manager → 同一数据库快照的有限完整会话/初始化来源清单与创建占位核验 → 文件工作区完整核验 → TraceAllocator → 固定有界 Backend/CallSlots → allocator-aware Authorizer/PostgresRepository/Executor → Worker → 登录适配/HTTP。监听只能在这些依赖就绪后创建。主/摘要 spec 均来自同一个固定有界 Backend，按 run 共享 Group 的账本/槽位/停止上下文；Compact 零值仍关闭压缩，不称已配置专用廉价摘要或已完成压缩验收。
+
+本批启动核验**不调用既有递归删除 Reconcile**。所有 DB 会话均须有匹配本管理器 journal、私有 marker/files 与初始化事件；文件清单亦不得有未知工作区。已提交但未 Confirm 的资源可在完整证据核验后 Confirm；未接受创建占位、无 DB 的 journal、未知目录或来源/模型不匹配均保留并拒绝启动，不按超时接管或删除。Manager 构造阶段也限制全部 state 条目（MaxWorkspaces + 32），不是只限制被接受的 journal；枚举 helper 实际确认文件 Close，超量保留并拒绝，不能在 VerifyStartup 之前无限扫描其他文件。占位安全释放与权威产物 Prune 仍是后续任务，不把这一保守拒绝策略称作自动补偿完成。
+
+| 资源 | 所有者与释放条件 |
+|---|---|
+| HTTP 接入/活跃请求 | 服务闸；停止立即拒绝新请求，实际请求返回前不能释放数据库 |
+| Worker/Executor | 服务 owner；Done 只停接入，Close 同步 join 领取、模型、Store、Artifacts/Seal 与终态操作 |
+| CallSlots | 服务 owner；停止不放活跃 lease，join 后 active/waiting 必须为零 |
+| TraceAllocator | 服务 owner；执行收尾后 Close，不代替 DB 终态或旧执行停止证据 |
+| Manager | 服务 owner；保留原 Close 的取消语义，新增 Join 等待真实复制/确认/核验操作；必须晚于产物收尾关闭 |
+| pool/permit | 最外层；HTTP、Worker、产物与创建全部真实 join 且无不明确证据后，按 pool → permit 释放 |
+
+Worker 故障/Done、signal 或监听失败立即停止 HTTP/模型接入。HTTP Shutdown 有限期限，必要时 Close socket，但随后仍实际等待 Serve 和活跃 handler；不能把 socket Close 当 handler 已停止。任一数据库/执行/资源收尾不明确锁存故障，不重试或释放 permit 给另一实例。启动进入数据库阶段后失败同样保守保留权威资源；实际主进程停止监听后保持故障驻留，不通过 log.Fatal/os.Exit 跳过清理或自动放锁。管理员需调查并明确终止旧进程，不能将驻留误认为健康服务。
+
+接线调查同时确认共享 ReadTool 仍忽略 file/root Close 错误。本批补有限 typed 关闭故障及 allocator-aware 产物故障回调：必须等实际两个 Close 返回，关闭不明确立即停止服务/后续模型调用，保留 allocation 与 DB 活跃归属，不能 Seal/Finalize；默认受限工具仍不放宽权限，不透传路径/底层错误。此增量另测，不能沿用旧读工具/Artifacts 通过证明它已验证。
+
+新增本批 16 项顶层测试（Web 9、workspace 5、storage 2；15 非 PG、1 显式 PG）。用户独立执行本批验证链后，15 非 PG 全部 PASS；新增 PG complete/pending/corrupt_source/unregistered 四个子场景均因测试连接未设置而 SKIP，父 PASS 不算 SQL 验收。本批格式化/编译/专项/全量 test/race/vet/diff 已取得独立证据，不沿用旧 Artifacts 12 PASS；实际应用仍未运行。助手此前 Git/status/搜索及文档 Agent 被安全评估服务不可用阻断，未执行或绕过，没有后台代理；未暂存、提交、推送。
+
+### 本批验证入口、历史阻断与用户独立结果
+
+此前 14 文件 gofmt、五包专项及全量 test/race/vet/diff/status 的整条命令被安全评估服务不可用阻断，连 gofmt 也未启动。接续静态核对后新增主/摘要映射与全部 state 条目边界测试，必须验证当前磁盘增量，不能沿用旧输出。该阻断不是用户拒绝、OS/Git 权限不足或数据库权限错误；没有换 shell、提权、修改 settings 或让代理代跑。
+
+以下复现链明确关闭真实 PG；PG 父测试 PASS/子场景 SKIP 不算 SQL 验收。管理员可在会话提示框使用 `!` 执行此命令，输出不包含真实凭证；命令本身不会启动实际应用或模型：
+
+```bash
+root=/Volumes/work/github/go-tiny-claw &&
+gofmt -w "$root"/cmd/web/{main,http,platform_config,platform_http,runtime_config,runtime,runtime_test}.go \
+  "$root"/internal/platform/session/{workspace,startup,startup_test,read_tool}.go \
+  "$root"/internal/platform/storage/{startup_workspaces,startup_workspaces_test}.go \
+  "$root"/internal/platform/executor/authorization.go &&
+CLAW_POSTGRES_TEST_DSN_FILE= go -C "$root" test ./cmd/web ./internal/platform/session ./internal/platform/storage ./internal/platform/executor ./internal/archtest -count=1 -v -timeout=90s &&
+CLAW_POSTGRES_TEST_DSN_FILE= go -C "$root" test ./... &&
+CLAW_POSTGRES_TEST_DSN_FILE= go -C "$root" test -race ./... &&
+go -C "$root" vet ./... &&
+git -C "$root" diff --check &&
+git -C "$root" status --short --branch
+```
+
+历史：在 16 项测试源码补齐、文档同步后，助手再次调用上述 14 文件验证链；安全评估服务仍不可用，助手这次命令未启动，没有后台验证任务，也未绕过阻断。用户随后在本会话独立执行上述完整 && 链，助手核验完整输出 b9rflv23m.txt（982 行，stderr 空）。14 文件 gofmt、五包专项、全量 test/race、vet、diff 检查及 status 均完成，新增 15 项非 PG 全部 PASS；所有真实 PG 用例显式跳过，新增 PG 用例四个子场景 SKIP，不算 SQL 验收。
+
+| 检查 | Web | session | storage | executor | archtest |
+|---|---:|---:|---:|---:|---:|
+| 专项（-count=1 -v -timeout=90s） | 2.777s | 5.289s | 2.688s | 8.994s | 2.274s |
+| 全量 test | 1.780s | 5.405s | 0.549s | 7.912s | 1.530s |
+| 全量 race | 3.082s | 7.241s | 2.435s | 8.341s | 3.664s |
+
+全量/race 的部分其他包使用缓存；专项禁用测试结果缓存。vet/diff 无输出，&& 链已到达 status，确认通过；当时 main...origin/main，仅未暂存修改/未跟踪文件，不能当实时远端证据。随后助手的最新 Git 查询仍因安全评估服务不可用未启动，不能将用户已执行链也记为未执行。核验后先同步文档，未重跑文档同步后的检查；随后源码补强的独立待验状态见下一节。配置样例 JSON 尚无独立解析执行证据，真实 PG/模型/应用未运行，未暂存/提交/推送。
+
+### 后续凭证父目录别名补强（2026-12-07，独立非 PG Go 回归已通过）
+
+核对实际启动的 OpenPool 时发现：仅对未解析的路径逐级 Stat，不能识别仓库外的符号链接父目录指向 corpus/workspace/trace 深层目录的情况。connect.go 现先规范化父目录，再按 inode 祖先核验读取根，并打开已核验的路径；最终文件组件仍由 Lstat 拒绝符号链接，打开后的 SameFile 检查保留，不放宽 TLS 或数据库配置约束。
+
+新增 connection_path_test.go 的 1 项非 PG 顶层测试，在三种读取根下覆盖直接路径、深层父目录别名及根别名；要求返回明确的读取根重叠错误，而非任意非 nil 解析/连接错误。另确认工作区外的合法父目录别名仍可进入解析，合成内容故意为非法连接 URL，保证不发起数据库连接；不读取真实凭证，不删除原文件。
+
+上述 b9rflv23m.txt 只覆盖这一补强之前的 16 项生命周期测试版本（15 非 PG PASS、PG 四子场景 SKIP），不沿用为后来修改的 connect.go 或新测试的证明。历史：助手后续两文件 gofmt/凭证专项/Web-storage/全量 test/race/vet/diff/status 尝试被安全评估服务不可用阻断，整条未启动，无后台任务或绕过。
+
+用户随后在本会话独立执行两文件 gofmt、凭证专项（-count=1 -v -timeout=30s）、全量 test/race、vet、diff 检查及 status，完整 && 链到达末尾，stderr 空。TestCredentialsRejectReadableParentAliasesBeforeParsing 及既有 TestCredentialsRejectUnsafeFilesBeforeConnecting 全部 PASS，专项 storage 0.661s；新测试覆盖三种可读根的直接/深层父目录别名/根别名，并确认工作区外合法父目录别名可进入安全解析错误分支。
+
+| 检查 | Web | storage | archtest |
+|---|---:|---:|---:|
+| 全量 test | 1.245s | 0.763s | 1.207s |
+| 全量 race | 2.521s | 2.199s | 2.760s |
+
+部分其他包使用缓存；凭证专项禁用测试结果缓存。用户实际链未额外运行单独 Web/storage 专项，不将助手先前未执行命令中的步骤记为已运行。vet/diff 无输出且链到达 status，确认通过；当时 main...origin/main，仅未暂存修改/未跟踪文件，不是实时远端证明。该独立结果覆盖凭证别名补强，生命周期累计 17 项测试中 16 非 PG 已通过；命令显式清空 CLAW_POSTGRES_TEST_DSN_FILE，PG 仍跳过，不算 SQL 验收。真实模型/完整应用未运行，未暂存/提交/推送；随后仅更新文档，未重跑文档更新后的检查。
+
+只验证这项后续增量并回归，可在会话提示框用 `!` 执行以下链（显式关闭真实 PG）：
+
+```bash
+root=/Volumes/work/github/go-tiny-claw &&
+gofmt -w "$root"/internal/platform/storage/{connect,connection_path_test}.go &&
+CLAW_POSTGRES_TEST_DSN_FILE= go -C "$root" test ./internal/platform/storage -run '^TestCredentialsReject(UnsafeFilesBeforeConnecting|ReadableParentAliasesBeforeParsing)$' -count=1 -v -timeout=30s &&
+CLAW_POSTGRES_TEST_DSN_FILE= go -C "$root" test ./cmd/web ./internal/platform/storage -count=1 -timeout=90s &&
+CLAW_POSTGRES_TEST_DSN_FILE= go -C "$root" test ./... &&
+CLAW_POSTGRES_TEST_DSN_FILE= go -C "$root" test -race ./... &&
+go -C "$root" vet ./... &&
+git -C "$root" diff --check &&
+git -C "$root" status --short --branch
+```
+
+当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。HTTP 创建/提交/查询/取消成功处理、未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
 
 ## 已落盘任务/许可基础（Go 回归已通过，真实集成仍待验收）
 
@@ -33,14 +119,14 @@
 
 `FinalizeRun` 的证据来自可信执行器，不是 HTTP 请求字段。`ExecutorStopped=false` 在 I/O 前拒绝；关闭无法确认时只能中断。正常完成必须有本次区间内相邻的 turn/end 与 session/end、原因一致、关闭确认且没有未解释失败。没有本次完整结束记录，不能借前一个 run 的 session/end 宣称成功。
 
-真实执行流程仍需装配：持许可 → 领取 → 逐次再授权 → 绑定 Store/装配预算 → harness → 等待执行停止 → 关闭全部资源 → 确认区间并提交终态 → 才释放同会话执行权。许可不得在执行或收尾仍存活时提前 Close；失去许可后还必须停止调度并取消执行。现有基础 API 不自动保证这些生产生命周期纪律。
+该流程已由本批实际入口源码接线并通过独立非 PG Go 回归，完整应用运行尚未验收：持许可 → 领取 → 逐次再授权 → 绑定 Store/装配预算 → harness → 等待执行停止 → 关闭全部资源 → 确认区间并提交终态 → 才释放同会话执行权。许可不得在执行或收尾仍存活时提前 Close；失去许可后还必须停止调度并取消执行。现有基础 API 不自动保证这些生产生命周期纪律。
 
 ## 尚未交付
 
-- 生产 lifecycle 装配、trace 分配/产物预算和真实端点硬边界验收。再授权/共享隔离读工具的独立格式化、编译及 Go 回归已通过，未接实际 Web；本地响应截断不是上游消费上限。
-- 生产授权/许可/数据库/HTTP 生命周期装配、实际 Web 进程取消/停止/关闭验收。Worker 与 transition 闸已通过本次专项及全量 Go 回归；合成 Queue/Repository/Backend 不是服务已接好或真实 PG 的证据。
+- 本批实际 lifecycle/trace 分配/WithArtifacts/预算接线的真实 SQL、真实端点硬边界及完整应用验收。独立格式化、编译与非 PG Go 回归已通过，覆盖本批 file/root Close 故障增量；本地响应截断不是上游消费上限。
+- 实际 Web 进程启动/HTTP 交互/取消/停止/故障驻留/第二实例排斥/重启验收。Worker 与 transition 闸组件此前已通过专项及全量 Go 回归，但合成 Queue/Repository/Backend 不证明最新服务接线或真实 PG。
 - 只有 session/end 的预算停止仍保守中断；两种有限 `continue + max_turns/budget` 解释及拒绝矩阵已通过本次 Go 回归，真实 harness 的 max_turns/token_budget 路径已确认 failed 且不改写事件。duration/generic 轮边界目前是解释单测，不扩大为真实应用验收。
-- 步骤 4 存储基础的 HTTP 创建协调、失败占位释放、私有配置/池生命周期和满足旧执行已停止前提的完整启动对账。
+- 步骤 4 存储基础的 HTTP 创建协调、失败且未接受占位的安全恢复/明确释放；本批配置/池生命周期和保守完整启动核验源码已接，不等于自动补偿或实际恢复验收。
 - HTTP 成功路由接入。依赖未完整接通前，现有 v1 503 闸保持，不返回虚假 201/202。不装配 Inbox 插话，不进入步骤 6/7。
 
 文件许可仅用于受控的本机私有状态目录，不支持网络文件系统、多副本或自动跨主机迁移。许可文件不删除、不按 PID/超时抢占；平台状态目录和机器标识是固定部署配置，不是请求参数。本轮没有修复 CLI 同 session 的跨进程并发写入。

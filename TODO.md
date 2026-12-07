@@ -11,7 +11,7 @@
 - [x] 阶段 5：多 agent 协作
 - [x] 阶段 6：评估体系
 - [x] 阶段 7：交付运维
-- [ ] 阶段 15：Web 多用户与高并发改造（用户确认步骤 4 已提交；步骤 5 基础/modelcall/Worker/再授权/TraceAllocator/通用输出已通过各批独立 Go 回归；最新平台 Artifacts 适配六文件及 12 项测试已通过用户独立 Go 回归；真实 PostgreSQL、生产 worker/HTTP lifecycle 与 Web 重启未完成，503 保持）
+- [ ] 阶段 15：Web 多用户与高并发改造（用户确认步骤 4 已提交；步骤 5 各批组件及 Artifacts 12 项已通过独立 Go 回归；最新实际服务生命周期已接线并通过用户独立格式化/专项/全量 test/race/vet/diff/status，首批新增 15 非 PG PASS、PG 四子场景 SKIP；后续凭证父目录别名补强及 1 项新测试已独立通过凭证专项/全量 test/race/vet/diff/status，累计 16 非 PG PASS，真实 PG、HTTP 成功与 Web 重启未完成，503 保持）
 
 ---
 
@@ -574,9 +574,14 @@
 - [x] 用户另行完成通用输出五文件格式化、tools/harness/archtest/executor 专项及全量 test/race/vet/diff/status；助手核验 brwv1gd7f.txt，新增 9 项全部 PASS，独立覆盖静态补强；助手先前被阻断命令仍是未执行的历史，真实 PG 未开启
 - [x] 平台产物适配源码及 12 项顶层测试落盘：WithArtifacts 在当前再授权后 Prepare 新能力，Executor 接管错误/迟到回复、一次绑定并传递输出 hooks；故障停止全部本地接入/主摘要调用，本次事件区间派生 trace，实际模型/Store 关闭及写入 join 后才 Seal，再 Finalize；含 foreign/reused/绑定前故障拒绝，未代表验证通过
 - [x] 用户完成本批六文件 gofmt、executor/session/archtest 专项和全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS（含绑定前故障子场景），独立覆盖本批；真实 PG 显式关闭，部分其他包缓存，不算实际 Web/生产 lifecycle 验收
-- [ ] 在实际服务装配 allocator/WithArtifacts 入口、权威终态清理及授权引用取回；旧 TraceDir 兼容入口仍无 allocator 字节保证，整个 session 的通用 Span 不等于本 run 指标
-- [ ] 生产 worker/harness/绑定 Store/再授权适配与 trace 分配/产物预算装配，取消追赶和许可丢失停止服务；不能提前释放许可或同会话执行权
-- [ ] 步骤 4 创建协调/失败占位释放/配置/池生命周期/完整启动对账接入；新任务与幂等重放逐次验证当前语料权限
+- [x] 实际服务生命周期源码落盘：固定 runtime/permit/pool/版本检查/已知代次恢复、有限完整 DB 来源清单与保守工作区核验、allocator/WithArtifacts/Worker、最后监听 HTTP；主/摘要固定有界 Backend，压缩仍关闭。源码落盘不等于编译/验收
+- [x] 关闭协议及 16 项顶层测试源码落盘：停接入/socket 后实际 join handler/Worker/CallSlots/TraceAllocator/Manager，全部确认才 pool→permit；不明确驻留、不自动放锁；Manager 构造也限制全部 state 条目、不删除未知证据
+- [x] 用户独立完成本批 14 文件 gofmt/编译/五包专项/全量 test/race/vet/diff/status；助手核验 b9rflv23m.txt，新增 15 非 PG PASS、PG 四子场景 SKIP，不算 SQL 验收。助手此前命令及文档 Agent 被安全评估服务不可用阻断是历史，不沿用旧 Artifacts 12 PASS
+- [x] 后续 OpenPool 凭证父目录别名隔离补强及 1 项非 PG 测试源码落盘：规范化父目录后按 inode 祖先拒绝 corpus/workspace/trace 深层别名，打开已核验路径；不读真实凭证，不连接数据库
+- [x] 用户独立完成后续 connect.go/connection_path_test.go 两文件 gofmt/凭证专项/全量 test/race/vet/diff/status，完整链通过、新加 1 项 PASS；专项 storage 0.661s，全量/race storage 0.763s/2.199s，部分其他包缓存。不沿用首批 b9rflv23m.txt，累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭；助手先前阻断是历史，不算 SQL 或完整应用验收
+- [ ] 实际 cmd/web 启动/HTTP 交互/取消/故障驻留/第二实例排斥/重启验收；Worker 可能领取既有 queued，未经授权不运行真实任务库/模型
+- [ ] 权威终态清理及授权引用取回；旧 TraceDir 兼容入口仍无 allocator 字节保证，整个 session 的通用 Span 不等于本 run 指标
+- [ ] 步骤 4 HTTP 创建协调/失败且未接受占位安全恢复与明确释放；本批只读清单核验拒绝 pending，不按超时接管/删除。新任务与幂等重放须逐次验证当前语料权限
 - [ ] HTTP 持久接收成功 202/查询/取消接入；当前 v1 503 成功闸保持
 - [x] 用户执行 mod tidy 与平台 gofmt，取得全部包编译输出；不再把依赖解析标为未执行
 - [x] 用户完成许可夹具格式化、scheduler 专项、全量 test/race/vet/diff/status；旧基础修复已验证，不覆盖随后新增的预算/槽位代码
@@ -613,6 +618,8 @@
 **最新证据与停点补充**：用户随后完成含 OpenAI 后端/控制层增量的 modelcall 全部 21 项测试及全量 test/race/vet/diff/status，完整链成功、stderr 空；专项 1.066s，全量 modelcall/archtest 1.186s/0.618s，race 2.391s/1.623s，部分其他包缓存。之前的“后端待验证”是历史时点，不是当前状态。其后新增 executor/Store tracker/PG 适配、ExecutionStatus 及预算终态映射，助手验证尝试未执行；用户随后实际完成 gofmt、executor 初版 14 项、run/storage 非数据库专项及全量 test/race/vet/diff/status，完整链通过、stderr 空。所有 PG 用例因 CLAW_POSTGRES_TEST_DSN_FILE 未设置而跳过。之后仅在平台落盘 continue + max_turns/budget 的有限解释及真实 harness/拒绝矩阵测试；格式化/回归再次因自动安全评估服务不可用未执行，增量不沿用初版通过结果。只有 session/end 的预算停止仍保守中断，不伪造事件。详细范围及复现入口统一见 [步骤 5 中央记录](docs/web-durable-runs.md)。当前未接完整 worker/可信授权生产 hook，503 闸保持，未暂存提交推送。
 
 **当前最新停点（2026-12-07）**：用户已格式化轮边界/Worker 七文件并完成三包专项、全量 test/race/vet/diff/status，覆盖 executor 26 项（含 Worker 11 项及 transition 闸）与 Completion 拒绝矩阵，全部通过；专项 executor/run/storage 为 1.834s/1.071s/0.671s，race 为 2.266s/2.929s/3.399s，部分其他包缓存。PG 明确未配置而跳过。此后落盘 DB 来源再授权、Manager ready/当前 grant 检查、Catalog 并发管理员授权更新、共享隔离读工具、私有空 trace 目录选择及 15 项测试；助手这批命令被服务不可用阻断后，用户另行完成 12 文件 gofmt、四包专项及全量 test/race/vet/diff/status，完整链通过（新增 14 PASS、1 PG SKIP）。随后新增 TraceAllocator/Manager 单个绑定及 12 项测试，提供持久资源预留、有界独占写入和权威终态后的保留清理；助手本批验证尝试被安全评估服务不可用阻断，未执行；用户随后另行完成三文件格式化、三包专项及全量 test/race/vet/diff/status，助手核验完整输出，新增 12 项测试全部 PASS。此后按设计约束 §9.3 落盘通用 TraceOutput/SpillOutput 入口及 9 项测试，助手格式化/专项/全量验证尝试仍被服务不可用阻断，未执行；用户随后另行完成五文件格式化、四包专项及全量 test/race/vet/diff/status，助手核验 brwv1gd7f.txt，新增 9 项全部 PASS，覆盖静态补强，真实 PG 未开启；此前被阻断属于助手历史尝试。这批确有既有 harness/tools 内核差异，但不改事件/Store/CLI 默认或文件集合。此后 Artifacts/WithArtifacts/Executor opt-in 接入及 12 项顶层测试已落盘，真实传递输出 hooks，写入 fault 停服务，本次事件区间派生 trace，实际模型/Store 关闭及产物 join 后 Seal，再 Finalize；包含绑定前故障拒绝。用户随后独立完成六文件格式化、三包专项及全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS，包含绑定前故障子场景。此前助手被阻断是历史，本批结果独立，不沿用上一批 9 PASS；真实 PG 显式关闭，部分其他包缓存。旧 TraceDir 兼容路径仍无分配器字节保证，实际 cmd/web/HTTP/DB/permit/Worker lifecycle、权威清理和授权取回未装配，503 保持，真实 PG/Web 重启未验收，步骤 5 未完成，未暂存提交推送。详见中央记录。
+
+**实际生命周期最新停点（2026-12-07）**：本批实际 runtime/permit/pool/保守完整启动核验/allocator-aware Worker/HTTP 停接入与真实 join 源码已落盘；用户随后独立完成 14 文件 gofmt、五包专项、全量 test/race/vet/diff/status，助手核验完整输出 b9rflv23m.txt，全部检查通过。新增 16 项测试（Web 9、workspace 5、storage 2）中 15 项非 PG PASS，新增 PG 四个子场景 SKIP，不是 16 PASS，不算 SQL 验收；部分其他包缓存。主/摘要共享固定有界 Backend、压缩默认关闭；Manager 构造也限制全部 state 条目并保留未知证据。助手此前命令及文档 Agent 被安全评估服务不可用阻断仍保留为历史，没有后台代理/验证任务；本次结果独立，不沿用旧 Artifacts 12 PASS。用户输出当时 main...origin/main、无暂存条目，助手随后最新 Git 查询仍未启动，不是实时远端证明。此后凭证父目录别名补强两文件及 1 项新测试也已由用户独立完成 gofmt、凭证专项及全量 test/race/vet/diff/status，完整链通过；专项 storage 0.661s，全量 Web/storage/archtest 1.245s/0.763s/1.207s，race 2.521s/2.199s/2.760s，部分其他包缓存。累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭，不沿用首批记录；最新用户输出仍 main...origin/main、无暂存条目，不是实时远端证明。九份文档随后同步结果，未重跑文档同步后的检查。HTTP 成功、占位安全释放/恢复、Prune/授权取回、生产认证和真实 PG/应用重启仍未完成，503 保持，步骤 5 未完成，未暂存提交推送。复现命令及耗时见[中央记录](docs/web-durable-runs.md)，实际应用与模型未运行。
 
 ---
 

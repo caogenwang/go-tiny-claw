@@ -8,5 +8,33 @@
   "local_principals": [
     {"tenant_id": "demo_tenant_a", "user_id": "demo_user_a"},
     {"tenant_id": "demo_tenant_b", "user_id": "demo_user_b"}
-  ]
+  ],
+  "runtime": {
+    "deployment_id": "local_demo",
+    "machine_id": "admin_fixed_local_machine",
+    "dsn_file": "/absolute/private/runtime-connection-file",
+    "schema": "claw",
+    "trace_root": "/absolute/path/outside-agent/traces",
+    "concurrency": 2,
+    "per_tenant_executors": 1,
+    "global_calls": 2,
+    "per_tenant_calls": 1,
+    "max_call_waiters": 4,
+    "per_tenant_waiters": 2,
+    "call_wait_seconds": 5,
+    "max_calls": 32,
+    "session_token_ceiling": 1000000,
+    "thinking": false,
+    "model": {
+      "base_url": "https://example.invalid/v1",
+      "name": "ADMIN_VERIFIED_MODEL",
+      "api_key_file": "/absolute/private/model-key-file",
+      "bounds_verified": false,
+      "input_token_ceiling": 32768,
+      "output_limit": 4096,
+      "timeout_seconds": 30,
+      "max_request_bytes": 1048576,
+      "max_response_bytes": 2097152
+    }
+  }
 }

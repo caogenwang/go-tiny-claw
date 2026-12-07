@@ -391,21 +391,35 @@ type webShutdown interface{ shutdown(context.Context) error }
 func runWebServer(ctx context.Context, srv *http.Server, listener net.Listener, c webShutdown) error {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
+	var stopped <-chan struct{}
+	if lifecycle, ok := c.(interface{ shutdownDone() <-chan struct{} }); ok {
+		stopped = lifecycle.shutdownDone()
+	}
 	var serveErr error
+	consumed := false
 	select {
 	case serveErr = <-served:
+		consumed = true
 	case <-ctx.Done():
+	case <-stopped:
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	chatErr := c.shutdown(shutdownCtx)
 	httpErr := srv.Shutdown(shutdownCtx)
 	if httpErr != nil {
-		// Force remaining sockets closed on timeout; do not silently claim graceful shutdown.
+		// Socket closure is not handler/worker/resource join evidence.
 		httpErr = errors.Join(httpErr, srv.Close())
+	}
+	if !consumed {
+		serveErr = <-served // Actually join Serve, including normal cancellation.
 	}
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil
 	}
-	return errors.Join(serveErr, chatErr, httpErr)
+	err := errors.Join(serveErr, chatErr, httpErr)
+	if lifecycle, ok := c.(interface{ join(error) error }); ok {
+		return lifecycle.join(err) // Unbounded actual join, then pool -> permit.
+	}
+	return err
 }

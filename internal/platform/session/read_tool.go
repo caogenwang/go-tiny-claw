@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 
@@ -13,23 +14,44 @@ import (
 
 const MaxReadBytes = 8 << 20
 
+var ErrReadCloseUnconfirmed = errors.New("workspace read resource closure unconfirmed")
+
 // ReadTool is the shared Web-only confined reader. The CLI tool supplies only
 // definition/metadata; its Execute is never delegated to or exposed as a field.
 // Host writers are outside this boundary; this is not an OS sandbox.
 type ReadTool struct {
 	definition *tools.ReadFileTool
 	workDir    string
+	closeFault func(error)
+	closeFile  func(*os.File) error // Private, actual-close test seam.
+	closeRoot  func(*os.Root) error
 }
 
 func NewReadTool(workDir string) *ReadTool {
 	return &ReadTool{definition: tools.NewReadFileTool(workDir), workDir: workDir}
 }
+
+// NewReadToolWithCloseFault preserves confinement and additionally stops the
+// platform on unconfirmed file/root closure, before another model call can start.
+func NewReadToolWithCloseFault(workDir string, fault func(error)) *ReadTool {
+	t := NewReadTool(workDir)
+	t.closeFault = fault
+	return t
+}
+
 func (t *ReadTool) Name() string                      { return t.definition.Name() }
 func (t *ReadTool) Definition() schema.ToolDefinition { return t.definition.Definition() }
 func (t *ReadTool) Spec() tools.ToolSpec              { return t.definition.Spec() }
 func (t *ReadTool) Meta() schema.ToolMeta             { return t.definition.Meta() }
 
-func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
+func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage) (output string, resultErr error) {
+	unconfirmed := func() {
+		output = ""
+		resultErr = errors.Join(resultErr, errkind.Wrap(errkind.Internal, ErrReadCloseUnconfirmed))
+		if t.closeFault != nil {
+			t.closeFault(ErrReadCloseUnconfirmed)
+		}
+	}
 	var args struct {
 		Path  string `json:"path"`
 		Start int    `json:"start_line"`
@@ -45,12 +67,28 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage) (string, er
 	if err != nil {
 		return "", errkind.Wrap(errkind.Denied, ErrUnsafePath)
 	}
-	defer root.Close()
+	defer func() {
+		close := t.closeRoot
+		if close == nil {
+			close = func(r *os.Root) error { return r.Close() }
+		}
+		if close(root) != nil {
+			unconfirmed()
+		}
+	}()
 	file, err := OpenRegularRead(root, args.Path)
 	if err != nil {
 		return "", errkind.Wrap(errkind.Denied, ErrUnsafePath)
 	}
-	defer file.Close()
+	defer func() {
+		close := t.closeFile
+		if close == nil {
+			close = func(f *os.File) error { return f.Close() }
+		}
+		if close(file) != nil {
+			unconfirmed()
+		}
+	}()
 	content, err := io.ReadAll(io.LimitReader(file, MaxReadBytes+1))
 	if err != nil {
 		return "", errkind.Wrap(errkind.Internal, io.ErrUnexpectedEOF)

@@ -18,10 +18,10 @@ type platformConfig struct {
 	Roots           workspace.Roots    `json:"roots"`
 	Corpora         []workspace.Corpus `json:"corpora"`
 	LocalPrincipals []auth.Principal   `json:"local_principals"`
+	Runtime         *webRuntimeConfig  `json:"runtime,omitempty"`
 }
 
-func loadPlatformConfig(name string) (platformConfig, error) {
-	var cfg platformConfig
+func loadPlatformConfig(name string) (cfg platformConfig, resultErr error) {
 	if name == "" {
 		return cfg, errors.New("missing platform configuration")
 	}
@@ -33,7 +33,15 @@ func loadPlatformConfig(name string) (platformConfig, error) {
 	if err != nil {
 		return cfg, err
 	}
-	defer f.Close()
+	defer func() {
+		if f.Close() != nil {
+			cfg, resultErr = platformConfig{}, errWebRuntimeConfig
+		}
+	}()
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(info, after) {
+		return cfg, errWebRuntimeConfig
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxRequestBytes+1))
 	if err != nil || len(raw) > maxRequestBytes || !uniqueJSON(raw) {
 		return cfg, errors.New("invalid platform JSON")
@@ -94,12 +102,16 @@ type localCredential struct {
 // Explicit local test credentials, generated once in private platform state.
 // Never logs values, never accepts an identity claimed by the HTTP caller, never
 // overwrites existing files, and stores only token hashes in the live adapter.
-func localLoginAdapter(state string, principals []auth.Principal) (func(string) (auth.Principal, bool), error) {
+func localLoginAdapter(state string, principals []auth.Principal) (login func(string) (auth.Principal, bool), resultErr error) {
 	root, err := os.OpenRoot(state)
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() {
+		if root.Close() != nil {
+			login, resultErr = nil, errWebRuntimeConfig
+		}
+	}()
 	const name = "local-login.json"
 	var credentials []localCredential
 	info, err := root.Lstat(name)
