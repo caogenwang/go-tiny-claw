@@ -1,137 +1,226 @@
 package session
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
 	"time"
 )
 
-// Log 是一份只追加的事件日志。Append 在落盘并同步成功后才返回，
-// 因此进程被杀不会丢掉已经确认的事件。
+// Log is the single-writer JSONL handle. Successful append means Write and Sync
+// both succeeded. A partial/ambiguous write poisons the handle until reopen.
 type Log struct {
-	mu   sync.Mutex
-	f    *os.File
-	seq  int64
-	path string
+	mu         sync.Mutex
+	f          *os.File
+	seq        int64
+	path       string
+	end        int64
+	readSeq    int64
+	readOffset int64
+	writeErr   error
+	closed     bool
+	closeErr   error
 }
 
-// Create 新建日志文件；已存在则清空。
+// Create preserves the CLI's explicit create/truncate behavior.
 func Create(path string) (*Log, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("创建事件日志失败: %w", err)
 	}
 	return &Log{f: f, path: path}, nil
 }
 
-// Open 打开已有日志并定位到末尾。
-// 进程在写一半时被杀会在文件尾留下半条记录，这里把它截掉：
-// 一条从未确认的残片不应该让整个会话无法读取。
+// Open discards only an unconfirmed trailing fragment; complete corrupt records
+// remain errors. Initial recovery scans once, not once per projection query.
 func Open(path string) (*Log, error) {
 	events, validEnd, err := readAll(path)
 	if err != nil {
 		return nil, err
 	}
-
-	f, err := os.OpenFile(path, os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("打开事件日志失败: %w", err)
 	}
-
 	info, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, fmt.Errorf("读取事件日志大小失败: %w", err)
+		return nil, err
 	}
 	if info.Size() != validEnd {
 		if err := f.Truncate(validEnd); err != nil {
 			f.Close()
-			return nil, fmt.Errorf("截断事件日志残留失败: %w", err)
+			return nil, err
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return nil, err
 		}
 	}
 	if _, err := f.Seek(validEnd, io.SeekStart); err != nil {
 		f.Close()
-		return nil, fmt.Errorf("定位事件日志末尾失败: %w", err)
+		return nil, err
 	}
-
-	return &Log{f: f, seq: int64(len(events)), path: path}, nil
+	return &Log{f: f, seq: int64(len(events)), path: path, end: validEnd}, nil
 }
 
-// Append 追加一条事件，返回它的序号。
 func (l *Log) Append(typ string, data any) (int64, error) {
+	return l.appendExpected(nil, typ, data)
+}
+
+func (l *Log) checkLocked() error {
+	if l.closed {
+		return ErrClosed
+	}
+	if l.writeErr != nil {
+		return l.writeErr
+	}
+	info, err := l.f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != l.end {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (l *Log) appendExpected(expected *int64, typ string, data any) (int64, error) {
+	return l.appendContext(context.Background(), expected, typ, data)
+}
+
+func (l *Log) appendContext(ctx context.Context, expected *int64, typ string, data any) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	payload, err := json.Marshal(data)
 	if err != nil {
 		return 0, fmt.Errorf("编码 %s 事件失败: %w", typ, err)
 	}
-
 	l.mu.Lock()
 	defer l.mu.Unlock()
-
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := l.checkLocked(); err != nil {
+		return 0, err
+	}
+	if expected != nil && *expected != l.seq {
+		return 0, ErrConflict
+	}
+	if l.seq == math.MaxInt64 {
+		return 0, ErrCorrupt
+	}
 	ev := Event{Seq: l.seq + 1, Type: typ, TS: time.Now().UTC(), Data: payload}
 	line, err := json.Marshal(ev)
 	if err != nil {
-		return 0, fmt.Errorf("编码事件信封失败: %w", err)
+		return 0, err
 	}
 	line = append(line, '\n')
-
-	if _, err := l.f.Write(line); err != nil {
-		return 0, fmt.Errorf("写入 %s 事件失败: %w", typ, err)
+	n, err := l.f.Write(line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		l.writeErr = fmt.Errorf("写入 %s 事件失败: %w", typ, err)
+		return 0, l.writeErr
 	}
 	if err := l.f.Sync(); err != nil {
-		return 0, fmt.Errorf("同步 %s 事件失败: %w", typ, err)
+		l.writeErr = fmt.Errorf("同步 %s 事件失败: %w", typ, err)
+		return 0, l.writeErr
 	}
-
-	l.seq = ev.Seq
+	l.seq, l.end = ev.Seq, l.end+int64(len(line))
 	return ev.Seq, nil
 }
 
-// Seq 返回已写入的事件条数。
-func (l *Log) Seq() int64 {
+// readAfter reuses a sequential byte cursor. Backward reads rewind deliberately;
+// ordinary delta reads do not re-read or decode the already consumed prefix.
+func (l *Log) readAfter(ctx context.Context, after int64, limit int) ([]Event, error) {
+	if after < 0 || limit < 1 {
+		return nil, ErrInvalidRange
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.seq
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := l.checkLocked(); err != nil {
+		return nil, err
+	}
+	if after > l.seq {
+		return nil, ErrInvalidRange
+	}
+	if after == l.seq {
+		l.readSeq, l.readOffset = l.seq, l.end
+		return nil, nil
+	}
+	seq, offset := l.readSeq, l.readOffset
+	if after < seq {
+		seq, offset = 0, 0
+	}
+	r := bufio.NewReader(io.NewSectionReader(l.f, offset, l.end-offset))
+	var result []Event
+	for seq < l.seq && len(result) < limit {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return nil, fmt.Errorf("读取已确认事件失败: %w", err)
+		}
+		var ev Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return nil, err
+		}
+		if ev.Seq != seq+1 {
+			return nil, ErrCorrupt
+		}
+		seq++
+		offset += int64(len(line))
+		if seq > after {
+			result = append(result, ev)
+		}
+	}
+	l.readSeq, l.readOffset = seq, offset
+	return result, nil
 }
 
-// Path 返回日志文件路径。
+func (l *Log) Seq() int64   { l.mu.Lock(); defer l.mu.Unlock(); return l.seq }
 func (l *Log) Path() string { return l.path }
-
-// Close 关闭日志文件。
 func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.f.Close()
+	if !l.closed {
+		l.closed = true
+		l.closeErr = l.f.Close()
+	}
+	return l.closeErr
 }
 
-// Read 读出全部完整事件。
-func Read(path string) ([]Event, error) {
-	events, _, err := readAll(path)
-	return events, err
-}
+// Read is the standalone JSONL compatibility reader, not Session's hot path.
+func Read(path string) ([]Event, error) { events, _, err := readAll(path); return events, err }
 
-// readAll 返回事件与最后一个完整事件的结束偏移。
-// 只有文件末尾没有换行的那一段被当作残片丢弃；中间出现坏行说明文件真的坏了，直接报错。
+// Only an incomplete final line is ignored; complete corrupt lines are fatal.
 func readAll(path string) ([]Event, int64, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, 0, fmt.Errorf("读取事件日志失败: %w", err)
 	}
-
-	var (
-		events []Event
-		offset int64
-	)
+	var events []Event
+	var offset int64
 	for len(raw) > 0 {
 		i := bytes.IndexByte(raw, '\n')
 		if i < 0 {
-			break // 尾部残片
+			break
 		}
 		line := raw[:i]
 		raw = raw[i+1:]
-
 		var ev Event
 		if err := json.Unmarshal(line, &ev); err != nil {
 			return nil, 0, fmt.Errorf("第 %d 条事件无法解析: %w", len(events)+1, err)
@@ -139,10 +228,8 @@ func readAll(path string) ([]Event, int64, error) {
 		if ev.Seq != int64(len(events))+1 {
 			return nil, 0, fmt.Errorf("事件序号不连续：期望 %d，实际 %d", len(events)+1, ev.Seq)
 		}
-
 		events = append(events, ev)
 		offset += int64(len(line)) + 1
 	}
-
 	return events, offset, nil
 }

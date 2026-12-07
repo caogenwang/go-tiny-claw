@@ -1,7 +1,7 @@
 # Web API 契约与平台状态语义（里程碑 A）
 
 - 日期：2026-12-06；来源：[开发方案](web-concurrency-plan.md)。
-- 状态：步骤 1 静态验证及既有全量 Go 回归通过，用户确认已提交推送；步骤 2 回归通过，用户确认已提交。步骤 3 身份/工作区/授权边界已通过专项/全量 test/race/vet，待独立提交推送，**目标 v1 成功处理、数据库、任务与安全事件尚未接入**；真实 socket 测试不等于实际进程或生产认证验收，当前边界见 [身份与私有工作区](web-identity-workspaces.md)。
+- 状态：步骤 1 静态验证及既有全量 Go 回归通过，用户确认已提交推送；步骤 2 回归通过，用户确认已提交。步骤 3 身份/工作区/授权边界已通过专项/全量 test/race/vet，用户确认已提交推送并授权进入第四步。4A 通用内核实现落盘、尚未验收，**目标 v1 成功处理、PostgreSQL、任务与安全事件尚未接入**；真实 socket 测试不等于实际进程或生产认证验收，当前边界见 [身份与私有工作区](web-identity-workspaces.md)。
 - 字段、类型、HTTP 响应与错误 code 的权威定义：[web-openapi.json](web-openapi.json)，OpenAPI 3.1。本文补充其无法仅靠 Schema 表达的事务和跨字段规则；冲突时先修订契约，不让实现另立定义。
 - [web-contract-cases.json](web-contract-cases.json) 是虚构的验收输入，不是运行记录。Go 静态检查见 `docs/web_contract_test.go`。
 - 不创建第二份手写 Postman collection、不绑定或发布工作区。本步没有登录、数据库、调度器或 SSE 实现。

@@ -215,3 +215,21 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 
 - trace 里没有 `compact` / `approval.wait` / `provider.retry` 节点（阶段 7）
 - 日志无关联 ID，并发任务的工具输出交错后无法归因（阶段 7）
+
+## Web 步骤 4A：通用内核存储演进（2026-12-06，落盘待验收）
+
+这是通用内核演进，不是业务接入；依据先行记录于 `docs/00-design-constraints.md §9.1`，说明见 `docs/web-session-storage.md`。用户已确认第三步提交推送并授权进入第四步；4A 独立验收提交后再开展 4B PostgreSQL 平台适配。
+
+| 文件 | 改动与边界 |
+|---|---|
+| `internal/session/store.go`（新增） | 绑定会话的 Head/ReadAfter/expectedSeq Append/Close；JSONL 适配，不携带身份/run/通知 |
+| `internal/session/log.go` | 顺序读游标、预期序号检查、Write/Sync 失败拒写、确认末尾与幂等关闭；不是跨进程锁 |
+| `internal/session/projection.go`（新增） | 增量元数据、2048 条/4 MiB 逻辑内容前缀缓存、失效重建、checked usage；超限完整读取回退，不缓存模型消息 |
+| `internal/session/writer.go`、`compact.go` | 通用创建/打开、句柄所有权、Events(ctx)，保留 CLI API；压缩校验原前缀，不依赖 Path |
+| `internal/harness/harness.go` | OpenSession/TraceDir 资源装配、通用 trace 读取、保留运行/用量/关闭错误 |
+| `internal/engine/loop.go` | thinking/action 用量合并的负数/溢出检查；累计 MaxTokens 语义不变 |
+| `internal/archtest/kernel_files.txt` | 显式纳入两个新增通用文件；不放宽消息单一真相、事件/错误闭集、业务禁入测试 |
+| 新增 session/harness Store 测试与 engine usage 测试 | 契约、失败与缓存重建、读取计数、压缩/续跑、无 Path 装配及并发回归；首次内核专项通过，修复版待重验 |
+| `cmd/web/chat_test.go` | 2026-12-07 适配幂等关闭：Store 边界实际关闭错误注入，检查错误合并、重复关闭保留错误和资源不可继续使用；保留取消/退出回归 |
+
+**验证记录**：用户在本会话执行首次 gofmt 与内核四包专项成功（session/harness/engine/archtest 为 0.946s/0.823s/2.061s/1.563s）。首次全量 test 失败于 Web 关闭断言：新 ErrClosed 未保留 os.ErrClosed 分类，以及旧测试用重复 Close 模拟失败。修复已落盘，ErrClosed 兼容原分类并用 Store 注入真实关闭错误；修复版格式化与回归尝试仍被权限服务阻断。首次链在全量失败处停止，race/vet/diff/Git 查询没有执行，4A 未验收或提交推送。没有实际应用成功证据。JSONL 普通文件 Write/Sync 不承诺阻塞磁盘的硬期限；远程 Store 适配器须限定操作时间。PostgreSQL 事务/连续 seq/run 区间及真实恢复一致性属于 4B，不能以测试 fixture 或内核变更代替验收。

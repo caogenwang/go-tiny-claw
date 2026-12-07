@@ -21,6 +21,8 @@ internal/session/compact.go
 internal/session/derive.go
 internal/session/event.go
 internal/session/log.go
+internal/session/projection.go
+internal/session/store.go
 internal/session/writer.go
 internal/tools/bash.go
 internal/tools/edit_file.go

@@ -108,7 +108,7 @@ func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, polic
 	if counter == nil {
 		counter = EstimateTokens
 	}
-	events, err := Read(s.log.Path())
+	events, err := s.Events(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -149,12 +149,21 @@ func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, polic
 		}
 	}
 
-	if err := s.append(TypeContextCompacted, ContextCompacted{
+	// The summary/decision was made against this exact committed prefix.
+	// Do not apply it silently to a different history if another writer won.
+	var prefix int64
+	if len(events) > 0 {
+		prefix = events[len(events)-1].Seq
+	}
+	s.mu.Lock()
+	err = s.appendAtLocked(TypeContextCompacted, ContextCompacted{
 		BeforeTokens: before,
 		AfterTokens:  counter(after),
 		Dropped:      dropped,
 		Summary:      summary,
-	}); err != nil {
+	}, &prefix)
+	s.mu.Unlock()
+	if err != nil {
 		return nil, false, err
 	}
 	return after, true, nil

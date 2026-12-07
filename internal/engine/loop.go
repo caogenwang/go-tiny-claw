@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -320,7 +321,10 @@ func (e *AgentEngine) runTurn(
 		if thinkErr != nil {
 			return false, e.failTurn(ctx, sess, turn, session.PhaseThinking, thinkErr)
 		}
-		thinkingUsage = thinkResp.Usage
+		thinkingUsage, err = mergeUsage(nil, thinkResp.Usage)
+		if err != nil {
+			return false, e.failTurn(ctx, sess, turn, session.PhaseThinking, err)
+		}
 		if thinkResp.Content != "" {
 			// 思考内容同样进入下一轮请求，因此要单独落一条事件；
 			// 用量统一记在行动消息上，避免同一次调用被算两次。
@@ -366,8 +370,9 @@ func (e *AgentEngine) runTurn(
 			return false, e.failTurn(ctx, sess, turn, session.PhaseAction, genErr)
 		}
 	}
-	if thinkingUsage != nil {
-		actionResp.Usage = mergeUsage(actionResp.Usage, thinkingUsage)
+	actionResp.Usage, err = mergeUsage(actionResp.Usage, thinkingUsage)
+	if err != nil {
+		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, err)
 	}
 
 	if err := sess.AppendAssistantMessage(*actionResp, session.PhaseAction); err != nil {
@@ -648,17 +653,25 @@ func (e *AgentEngine) endTurn(sess *session.Session, turn int, reason string) er
 }
 
 // mergeUsage 把思考与行动的用量合并到一条记录上。
-func mergeUsage(a, b *schema.Usage) *schema.Usage {
-	if a == nil {
-		return b
+func mergeUsage(a, b *schema.Usage) (*schema.Usage, error) {
+	if a == nil && b == nil {
+		return nil, nil
 	}
-	if b == nil {
-		return a
+	var total schema.Usage
+	for _, u := range []*schema.Usage{a, b} {
+		if u == nil {
+			continue
+		}
+		if u.PromptTokens < 0 || u.CompletionTokens < 0 || u.PromptTokens > math.MaxInt-total.PromptTokens || u.CompletionTokens > math.MaxInt-total.CompletionTokens {
+			return nil, errors.New("模型用量为负数或溢出")
+		}
+		total.PromptTokens += u.PromptTokens
+		total.CompletionTokens += u.CompletionTokens
 	}
-	return &schema.Usage{
-		PromptTokens:     a.PromptTokens + b.PromptTokens,
-		CompletionTokens: a.CompletionTokens + b.CompletionTokens,
+	if total.CompletionTokens > math.MaxInt-total.PromptTokens {
+		return nil, errors.New("模型总 token 用量溢出")
 	}
+	return &total, nil
 }
 
 // subagentSystemPrompt 是子智能体的系统提示：严厉要求它用工具探索，不许凭空捏造。

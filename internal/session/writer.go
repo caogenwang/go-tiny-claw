@@ -1,25 +1,34 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
-// Session 是一次任务的写入句柄。
-// 它不持有对话历史：需要消息时从日志派生，因此内存里不会出现第二份真相。
+// Session owns a Store and a bounded, disposable event-prefix projection.
+// Model messages are always constructed by DeriveMessages, never cached here.
 type Session struct {
 	ID      string
 	WorkDir string
 	Model   string
 
-	log *Log
+	mu         sync.Mutex
+	store      Store
+	seq        int64
+	projection projection
+	valid      bool
+	appendErr  error
+	closed     bool
+	closeErr   error
 }
 
 // Start 新建会话并在文件里写下 session/start。
@@ -27,44 +36,20 @@ func Start(path, id, workDir, model string) (*Session, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("创建会话目录失败: %w", err)
 	}
-	l, err := Create(path)
+	f, err := CreateFileStore(path)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{ID: id, WorkDir: workDir, Model: model, log: l}
-	if err := s.append(TypeSessionStart, SessionStart{
-		ID:            id,
-		WorkDir:       workDir,
-		Model:         model,
-		FormatVersion: FormatVersion,
-	}); err != nil {
-		l.Close()
-		return nil, err
-	}
-	return s, nil
+	return StartWithStore(context.Background(), f, id, workDir, model)
 }
 
 // Resume 打开已有会话，保留此前写下的全部事件。
 func Resume(path string) (*Session, error) {
-	events, err := Read(path)
+	f, err := OpenFileStore(path)
 	if err != nil {
 		return nil, err
 	}
-	if len(events) == 0 || events[0].Type != TypeSessionStart {
-		return nil, fmt.Errorf("会话 %s 缺少 session/start 事件", path)
-	}
-	var start SessionStart
-	if err := events[0].Decode(&start); err != nil {
-		return nil, err
-	}
-	if start.FormatVersion != FormatVersion {
-		return nil, fmt.Errorf("会话格式版本 %d 与当前版本 %d 不兼容", start.FormatVersion, FormatVersion)
-	}
-	l, err := Open(path)
-	if err != nil {
-		return nil, err
-	}
-	return &Session{ID: start.ID, WorkDir: start.WorkDir, Model: start.Model, log: l}, nil
+	return OpenWithStore(context.Background(), f)
 }
 
 // OpenOrStart 有日志就续跑，没有就新建。第二个返回值表示是否续跑。
@@ -82,47 +67,141 @@ func OpenOrStart(path, id, workDir, model string) (*Session, bool, error) {
 	}
 }
 
-// Path 返回会话日志路径。
-func (s *Session) Path() string { return s.log.Path() }
+// StartWithStore takes ownership, including closing the Store on failure.
+// The bound stream must be empty. It does not create a platform resource.
+func StartWithStore(ctx context.Context, store Store, id, workDir, model string) (*Session, error) {
+	if store == nil {
+		return nil, errors.New("缺少事件存储")
+	}
+	fail := func(err error) (*Session, error) { return nil, errors.Join(err, store.Close()) }
+	head, err := store.Head(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if head != 0 {
+		return fail(ErrConflict)
+	}
+	seq, err := store.Append(ctx, 0, TypeSessionStart, SessionStart{
+		ID: id, WorkDir: workDir, Model: model, FormatVersion: FormatVersion,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	if seq != 1 {
+		return fail(ErrCorrupt)
+	}
+	return OpenWithStore(ctx, store)
+}
 
-// Close 关闭会话日志。
-func (s *Session) Close() error { return s.log.Close() }
+// OpenWithStore takes ownership and validates the committed prefix and format.
+func OpenWithStore(ctx context.Context, store Store) (*Session, error) {
+	if store == nil {
+		return nil, errors.New("缺少事件存储")
+	}
+	s := &Session{store: store}
+	if err := s.syncLocked(ctx); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	if s.seq == 0 {
+		return nil, errors.Join(ErrCorrupt, s.Close())
+	}
+	start := s.projection.start
+	s.ID, s.WorkDir, s.Model = start.ID, start.WorkDir, start.Model
+	return s, nil
+}
+
+// Path is a JSONL compatibility hint; non-file stores have no filesystem path.
+func (s *Session) Path() string {
+	if f, ok := s.store.(*FileStore); ok {
+		return f.Path()
+	}
+	return ""
+}
+
+// Close is idempotent, retains its error and releases all cached content.
+func (s *Session) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		s.projection = projection{}
+		s.valid = false
+		s.closeErr = s.store.Close()
+	}
+	return s.closeErr
+}
 
 func (s *Session) append(typ string, data any) error {
-	_, err := s.log.Append(typ, data)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appendLocked(typ, data)
+}
+
+func (s *Session) appendLocked(typ string, data any) error {
+	return s.appendAtLocked(typ, data, nil)
+}
+
+func (s *Session) appendAtLocked(typ string, data any, prefix *int64) error {
+	if s.closed {
+		return ErrClosed
+	}
+	if s.appendErr != nil {
+		return s.appendErr
+	}
+	ctx := context.Background() // cancellation must not silently skip final records
+	if err := s.syncLocked(ctx); err != nil {
+		s.appendErr = err
+		return err
+	}
+	expected := s.seq
+	if prefix != nil && *prefix != expected {
+		s.appendErr = ErrConflict
+		return ErrConflict
+	}
+	seq, err := s.store.Append(ctx, expected, typ, data)
+	if err == nil && (seq <= expected || seq-expected != 1) {
+		err = ErrCorrupt
+	}
+	if err == nil {
+		err = s.syncLocked(ctx)
+	}
+	if err == nil && s.seq < seq {
+		err = ErrCorrupt
+	}
+	if err != nil {
+		s.appendErr = err
+		s.invalidateLocked()
+	}
 	return err
 }
 
 // AppendSystemPrompt 记录系统提示。内容没变则不写，避免每轮重复一条同样的事件。
 func (s *Session) AppendSystemPrompt(content string) error {
-	last, err := s.LastSystemPrompt()
-	if err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if s.appendErr != nil {
+		return s.appendErr
+	}
+	if err := s.syncLocked(context.Background()); err != nil {
 		return err
 	}
-	if last == content {
+	if s.projection.prompt == content {
 		return nil
 	}
-	return s.append(TypeSystemPrompt, SystemPrompt{Content: content, Hash: Hash(content)})
+	return s.appendLocked(TypeSystemPrompt, SystemPrompt{Content: content, Hash: Hash(content)})
 }
 
 // LastSystemPrompt 返回最近一次记录的系统提示，没有则返回空串。
 func (s *Session) LastSystemPrompt() (string, error) {
-	events, err := Read(s.log.Path())
-	if err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.syncLocked(context.Background()); err != nil {
 		return "", err
 	}
-	last := ""
-	for _, ev := range events {
-		if ev.Type != TypeSystemPrompt {
-			continue
-		}
-		var d SystemPrompt
-		if err := ev.Decode(&d); err != nil {
-			return "", err
-		}
-		last = d.Content
-	}
-	return last, nil
+	return s.projection.prompt, nil
 }
 
 // AppendTurnStart 记录一轮开始。
@@ -132,24 +211,12 @@ func (s *Session) AppendTurnStart(turn int) error {
 
 // LastTurn 返回已记录的最大轮次，续跑时从它的下一轮接着编号。
 func (s *Session) LastTurn() (int, error) {
-	events, err := Read(s.log.Path())
-	if err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.syncLocked(context.Background()); err != nil {
 		return 0, err
 	}
-	last := 0
-	for _, ev := range events {
-		if ev.Type != TypeTurnStart {
-			continue
-		}
-		var d TurnStart
-		if err := ev.Decode(&d); err != nil {
-			return 0, err
-		}
-		if d.Turn > last {
-			last = d.Turn
-		}
-	}
-	return last, nil
+	return s.projection.turn, nil
 }
 
 // AppendUserMessage 记录进入模型的外部输入。
@@ -210,16 +277,18 @@ func (s *Session) AppendTurnEnd(turn int, reason string) error {
 
 // AppendSessionEnd 记录会话结束及其累计用量。
 func (s *Session) AppendSessionEnd(reason string) (Usage, error) {
-	usage, err := s.Usage()
-	if err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.syncLocked(context.Background()); err != nil {
 		return Usage{}, err
 	}
-	return usage, s.append(TypeSessionEnd, SessionEnd{Reason: reason, Usage: usage})
+	usage := s.projection.usage
+	return usage, s.appendLocked(TypeSessionEnd, SessionEnd{Reason: reason, Usage: usage})
 }
 
 // Messages 从日志派生模型输入。
 func (s *Session) Messages(opts DeriveOptions) ([]schema.Message, error) {
-	events, err := Read(s.log.Path())
+	events, err := s.Events(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -228,11 +297,12 @@ func (s *Session) Messages(opts DeriveOptions) ([]schema.Message, error) {
 
 // Usage 累加全部模型调用的用量。这是 I8 的投影：指标只从事件算，不另存计数器。
 func (s *Session) Usage() (Usage, error) {
-	events, err := Read(s.log.Path())
-	if err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.syncLocked(context.Background()); err != nil {
 		return Usage{}, err
 	}
-	return SumUsage(events)
+	return s.projection.usage, nil
 }
 
 // SumUsage 把事件里的用量加起来。session/end 里的快照不参与，避免重复计数。
@@ -249,8 +319,11 @@ func SumUsage(events []Event) (Usage, error) {
 		if d.Usage == nil {
 			continue
 		}
-		total.PromptTokens += d.Usage.PromptTokens
-		total.CompletionTokens += d.Usage.CompletionTokens
+		var err error
+		total, err = addUsage(total, *d.Usage)
+		if err != nil {
+			return Usage{}, err
+		}
 	}
 	return total, nil
 }

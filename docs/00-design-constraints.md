@@ -330,4 +330,14 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 7. **取消与终态需收尾证据。** 浏览器断线不取消任务；cancel_requested 不是已停止。成功须本次结束记录、执行资源关闭和已提交区间确认，不能仅凭 nil error 或上一 run 的结束事件。关闭/持久完成无法确认则中断处理；确认的用户取消可无正常结束事件，但不伪造内核记录。终态条件转换不可被迟到取消覆盖。
 8. **单实例重启不是分布式故障接管。** 持有部署排他许可和唯一启动代次；仅确认旧进程退出后处理可归属遗留运行。interrupted 与 recovery_required 持久化，原会话阻止新 run 和已有 queued 调度，保留查询/取消。用户确认后只重开新会话，不复制原对话、不自动重提交/原地续跑；消息配对补出的“未执行”不证明工具无副作用。未知旧执行者未停止则拒绝接管。
 
-静态契约测试：`docs/web_contract_test.go`；它不代表 HTTP/数据库/隔离/恢复或 I1–I8 已通过。通用内核接口扩展留到步骤 4，单独提交并同步基线；本步未修改内核 Go 实现。
+静态契约测试：`docs/web_contract_test.go`；它不代表 HTTP/数据库/隔离/恢复或 I1–I8 已通过。通用内核接口扩展在步骤 4 单独提交并同步基线，平台适配另行验收。
+
+### 9.1 步骤 4A：通用存储演进（2026-12-06，实现前约束）
+
+- `session.Store` 只表达 `Head(ctx)`、`ReadAfter(ctx, afterSeq, limit)`、`Append(ctx, expectedSeq, type, data)` 和 `Close()`。存储句柄已经绑定某个会话，连续 seq 的预期值不是 run/身份/通知语义；读取只返回已提交事件，追加确认后才返回新 seq。追加失败或确认结果异常后当前 Session 不再写入，重新打开从权威前缀恢复。
+- 通用创建/打开由 `StartWithStore` / `OpenWithStore` 负责 session/start 与格式校验；构造函数接管句柄，包括失败时关闭。关闭幂等并保留第一次关闭错误；关闭后操作返回通用 ErrClosed，同时兼容既有 `errors.Is(err, os.ErrClosed)` 分类。真实关闭失败用 Store 错误注入验证，不以二次 Close 模拟失败。现有 Start/Resume/OpenOrStart 和 Path 作为 JSONL 兼容入口保留；非文件 Store 的 Path 为空，任何内核派生不能依赖它。
+- `harness.Options.OpenSession` 是资源装配入口，不是第四个业务语义注册点。默认仍使用工作区 JSONL；外部存储可注入仅打开已有会话的工厂。trace 从会话事件派生，`TraceDir` 可显式设置到工具根之外，未注入时保持 CLI 默认目录。
+- 高频元数据从已确认 seq 增量更新；事件前缀缓存有条目和逻辑字节上限，可失效重建。Messages 和压缩始终调用既有 DeriveMessages，不保存或另行构造模型消息。压缩事件仍需原前缀以解释 dropped/summary；超过缓存上限时允许回退到权威存储重建，不裁掉历史来假装等价，不宣称所有大历史查询都是常量成本。
+- 用量只统计 assistant/message，忽略 session/end 快照；负数和 int 溢出报错，不变成零或无限预算。平台的区间统计与 unknown/partial 仍由后续平台层处理；CLI 的累计预算含义不变。
+- 现有无 context 的 Session 方法保留收尾语义，内部用独立背景 context 做持久操作；远程 Store 适配器必须自行限定每次 I/O 时长。JSONL 保持本地普通文件的 Write/Sync 语义，context 在操作前和记录间检查，不能对阻塞磁盘/Sync 承诺硬期限；不能用遗留后台写协程伪装已经停止。调用方可用 Events(ctx) 取消读取，不能因运行 context 已取消而默默省略结束记录。
+- 这是通用内核演进，不是新业务接入；同步 kernel_files.txt，但不放宽 I2、业务词汇/连接器禁入或事件闭集测试。4A 未经编译/test/race/vet 前不能记为验收通过；PostgreSQL、HTTP 持久创建、任务和安全 SSE 不属于 4A 的实现证明。

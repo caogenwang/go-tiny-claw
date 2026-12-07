@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -17,20 +18,36 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 )
 
+// Close fails at the Store boundary, not because Session.Close is repeated.
+// The descriptor is released even when the adapter reports a cleanup error.
+type closeFailureStore struct {
+	session.Store
+	err error
+	calls int
+}
+
+func (s *closeFailureStore) Close() error {
+	s.calls++
+	return errors.Join(s.Store.Close(), s.err)
+}
+
 func TestRunClosesEveryNonNilResult(t *testing.T) {
 	for _, tc := range []struct {
-		name                            string
-		runErr                          error
-		preclose, nilResult, nilSession bool
+		name string
+		runErr, closeErr error
+		nilResult, nilSession bool
 	}{
 		{name: "success"}, {name: "failure", runErr: errors.New("failure")},
-		{name: "cancel", runErr: context.Canceled}, {name: "close-failure", preclose: true},
+		{name: "cancel", runErr: context.Canceled},
+		{name: "close-failure", closeErr: errors.New("store close failure")},
+		{name: "failure-and-close-failure", runErr: errors.New("run failure"), closeErr: errors.New("store close failure")},
 		{name: "nil-result", runErr: errors.New("setup failure"), nilResult: true},
 		{name: "nil-session", nilSession: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestChat(t)
 			var opened *session.Session
+			var faulty *closeFailureStore
 			c.run = func(ctx context.Context, _ business.Business, opts harness.Options) (*harness.Result, error) {
 				if opts.MaxTurns <= 0 || opts.MaxTokens <= 0 || opts.MaxDuration <= 0 {
 					t.Fatal("unbounded run")
@@ -45,29 +62,40 @@ func TestRunClosesEveryNonNilResult(t *testing.T) {
 					return &harness.Result{}, tc.runErr
 				}
 				var err error
-				opened, err = session.Start(c.sessionPath(), c.sessionID, c.workDir, c.model)
-				if err != nil {
-					t.Fatal(err)
+				if tc.closeErr != nil {
+					if err := os.MkdirAll(filepath.Dir(c.sessionPath()), 0o755); err != nil { t.Fatal(err) }
+					file, createErr := session.CreateFileStore(c.sessionPath())
+					if createErr != nil { t.Fatal(createErr) }
+					faulty = &closeFailureStore{Store: file, err: tc.closeErr}
+					opened, err = session.StartWithStore(ctx, faulty, c.sessionID, c.workDir, c.model)
+				} else {
+					opened, err = session.Start(c.sessionPath(), c.sessionID, c.workDir, c.model)
 				}
-				if tc.preclose {
-					if err := opened.Close(); err != nil {
-						t.Fatal(err)
-					}
-				}
+				if err != nil { t.Fatal(err) }
+				t.Cleanup(func() { _ = opened.Close() })
 				return &harness.Result{Session: opened}, tc.runErr
 			}
 			err := c.doRun(context.Background(), "hello")
 			if tc.runErr != nil && !errors.Is(err, tc.runErr) {
 				t.Fatalf("lost run error: %v", err)
 			}
-			if tc.preclose && err == nil {
-				t.Fatal("close failure swallowed")
+			if tc.closeErr != nil && !errors.Is(err, tc.closeErr) {
+				t.Fatalf("close failure swallowed: %v", err)
 			}
-			if !tc.preclose && tc.runErr == nil && err != nil {
+			if tc.closeErr == nil && tc.runErr == nil && err != nil {
 				t.Fatal(err)
 			}
-			if opened != nil && !errors.Is(opened.AppendUserMessage("must fail"), os.ErrClosed) {
-				t.Fatal("returned session is still open")
+			if opened != nil {
+				appendErr := opened.AppendUserMessage("must fail")
+				if !errors.Is(appendErr, os.ErrClosed) || !errors.Is(appendErr, session.ErrClosed) {
+					t.Fatalf("returned session is still open or lost closed classification: %v", appendErr)
+				}
+				// A repeated close is harmless, but a real prior close error stays visible.
+				closeErr := opened.Close()
+				if tc.closeErr != nil && (!errors.Is(closeErr, tc.closeErr) || faulty.calls != 1) {
+					t.Fatalf("close error lost or adapter closed twice: %v, calls=%d", closeErr, faulty.calls)
+				}
+				if tc.closeErr == nil && closeErr != nil { t.Fatal(closeErr) }
 			}
 		})
 	}

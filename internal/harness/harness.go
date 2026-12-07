@@ -51,6 +51,12 @@ type Options struct {
 	Approver policy.Approver
 	// Inbox 是运行期输入通道：Run 在轮边界排空它，实现「运行中插话」。为 nil 表示不接受中途输入。
 	Inbox *engine.Inbox
+	// OpenSession supplies a bound session resource; nil keeps the CLI JSONL default.
+	// It transfers ownership on return, even on error. A successful result must
+	// match SessionID/WorkDir/Model. It does not add a business registration point.
+	OpenSession func(context.Context) (*session.Session, bool, error)
+	// TraceDir is the trace root, not the tool root. Empty keeps the CLI default.
+	TraceDir string
 	// OnSession 在会话打开后、任务开始前回调一次，用于展示会话路径与是否续跑。
 	OnSession func(sess *session.Session, resumed bool)
 	// WrapProvider 与 WrapRegistry 供评测在不改内核的前提下加计数与打点；为 nil 表示不包装。
@@ -77,9 +83,22 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		return nil, errors.New("组装失败：缺少工作区或会话 ID")
 	}
 
-	sessPath := filepath.Join(opts.WorkDir, ".claw", "sessions", opts.SessionID+".jsonl")
-	sess, resumed, err := session.OpenOrStart(sessPath, opts.SessionID, opts.WorkDir, opts.Model)
+	var sess *session.Session
+	var resumed bool
+	var err error
+	if opts.OpenSession != nil {
+		sess, resumed, err = opts.OpenSession(ctx)
+		if err == nil && (sess == nil || sess.ID != opts.SessionID || sess.WorkDir != opts.WorkDir || sess.Model != opts.Model) {
+			err = errors.New("会话资源与运行参数不匹配")
+		}
+	} else {
+		sessPath := filepath.Join(opts.WorkDir, ".claw", "sessions", opts.SessionID+".jsonl")
+		sess, resumed, err = session.OpenOrStart(sessPath, opts.SessionID, opts.WorkDir, opts.Model)
+	}
 	if err != nil {
+		if sess != nil {
+			err = errors.Join(err, sess.Close())
+		}
 		return nil, fmt.Errorf("打开会话失败: %w", err)
 	}
 
@@ -167,14 +186,17 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	runErr := eng.Run(ctx, sess, prompt, opts.Reporter)
 
 	// trace 是事件日志的派生产物：跑完从日志派生并落盘，丢了可从日志重算（I8）。
-	if events, readErr := session.Read(sess.Path()); readErr == nil {
-		_ = observability.ExportTraceToFile(observability.DeriveTrace(events), opts.WorkDir, opts.SessionID)
+	traceDir := opts.TraceDir
+	if traceDir == "" {
+		traceDir = opts.WorkDir
+	}
+	if events, readErr := sess.Events(context.Background()); readErr == nil {
+		_ = observability.ExportTraceToFile(observability.DeriveTrace(events), traceDir, opts.SessionID)
 	}
 
 	usage, err := sess.Usage()
 	if err != nil {
-		sess.Close()
-		return nil, fmt.Errorf("读取会话用量失败: %w", err)
+		return nil, errors.Join(runErr, fmt.Errorf("读取会话用量失败: %w", err), sess.Close())
 	}
 	return &Result{Session: sess, Resumed: resumed, Usage: usage}, runErr
 }
