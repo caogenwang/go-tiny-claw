@@ -1,10 +1,10 @@
 # Web API 契约与平台状态语义（里程碑 A）
 
 - 日期：2026-12-06；来源：[开发方案](web-concurrency-plan.md)。
-- 状态：步骤 1 静态验证及既有全量 Go 回归通过，用户确认已提交推送；步骤 2 回归通过，用户确认已提交。步骤 3 身份/工作区/授权边界已通过专项/全量 test/race/vet，用户确认已提交推送并授权进入第四步。用户随后确认 4A 已提交并要求继续；4B [PostgreSQL 存储基础](web-postgres-storage.md)正在开发，未编译或真实数据库验收，**目标 v1 成功处理、数据库生命周期、任务与安全事件尚未接入**；真实 socket 测试不等于实际进程或生产认证验收，当前边界见 [身份与私有工作区](web-identity-workspaces.md)。
+- 状态：步骤 1 静态验证、步骤 2/3 核心回归通过；用户确认步骤 4 已提交并要求继续步骤 5。许可夹具修复后，用户已完成 scheduler 专项、全量 test/race/vet 和 diff/status；任务/许可基础回归通过，真实 PostgreSQL 未取得专项证据。共享预算/调用槽位已通过用户后续专项及全量 Go 回归；含 OpenAI 后端/控制层增量的 modelcall 全部 21 项及全量 Go 回归已通过用户执行；用户随后已完成 executor 初版 14 项、run/storage 非数据库专项与全量 test/race/vet/diff/status，全部通过；所有 PostgreSQL 用例因测试凭证未配置而跳过。之后的轮边界终态解释与 Worker/coordinator 增量尚未验证，最新记录见持久任务文档。保持公开字段、状态与 HTTP 形状；轮边界结束记录的有限解释见 §7。当前 [持久任务基础与验证记录](web-durable-runs.md)不等于完整交付；**目标 v1 成功处理、数据库生命周期、真实执行器、Provider 输出/流关闭及预算接入与安全事件尚未接通**，503 闸保持。真实 socket 测试不等于实际进程或生产认证验收，身份边界见 [身份与私有工作区](web-identity-workspaces.md)。
 - 字段、类型、HTTP 响应与错误 code 的权威定义：[web-openapi.json](web-openapi.json)，OpenAPI 3.1。本文补充其无法仅靠 Schema 表达的事务和跨字段规则；冲突时先修订契约，不让实现另立定义。
 - [web-contract-cases.json](web-contract-cases.json) 是虚构的验收输入，不是运行记录。Go 静态检查见 `docs/web_contract_test.go`。
-- 不创建第二份手写 Postman collection、不绑定或发布工作区。本步没有登录、数据库、调度器或 SSE 实现。
+- 不创建第二份手写 Postman collection、不绑定或发布工作区。步骤 1 仅建立契约；随后身份/存储/持久任务基础按步骤落盘，不以这些基础代替完整认证部署、执行器、HTTP 或 SSE 验收。
 
 ## 1. 范围与身份
 
@@ -118,11 +118,19 @@ Web 每次运行设置有限 maxTurns、maxTokens、maxDuration（服务器配�
 | 执行者退出，确认旧进程已停止但无完整结束 | interrupted / executor_lost |
 | 完整结束/持久区间或资源关闭无法确认 | interrupted / persistence_unconfirmed；无法持久化时先停止服务，不给成功 ACK |
 
+正常结束必须有本次区间末尾相邻、同原因的 turn/end + session/end。内核轮边界另有两种有限解释：turn/end(continue) + session/end(max_turns) 要求可信执行器明确观察到 ErrMaxTurnsExceeded 且没有冲突预算原因；turn/end(continue) + session/end(budget) 要求可信执行失败及合法预算原因。两种都必须属于本次确认区间、执行已停止、资源关闭已确认，只能映射 failed，不得映射 succeeded，不改写原事件。只有 session/end、旧 run 的 turn/end、缺号或其他原因不一致仍不能证明完整结束。可信控制证据不是 HTTP 输入字段；轮边界解释及真实 harness max_turns/token_budget 已通过用户最新 Go 回归；随后再授权/共享读工具增量已由用户另行通过格式化、四包专项及全量 test/race/vet/diff/status（新增 14 PASS、1 PG SKIP），不等于生产/真实数据库验收，详细状态见持久任务文档。
+
+平台 TraceAllocator 新增的资源 capability、文件清单和封存时间不进入公开 DTO/OpenAPI，也不作为 run 终态事实源；清理必须另行确认权威终态及旧执行停止。该组件已由用户完成三文件格式化、三包专项及全量 test/race/vet/diff/status，新增 12 项测试全部 PASS；未接入旧 harness/Registry 写入或实际 HTTP，不算真实 PostgreSQL或进程重启验收，503 保持；详见 [步骤 5 中央记录](web-durable-runs.md)。此后通用 TraceOutput/SpillOutput hooks 及 9 项测试按设计约束 §9.3 落盘但尚未验证/生产接入；它们不是新 HTTP 字段，有限产物引用目前不表示已有 Web 下载/分页 API，内部错误仍不得透传浏览器。
+
 Run 返回 nil error **不足以成功**；不能用上一段 session/end 解释本次。资源关闭失败或必要结束记录缺失不能标 succeeded。取消/完成竞争用数据库条件转换：完成先确认则迟到取消返回原终态；取消请求先记录后仍可能被已确认正常完成赢得终态，不把 cancel_requested 解释为必将 canceled。预算取消不能被伪装成用户取消。
 
 启动取得固定部署的单实例排他许可并生成唯一代次；许可仅防止重叠启动，不是故障接管租约。确认旧进程已停止后，保留 queued，仅将本部署可确认旧归属的 running/cancel_requested 转 interrupted，并与会话 recovery_required 原子提交；未知归属不擅自改写。失去许可立刻停止调度、取消执行；无法确认执行已停止则拒绝新实例运行，不能仅凭数据库连接断开认为旧进程已死。
 
 中断会话不接受新 run，也不调度已有 queued；查询和取消仍可用。DeriveMessages 补的“未执行”只保证消息配对，不能证明工具没有副作用。重开规则见 §2；不在原会话静默续跑、自动重试或复制对话。不支持多副本、重叠滚动部署、自动跨主机接管。
+
+通用输出扩展最新验证（2026-12-07）：用户另行完成五文件 gofmt、四包专项及全量 test/race/vet/diff/status；助手核验 brwv1gd7f.txt，新增 tools 4/harness 5 共 9 项全部 PASS。TraceOutput/SpillOutput 是外部资源 hook，不是 HTTP 字段；有限引用不代表已有 Web 分页/下载 API，capability/token/清单不进入 DTO，内部错误不透传浏览器。明确关闭真实 PG，完整生产装配未完成，503 保持；详见 [步骤 5 中央记录](web-durable-runs.md)。
+
+平台产物适配最新状态（2026-12-07）：Artifacts/WithArtifacts/Executor opt-in 输出接入已由用户独立完成六文件 gofmt、三包专项及全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项顶层测试全部 PASS（含绑定前故障子场景），部分其他包缓存。真实 PG 显式关闭，不算 SQL/实际 Web 验收；结果独立覆盖本批，不沿用上一批通用 hooks 的 9 PASS。固定 `artifact:<runID>/output_000001.txt` 仅是确认保存后的模型历史引用，当前不存在授权产物分页/下载接口；不新增 operation/DTO 字段，不提供 host path 或 capability token，也不扩大 read_file 权限。新 trace 私有文件只派生本 run 确认事件区间，不公开整个 session Span。实际生产 lifecycle 尚未选择/装配新入口，503 保持；错误/额度/迟到 ACK 的停服务语义及资源收尾证据见 [步骤 5 中央记录](web-durable-runs.md)。
 
 ## 8. 本步验证与后续交付
 

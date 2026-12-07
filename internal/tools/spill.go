@@ -1,10 +1,13 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -31,6 +34,31 @@ func inlineOutput(workDir, tool, output string) string {
 	}
 	return fmt.Sprintf("%s\n\n...[输出共 %d 字节，以上为前 %d 字节。全文见 %s，可用 `sed -n '1,200p' %s` 分段查看]...",
 		preview, len(output), len(preview), rel, rel)
+}
+
+// inlineWithSink keeps the common preview bound while delegating storage only.
+// A reference is opaque: retrieval instructions belong to the trusted resource
+// adapter, not a generic assumption that every sink is a workspace file.
+func inlineWithSink(ctx context.Context, sink OutputSink, tool, output string) (string, error) {
+	if len(output) <= maxInlineBytes {
+		return output, nil
+	}
+	preview := truncateAtBoundary(output, maxInlineBytes)
+	failure := fmt.Sprintf("%s\n\n...[输出共 %d 字节，以上仅为预览；全文产物保存未确认]...", preview, len(output))
+	if err := ctx.Err(); err != nil {
+		return failure, err
+	}
+	ref, err := sink(ctx, tool, output)
+	if err == nil {
+		err = ctx.Err() // A late success after cancellation is not a storage ACK.
+	}
+	if err != nil {
+		return failure, err // Do not expose paths, credentials, or the raw error.
+	}
+	if len(ref) == 0 || len(ref) > 512 || !utf8.ValidString(ref) || strings.IndexFunc(ref, unicode.IsControl) >= 0 {
+		return failure, errors.New("invalid output resource reference")
+	}
+	return fmt.Sprintf("%s\n\n...[输出共 %d 字节，以上为前 %d 字节；全文产物引用：%s]...", preview, len(output), len(preview), ref), nil
 }
 
 // truncateAtBoundary 在 max 字节内截断，且不切开一个 UTF-8 字符。

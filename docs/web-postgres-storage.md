@@ -1,6 +1,6 @@
 # 步骤 4B：PostgreSQL 平台存储
 
-日期：2026-12-07。状态：开发中，尚未编译、真实数据库验收或提交。4A 用户已确认提交；修复后的全量/race/vet 输出及远端状态未独立核验，不将旧失败或旧通过当作当前结果。
+日期：2026-12-07。状态：存储基础已落盘，用户确认整体步骤 4 已提交并要求继续步骤 5。mod tidy 与平台格式化已有执行证据；许可夹具修复后，用户完成 scheduler 专项、全量 test/race/vet 和 diff/status，存储/任务/许可基础 Go 回归通过（部分包使用缓存）。预算/调用槽位已通过用户后续专项及全量 Go 回归；含 OpenAI 后端/控制层增量的 modelcall 全部 21 项及全量 Go 回归已通过用户执行；用户随后已完成 executor 初版 14 项、run/storage 非数据库专项及全量 test/race/vet/diff/status，全部通过；所有 PostgreSQL 用例因测试凭证未配置而跳过。用户最新已完成轮边界/Worker 七文件格式化、executor 26 项/run/storage 非数据库专项及全量 test/race/vet/diff/status，增量通过，PG 仍明确跳过；此后新增 owner/source/start 的 SessionAuthorization 查询及平台再授权/共享读工具，新增 15 项测试（1 项显式 PG），用户已另行完成 12 文件格式化、四包专项及全量 test/race/vet/diff/status，完整链通过，新增测试 14 PASS、1 PG SKIP；SessionAuthorization 真实 SQL 尚未验收，最新记录见持久任务文档。显式真实 PostgreSQL、提交 ID/实时远端未验收/核验；最近用户 status 为 main，提交前须审查最新差异并建功能分支。具体输出与边界见 [持久任务、预算与单实例重启](web-durable-runs.md)，提交确认或 storage 包 ok 不代替数据库验收。
 
 阅读说明：[步骤 4 实现逻辑与文件／数据库使用场景](web-session-storage-explained.md)，区分统一事件契约与后端能力、部署场景及实际交付状态。
 
@@ -33,18 +33,24 @@
 
 NOTIFY、安全历史/SSE、任务接收/领取/终态、单实例代次与未知消费预算分别由步骤 5/6 接入；本步不能用存储测试证明它们已可用。当前 HTTP 成功入口继续受依赖闸保护，内部事件不能直接返回浏览器。
 
-## 2026-12-07 落盘与未执行记录
+## 2026-12-07 落盘与验证记录
 
-| 位置 | 当前内容（未编译/验收） |
+| 位置 | 当前内容（Go 回归通过，真实 PostgreSQL 待验收） |
 |---|---|
 | `internal/platform/storage/postgres.go`、`migrations/001.sql` | 借用连接池、严格 schema 名、显式事务迁移/版本摘要校验、真实 ownership 查询；初始化已有专用 schema，不自动创建数据库/账号 |
 | `events.go` | 绑定 owner/run/归属，连续 seq、行锁及 expectedSeq、事件与 run 区间/version 同事务，失败句柄拒写、固定快照分页 |
 | `creation.go` | 创建指纹/身份范围、唯一占位/处理中冲突、至少 24h 的首次响应重放、journal 绑定、元数据/start/响应原子提交、重开来源与对账查询 |
-| `connect.go`、`go.mod` | 私有文件加载、读取根隔离、TLS 降级拒绝、5s 连接期限和有界池；固定候选 `pgx/v5 v5.7.6`，版本查询/模块解析被阻断，不声称已核验最新版或下载成功 |
+| `connect.go`、`go.mod` | 私有文件加载、读取根隔离、TLS 降级拒绝、5s 连接期限和有界池；固定 `pgx/v5 v5.7.6`，用户 mod tidy 已下载并解析依赖；不声称已核验最新版或真实数据库连通性 |
 | `internal/platform/run/usage.go`、`storage/usage.go` | 本次 run 区间分批读取/归属核对、unknown/partial 与安全 token 累加；不保存第二份计费计数 |
 | `*_test.go` | 配置/句柄/安全 DTO/用量单测；显式 PostgreSQL 的并发唯一追加、事务中途回滚、创建原子回滚、连接重开/文件派生一致、两段用量、旧归属/恢复/终态/缺号/锁期限及对账失败 |
 
-助手尝试执行格式化、`go mod tidy`、专项与全量 test/race/vet 及 diff 检查，整条命令在自动权限评估服务不可用处被阻断，**没有执行**。依赖版本 WebFetch 与 Git 状态查询也未执行。`go.sum` 未手写、未生成；需要通过真实模块解析补齐，不能称当前代码已经可编译。没有连接数据库、运行迁移、启动模型/应用、重装/重启容器或提交推送 4B。
+历史：助手最初尝试格式化、`go mod tidy`、专项/全量 test/race/vet 与 diff，因自动安全评估服务不可用而未执行；版本查询与 Git 查询也未取得结果。当时原有 `go.sum` 存在，但新依赖未解析，不具备编译证据。用户随后确认步骤 4 已提交，又实际执行 mod tidy/平台格式化及 Go 验证：首次全量在 scheduler 许可夹具处失败，独立 0700 state 目录修复后，scheduler 专项、全量 test/race/vet/diff/status 全部通过。依赖与非数据库回归已有执行证据，不能继续标为未编译；预算/槽位四文件已通过用户后续专项与全量 Go 回归；含 OpenAI 后端/控制层增量的 modelcall 后来已通过用户全部 21 项专项及全量 Go 回归；用户又实际完成 executor 初版 14 项、run/storage 非数据库专项及全量 test/race/vet/diff/status；所有 PostgreSQL 用例因 CLAW_POSTGRES_TEST_DSN_FILE 未设置而跳过，不算数据库验收。之后的轮边界及 Worker/transition 闸增量已由用户另行执行专项及全量 Go 回归通过，详见持久任务文档。
+
+助手没有连接数据库、运行迁移、启动模型/应用、重装/重启容器或提交推送；提交确认与 Go 通过均不补齐真实 PostgreSQL或远端证据。步骤 5 的 002 增量迁移保持 001 原文与原摘要，不意味着迁移已经执行。
+
+新增平台 TraceAllocator 只持久保存资源所有权、预留额度/文件清单及保留证据，不保存任务/会话历史，不是 PostgreSQL 降级；删除仍需可信回调确认 PostgreSQL 终态和旧执行停止。组件已由用户完成三文件格式化、三包专项及全量 test/race/vet/diff/status，新增 12 项测试全部 PASS；助手已核验完整输出，但未接入实际 trace/spill 写入；它不补齐 SQL 或 Web 重启验收，详见步骤 5 中央记录。最新通用 TraceOutput/SpillOutput 及 9 项测试已按设计约束 §9.3 落盘；用户另行完成五文件格式化、四包专项及全量 test/race/vet/diff/status，助手核验 brwv1gd7f.txt，新增 9 项全部 PASS。命令显式关闭真实 PG；不改变 Store/SQL/迁移，也未装配生产分配器或数据库终态清理查询。
+
+平台产物适配增量（2026-12-07）：Artifacts/WithArtifacts/Executor opt-in 源码和 12 项测试已落盘；当前再授权后 Prepare，写入 fault 停服务，实际模型/Store 关闭及写入 join 后才 Seal，最后才尝试 Finalize。用户随后独立完成本批六文件 gofmt、三包专项和全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS，含绑定前故障子场景，部分其他包缓存。助手此前被阻断记录是历史，本批结果独立，不沿用通用 hooks 的 9 PASS；真实 PG 显式关闭，storage 缓存通过不算 SQL/实际 Web 验收。Seal 不是 PostgreSQL 终态或旧执行已死亡的证明；未新增 SQL/迁移/Store 行为、数据库终态清理查询或 fallback。完整生产 lifecycle、权威 Prune 回调与真实数据库验收仍待接入，详见步骤 5 中央记录。
 
 目前缺少 HTTP 创建协调器、失败且未接受占位的明确释放、已确认旧进程停止后的启动对账/占位恢复、受控配置与池生命周期装配；因此现有 v1 成功闸保持。数据库测试中的 running/终态是明确的 SQL 行 fixture，不是持久队列、真实执行器关闭或进程重启证明。
 

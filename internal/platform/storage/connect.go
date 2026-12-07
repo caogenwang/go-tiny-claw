@@ -24,25 +24,42 @@ func OpenPool(ctx context.Context, dsnFile string, readableRoots []string) (*sql
 		return nil, errors.New("PostgreSQL credentials must be a private regular file")
 	}
 	path, err := filepath.Abs(dsnFile)
-	if err != nil { return nil, errors.New("invalid PostgreSQL credential path") }
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL credential path")
+	}
 	for _, root := range readableRoots {
 		rootInfo, err := os.Stat(root)
-		if err != nil || !rootInfo.IsDir() { return nil, errors.New("invalid agent-readable root") }
+		if err != nil || !rootInfo.IsDir() {
+			return nil, errors.New("invalid agent-readable root")
+		}
 		// Compare inode ancestry, including filesystem aliases, not just strings.
 		for ancestor := filepath.Dir(path); ; ancestor = filepath.Dir(ancestor) {
 			ancestorInfo, err := os.Stat(ancestor)
-			if err != nil || os.SameFile(rootInfo, ancestorInfo) { return nil, errors.New("PostgreSQL credentials overlap agent-readable storage") }
-			if filepath.Dir(ancestor) == ancestor { break }
+			if err != nil || os.SameFile(rootInfo, ancestorInfo) {
+				return nil, errors.New("PostgreSQL credentials overlap agent-readable storage")
+			}
+			if filepath.Dir(ancestor) == ancestor {
+				break
+			}
 		}
 	}
 	f, err := os.Open(dsnFile)
-	if err != nil { return nil, errors.New("cannot open PostgreSQL credentials") }
+	if err != nil {
+		return nil, errors.New("cannot open PostgreSQL credentials")
+	}
 	after, statErr := f.Stat()
-	if statErr != nil || !os.SameFile(info, after) { f.Close(); return nil, errors.New("PostgreSQL credentials changed while opening") }
+	if statErr != nil || !os.SameFile(info, after) {
+		f.Close()
+		return nil, errors.New("PostgreSQL credentials changed while opening")
+	}
 	raw, readErr := io.ReadAll(io.LimitReader(f, 16385))
-	if err := errors.Join(readErr, f.Close()); err != nil || len(raw) > 16384 { return nil, errors.New("cannot read PostgreSQL credentials") }
+	if err := errors.Join(readErr, f.Close()); err != nil || len(raw) > 16384 {
+		return nil, errors.New("cannot read PostgreSQL credentials")
+	}
 	cfg, err := pgx.ParseConfig(strings.TrimSpace(string(raw)))
-	if err != nil { return nil, errors.New("invalid PostgreSQL connection configuration") }
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL connection configuration")
+	}
 	ip := net.ParseIP(cfg.Host)
 	local := ip != nil && ip.IsLoopback()
 	if cfg.TLSConfig == nil && !local || cfg.TLSConfig != nil && cfg.TLSConfig.InsecureSkipVerify {
@@ -55,7 +72,7 @@ func OpenPool(ctx context.Context, dsnFile string, readableRoots []string) (*sql
 			return nil, errors.New("unsafe PostgreSQL TLS fallback")
 		}
 	}
-	cfg.ConnectTimeout = 5*time.Second
+	cfg.ConnectTimeout = 5 * time.Second
 	// Runtime operations also supply deadlines. Server limits stop idle or lock-
 	// blocked transactions independently; no transaction spans model inference.
 	cfg.RuntimeParams["statement_timeout"] = "5000"
@@ -64,7 +81,7 @@ func OpenPool(ctx context.Context, dsnFile string, readableRoots []string) (*sql
 	pool := stdlib.OpenDB(*cfg)
 	pool.SetMaxOpenConns(12)
 	pool.SetMaxIdleConns(2)
-	pool.SetConnMaxIdleTime(5*time.Minute)
+	pool.SetConnMaxIdleTime(5 * time.Minute)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := pool.PingContext(ctx); err != nil {

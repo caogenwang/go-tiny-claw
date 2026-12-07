@@ -57,6 +57,15 @@ type Options struct {
 	OpenSession func(context.Context) (*session.Session, bool, error)
 	// TraceDir is the trace root, not the tool root. Empty keeps the CLI default.
 	TraceDir string
+	// TraceOutput replaces default trace file export and is exclusive with TraceDir.
+	// Its trusted implementation bounds cleanup I/O and joins actual operations.
+	// The Span is derived from the whole session, not a per-task event interval.
+	// The supplied cleanup context retains values but not execution cancellation.
+	// Errors are returned; Session ownership remains with the Result's caller.
+	TraceOutput func(context.Context, *observability.Span) error
+	// SpillOutput replaces oversized tool output storage, never its inline bound.
+	// Nil keeps the CLI default. A sink failure cannot fall back to the workspace.
+	SpillOutput tools.OutputSink
 	// OnSession 在会话打开后、任务开始前回调一次，用于展示会话路径与是否续跑。
 	OnSession func(sess *session.Session, resumed bool)
 	// WrapProvider 与 WrapRegistry 供评测在不改内核的前提下加计数与打点；为 nil 表示不包装。
@@ -82,6 +91,9 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	if opts.WorkDir == "" || opts.SessionID == "" {
 		return nil, errors.New("组装失败：缺少工作区或会话 ID")
 	}
+	if opts.TraceOutput != nil && opts.TraceDir != "" {
+		return nil, errors.New("组装失败：trace 输出资源不能同时指定目录和导出器")
+	}
 
 	var sess *session.Session
 	var resumed bool
@@ -106,7 +118,7 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		opts.OnSession(sess, resumed)
 	}
 
-	registry := tools.NewRegistry(opts.WorkDir)
+	registry := tools.NewRegistryWithOutput(opts.WorkDir, opts.SpillOutput)
 	if opts.WrapRegistry != nil {
 		registry = opts.WrapRegistry(registry)
 	}
@@ -177,7 +189,7 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	// 注册 SubagentTool：它需要 engine 和 registry，因此在 engine 创建后单独注册。
 	// 子智能体只能访问只读工具，通过 readOnlyRegistry 限制。
 	if b.EnableSubagent {
-		readOnlyRegistry := tools.NewRegistry(opts.WorkDir)
+		readOnlyRegistry := tools.NewRegistryWithOutput(opts.WorkDir, opts.SpillOutput)
 		readOnlyRegistry.Register(tools.NewReadFileTool(opts.WorkDir))
 		readOnlyRegistry.Register(tools.NewBashTool(opts.WorkDir))
 		registry.Register(tools.NewSubagentTool(eng, readOnlyRegistry, opts.Reporter))
@@ -190,7 +202,18 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	if traceDir == "" {
 		traceDir = opts.WorkDir
 	}
-	if events, readErr := sess.Events(context.Background()); readErr == nil {
+	if opts.TraceOutput != nil {
+		// End-of-run output must remain possible after user/budget cancellation.
+		// The trusted hook and external Store bound cleanup operations themselves;
+		// Run never detaches them or falls back to a second destination on error.
+		cleanupCtx := context.WithoutCancel(ctx)
+		events, readErr := sess.Events(cleanupCtx)
+		if readErr != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("读取 trace 事件失败: %w", readErr))
+		} else if exportErr := opts.TraceOutput(cleanupCtx, observability.DeriveTrace(events)); exportErr != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("导出 trace 失败: %w", exportErr))
+		}
+	} else if events, readErr := sess.Events(context.Background()); readErr == nil {
 		_ = observability.ExportTraceToFile(observability.DeriveTrace(events), traceDir, opts.SessionID)
 	}
 

@@ -214,10 +214,16 @@ CLI 的工具权限仍由原有策略控制，不因为使用本地文件就自�
 
 ## 9. 截至 2026-12-07 的实际交付状态
 
-- **4A**：通用 Store、JSONL 顺序读取、增量元数据、有界缓存、无 Path 派生及资源装配已落盘，用户确认已提交。修复版全量/race/vet 输出与远端状态未独立核验。
-- **4B**：事务存储、创建持久接口、journal 对账、run 区间用量及测试已落盘，尚未编译或真实数据库验收。
-- HTTP 创建协调器、失败占位释放、数据库配置／连接池生命周期与启动恢复尚未接上；现有 v1 成功入口仍受 503 闸保护。
-- 权限评估服务阻断了助手的格式化、模块解析、测试及 Git 检查；go.sum 尚未生成，不把代码落盘称为编译通过。
-- PostgreSQL 测试只有显式配置 claw_test 专用账号时才执行；未配置凭证的 skip 不算数据库验收。SQL 行 fixture、连接重开、实际进程重启、浏览器和真实模型证据分别记录。
+- **提交确认**：用户确认步骤 4 已提交并要求继续步骤 5，不再使用旧未提交状态阻塞开发。最近用户 status 为 main 且未显示暂存条目；新增代码后的具体差异、暂存区、提交 ID/实时远端仍须审查。
+- **4A**：通用 Store、JSONL 顺序读取、增量元数据、有界缓存、无 Path 派生及资源装配已落盘；关闭兼容修复已随后续全量 Go test/race/vet 通过。
+- **4B**：事务存储、创建持久接口、journal 对账、run 区间用量及测试已落盘并编译，非数据库 Go 回归通过，不代替显式真实数据库验收。
+- **步骤 5**：[持久任务/公平领取/取消/本机许可/已知旧代次恢复/条件终态基础及测试](web-durable-runs.md)回归通过；共享预算/全局与租户调用槽位已通过用户后续 Go 回归；含 OpenAI 后端/控制层硬错误增量的 modelcall 全部 21 项及全量 Go 回归已通过用户执行；用户随后已完成 executor 初版 14 项、run/storage 非数据库专项与全量 Go 回归；所有 PG 用例因未配置测试凭证而跳过。用户最新已完成轮边界/Worker 七文件格式化、executor 26 项/run/storage 非数据库专项及全量 Go 回归，覆盖增量并通过；随后新增 DB 来源/ready journal/当前 grant 再授权适配与共享隔离读工具及 15 项测试，已由用户另行完成 12 文件格式化、四包专项及全量 Go test/race/vet/diff/status，完整链通过（14 PASS、1 PG SKIP）；Worker/授权/trace 分配与产物预算的生产装配、真实端点验收未完成，最新停点见步骤 5 文档。
+- HTTP 创建协调器、失败占位释放、数据库配置／连接池生命周期与完整启动对账尚未接上；现有 v1 成功入口仍受 503 闸保护。
+- 用户实际完成 mod tidy/gofmt；首次全量在 scheduler 许可夹具处失败，独立 0700 state 目录修复后，用户完成 scheduler 专项、全量 test/race/vet/diff/status，完整链通过。历史失败保留，不再标旧修复待验。助手当时的新预算/槽位验证命令因自动安全评估服务不可用未执行，用户后来实际完成专项及全量 test/race/vet/diff/status 并通过。用户后来已完成含 OpenAI 后端/控制层增量的 modelcall 全部 21 项专项及全量 test/race/vet/diff/status；之后 executor/终态/执行探针初版的助手验证尝试未执行，用户已另行格式化并完成 executor 14 项、run/storage 非数据库专项与全量 test/race/vet/diff/status，全部通过。用户最新另行验证轮边界/Worker 增量，专项及全量 test/race/vet/diff/status 均通过，不沿用初版结果；详细证据集中于步骤 5 文档。
+- PostgreSQL 测试只有显式配置 claw_test 专用账号时才执行；未配置凭证的 skip 不算数据库验收。SQL 行 fixture、文件锁测试子进程、连接重开、实际 Web 进程重启、浏览器和真实模型证据分别记录。
+
+- **新增产物组件**：TraceAllocator/Manager 单个绑定和 12 项测试已落盘，持久记录资源预留/所有权而非对话，提供有界独占写入、封存/保留期及权威终态后的自建资源清理。助手本批验证尝试被服务不可用阻断，未执行；用户随后完成三文件格式化、三包专项及全量 test/race/vet/diff/status，助手已核验完整输出，新增 12 项测试全部 PASS。未接入旧 harness trace 导出或 Registry spill，不算完整磁盘硬配额/实际重启验收，503 保持。详见步骤 5 中央记录。最新通用 TraceOutput/SpillOutput 及 9 项测试按设计约束 §9.3 落盘；用户已另行完成五文件格式化、四包专项及全量 test/race/vet/diff/status，助手核验 brwv1gd7f.txt，新增 9 项全部 PASS；仅扩展既有 harness/tools 资源装配，不改事件/Store、CLI 默认或平台数据库事实，未接生产输出/授权产物取回，不把整个会话 Span 当本 run 指标。
+
+- **平台产物适配最新增量**：Artifacts/WithArtifacts/Executor opt-in 已由用户独立完成六文件 gofmt、三包专项和全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS（含绑定前故障子场景），部分其他包缓存。此前助手未执行记录是历史，本批独立结果不沿用上一批 9 PASS；真实 PG 显式关闭，storage 缓存通过不算 SQL/实际 Web 验收。当前再授权后新分配 run 资源，实际传递输出 hooks；全文产物仅提供有限 `artifact:<runID>/...` 引用，工具名不参与文件名，read_file 不能因此读取 trace/token 或宿主机路径。trace 从同一 Session 的本次 before_seq 区间派生；写入故障停止新接入和后续主/摘要调用，真实模型/Store 关闭及写入 join 后 Seal，再尝试终态。文件资源记录不是新对话数据库，Seal 不是 DB 终态/进程死亡，旧 TraceDir 兼容路径仍无 allocator 字节保证。实际 cmd/web/permit/DB/Worker 装配、权威清理、授权取回和真实 PG/Web 重启仍未完成，503 保持，详细范围与复现入口见步骤 5 中央记录。
 
 **总结：步骤 4 让同一个事件驱动内核适配本地文件与数据库；接口相同，场景不同，平台能力不能靠更换后端自动获得。**

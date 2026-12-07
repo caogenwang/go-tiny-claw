@@ -1,0 +1,112 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+
+	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
+	"github.com/caogenwang/go-tiny-claw/internal/session"
+)
+
+type ExecutionLimits struct{ Global, PerTenant int }
+
+func (l ExecutionLimits) valid() bool {
+	return l.Global > 0 && l.Global <= 10000 && l.PerTenant > 0 && l.PerTenant <= l.Global
+}
+
+// ClaimedRun is INTERNAL execution material, never a public DTO. The caller must
+// keep the permit alive, apply model budgets, open the bound Store and close all
+// resources before submitting a terminal transition. No automatic retry exists.
+type ClaimedRun struct {
+	SessionID string
+	Owner     auth.Principal
+	WorkDir   string
+	Model     string
+	Prompt    string
+	Binding   RunBinding
+}
+
+// ClaimNext durably claims at most one task. Tenant service turns persist in the
+// same transaction, preventing a busy tenant's backlog from always winning.
+// Session FIFO and active-run exclusion also hold under concurrent claim calls.
+func (d *DB) ClaimNext(ctx context.Context, permit *scheduler.Permit, limits ExecutionLimits) (*ClaimedRun, error) {
+	if !limits.valid() {
+		return nil, ErrRunInput
+	}
+	ctx, cancel := d.operation(ctx)
+	defer cancel()
+	var claimed *ClaimedRun
+	err := permit.Use(ctx, func(id scheduler.Identity) error {
+		tx, err := d.pool.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		turn, err := d.queueGuard(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := d.checkInstance(ctx, tx, id); err != nil {
+			return err
+		}
+		var active int64
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM `+d.schema+`.web_runs WHERE status IN ('running','cancel_requested')`).Scan(&active); err != nil {
+			return err
+		}
+		if active >= int64(limits.Global) {
+			return tx.Commit()
+		}
+		if turn == math.MaxInt64 {
+			return session.ErrCorrupt
+		}
+		c := &ClaimedRun{}
+		err = tx.QueryRowContext(ctx, `SELECT r.id,r.session_id,s.tenant_id,s.user_id FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id LEFT JOIN `+d.schema+`.web_tenant_turns t ON t.deployment_id=r.deployment_id AND t.tenant_id=s.tenant_id WHERE r.deployment_id=$1 AND r.status='queued' AND NOT s.recovery_required AND NOT EXISTS (SELECT 1 FROM `+d.schema+`.web_runs a WHERE a.session_id=r.session_id AND a.status IN ('running','cancel_requested')) AND NOT EXISTS (SELECT 1 FROM `+d.schema+`.web_runs q WHERE q.session_id=r.session_id AND q.status='queued' AND (q.created_at,q.id)<(r.created_at,r.id)) AND (SELECT count(*) FROM `+d.schema+`.web_runs a JOIN `+d.schema+`.web_sessions owner ON owner.id=a.session_id WHERE a.status IN ('running','cancel_requested') AND owner.tenant_id=s.tenant_id)<$2 ORDER BY COALESCE(t.last_served,0),r.created_at,r.id LIMIT 1`, id.DeploymentID, limits.PerTenant).Scan(&c.Binding.RunID, &c.SessionID, &c.Owner.TenantID, &c.Owner.UserID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return tx.Commit()
+		}
+		if err != nil {
+			return err
+		}
+		s, err := d.lockOwnedSession(ctx, tx, c.Owner, c.SessionID)
+		if err != nil {
+			return err
+		}
+		if s.recovery {
+			return ErrRecoveryRequired
+		}
+		if s.head == math.MaxInt64 {
+			return session.ErrCorrupt
+		}
+		var raw []byte
+		var version int64
+		if err := tx.QueryRowContext(ctx, `SELECT prompt,version FROM `+d.schema+`.web_runs WHERE id=$1 AND status='queued' FOR UPDATE`, c.Binding.RunID).Scan(&raw, &version); err != nil {
+			return err
+		}
+		if !validPrompt(string(raw)) || version < 1 || version == math.MaxInt64 {
+			return session.ErrCorrupt
+		}
+		c.Prompt, c.WorkDir, c.Model = string(raw), s.workdir, s.model
+		c.Binding.DeploymentID, c.Binding.InstanceID, c.Binding.Generation = id.DeploymentID, id.InstanceID, id.Generation
+		if err := changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_runs SET status='running',instance_id=$2,generation=$3,before_seq=$4,started_at=clock_timestamp(),version=version+1 WHERE id=$1 AND status='queued' AND version=$5`, c.Binding.RunID, id.InstanceID, id.Generation, s.head, version)); err != nil {
+			return err
+		}
+		if err := changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_queue_guard SET turn=$1 WHERE singleton=true AND turn=$2`, turn+1, turn)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_tenant_turns(deployment_id,tenant_id,last_served) VALUES ($1,$2,$3) ON CONFLICT (deployment_id,tenant_id) DO UPDATE SET last_served=EXCLUDED.last_served`, id.DeploymentID, c.Owner.TenantID, turn+1); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		claimed = c
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}

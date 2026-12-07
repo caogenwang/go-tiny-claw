@@ -3,7 +3,7 @@
 ## 1. 状态、目标与范围
 
 - 制定日期：2026-12-06；本次按 [方案评审](web-concurrency-plan-review.md) 修订。
-- 状态：步骤 1 静态验收通过，步骤 2/3 核心回归通过；用户确认步骤 3 已提交推送并授权进入步骤 4。用户随后确认 4A 已提交并要求继续；修复版全量/race/vet 及远端状态未独立核验。4B PostgreSQL 事务存储、创建持久化接口、区间用量与显式数据库测试正在开发，尚未编译/真实数据库验收；v1 成功处理与里程碑 A 尚未完成。最新分支/提交 ID/暂存区差异/实时远端状态未独立核验，先前 main...origin/main 输出仅为提交前历史。
+- 状态：步骤 1 静态验收、步骤 2/3 核心回归通过；用户确认步骤 4 已提交并要求继续步骤 5。首次全量 test 的许可夹具失败经独立 0700 state 目录修复；用户随后完成 scheduler 专项、全量 test/race/vet、diff/status，任务/许可基础回归通过（部分包使用缓存）。主/摘要共享调用预算与有界全局/租户槽位已通过用户后续执行的专项及全量 test/race/vet/diff/status。含 OpenAI 后端/控制层硬错误增量的 modelcall 全部 21 项专项及全量 Go 回归已通过用户执行；用户随后实际完成 executor 初版 14 项、run/storage 非数据库专项及全量 test/race/vet/diff/status，全部通过；PostgreSQL 用例因未配置测试凭证而跳过。用户最新又完成轮边界/Worker 七文件格式化、executor 26 项/run/storage 非数据库专项及全量 test/race/vet/diff/status，覆盖 11 项 Worker 与 transition 闸，全部通过；详细证据与停点见步骤 5 文档。随后生产再授权适配/共享隔离读工具的 12 文件格式化、四包专项及全量 test/race/vet/diff/status 已由用户另行执行，完整链通过；新增 15 项测试中 14 PASS、1 PG SKIP，不算真实数据库验收。随后 TraceAllocator/Manager 单个绑定已通过用户三文件格式化、三包专项及全量 test/race/vet/diff/status，新增 12 项测试全部 PASS；仍未接入旧 trace/spill 写入，不算完整产物硬配额或实际重启验收。步骤 5 [基础、记录与缺口](web-durable-runs.md)：真实端点能力验收、Worker/再授权/trace 分配与产物预算、HTTP 成功处理及数据库生命周期未完成装配，显式真实 PostgreSQL与实时远端未验收/核验。最近用户 status 为 main，提交前仍须审查最新差异并先建功能分支。v1 503 闸保持，里程碑 A 未完成；不进入步骤 6/7。
 - 步骤 1 产物：[API 与状态契约](web-api-contract.md)、[OpenAPI 3.1](web-openapi.json)、[验收案例](web-contract-cases.json)。
 - 实施进度：[TODO.md 阶段 15](../TODO.md#阶段-15web-多用户与高并发改造)。
 - 环境准备：[web-concurrency-environment.md](web-concurrency-environment.md)（数据库、目录、测试身份、模型与网络；待实际准备和验收）。
@@ -241,6 +241,8 @@ PostgreSQL 替换会话日志不意味着 trace、工具输出自动安全：平
 - 队列取消不启动；执行取消等待关闭和区间确认；状态有版本并以条件转换维护。
 
 **验收**：重启保留 queued，旧 running/cancel_requested 进入 interrupted；误启动第二实例失败；未知旧执行者未停止时不接管；恢复阻断不能被新任务绕过。重复提交、取消竞争、两个 run 用量、过载、公平性、流式/摘要限额测试通过。
+
+**当前产物增量**：再授权/共享读工具已通过独立 Go 回归（14 PASS、1 PG SKIP）；此后 TraceAllocator/Manager 单个绑定已由用户完成三文件 gofmt、三包专项及全量 test/race/vet/diff/status，新增 12 项测试全部 PASS。它不自动约束旧 harness trace 导出或 Registry spill。随后按设计约束 §9.3 先记录通用输出演进，落盘 TraceOutput/SpillOutput/OutputSink 和 9 项测试；助手五文件格式化/专项/全量验证尝试被服务不可用阻断未执行；用户随后另行完成五文件格式化、四包专项及全量 test/race/vet/diff/status，助手核验 brwv1gd7f.txt，新增 9 项全部 PASS，独立覆盖静态补强，真实 PG 仍未开启。此批改既有 harness/tools 内核实现，但不改事件/Store/内核文件集合、CLI 默认或 OpenAPI；此后平台 Artifacts/WithArtifacts/Executor opt-in 接入源码及 12 项顶层测试已落盘，实际传递两种 hooks，从同一 Session 的本次 before_seq 区间派生 trace；写入故障停止接入与主/摘要调用，实际模型/Store 关闭及写入 join 后才 Seal，再 Finalize。用户随后独立完成本批六文件格式化、三包专项及全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS，覆盖最新绑定前故障子场景，部分其他包缓存。助手此前被阻断记录是历史，本批独立验证不沿用上一批 9 PASS；真实 PG 显式关闭，不算 SQL/实际 Web 验收。旧 TraceDir 兼容路径仍无 allocator 字节保证，实际 cmd/web/permit/DB/Worker lifecycle、权威清理与授权产物取回未装配，真实 PG/Web 重启未验收；503 保持，步骤 5 未完成。契约、证据和复现入口见 [步骤 5 中央记录](web-durable-runs.md)。
 
 ### 步骤 6：安全 SSE 与分离的状态同步
 

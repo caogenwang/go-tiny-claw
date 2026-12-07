@@ -345,3 +345,14 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 ### 9.2 步骤 4B：平台 PostgreSQL（2026-12-07，开发中）
 
 细化依据先行记录于 [web-postgres-storage.md](web-postgres-storage.md)。平台借用连接池并构造 owner/run-bound Store；内核签名和事件不变。事务采用会话行 → run 行锁定顺序，连续 seq 与区间/version 原子提交；失败写句柄不能重试。创建幂等占位、初始化事件与响应属于平台事务，journal 属于跨介质证据；数据库读失败、commit 不明确或证据不匹配不能当作可删除目录的依据。运行中的全量对账不是合法补偿方式，启动恢复还需旧进程停止/单实例前提。当前只落盘存储基础和测试，HTTP 装配及恢复流程尚未接入，未编译/真实数据库验收，不放开依赖闸或扩大工具权限。
+
+### 9.3 通用派生产物装配扩展（2026-12-07，实现前约束）
+
+- 依据：步骤 5 独立 TraceAllocator 已验证，但现有 harness 直接导出 trace、Registry 直接 spill，平台无法在写入前施加资源闸。只在既有 harness/tools 文件扩展通用资源装配，不新增内核模块或业务注册点；不改变事件/Store、DeriveMessages、ErrorKind 闭集、CLI 默认行为或内核文件集合。
+- `harness.Options.TraceOutput` 接收从已提交事件派生的 Span；非 nil 时完全替代默认文件导出，与非空 TraceDir 互斥，配置错误在打开 Session 前拒绝。读取/导出错误与 run error 合并，保留非空 Result/Session 的调用方关闭责任；不写第二份历史，不把 trace 成功作为 run 完成证明。未注入时保留旧 CLI best-effort 行为。
+- `harness.Options.SpillOutput` / `tools.OutputSink` 仅处理超过统一 inline 闸的工具全文；回调返回可记录的有限单行引用，格式/非空/长度核验。Registry 仍负责 UTF-8 预览和明确的全文/预览说明。保存失败标记工具结果错误（既有 internal/canceled/timeout 分类），不透传底层错误/路径，不回退默认写入或重试。平台 sink 必须另外锁存资源错误并阻断后续模型调用，单个 tool/result 错误不自动证明服务已停止。
+- 回调是可信资源操作，不是浏览器参数；平台身份、run ID、额度与清理协议仅存在外部闭包，不进入 Options 字段/事件。SpillOutput 接收执行 context；TraceOutput 接收去除运行取消的收尾 context，以便已取消任务仍可导出确认事件；可信适配器必须自行提供有限 I/O 期限，普通文件 Sync/不守约回调仍只能实际 join，不能起 goroutine 超时逃逸。
+- 这只是通用输出接入准备，不等于 TraceAllocator 已生产装配，也不保证物理磁盘/RSS 硬上限。引用可否被授权分页取回由外部适配器负责；不宣称已实现 Web 产物读取 API，不开放 Web bash/write/MCP。默认 CLI 原预览/相对路径/分页命令保持。
+- 测试须覆盖未注入默认行为、只调用外部 sink 且无默认目录、工具成功/失败的大输出、无效引用/保存错误、取消与并发调用、Trace 参数互斥、读取/导出错误合并及实际回调返回前 Run 不结束。既有 I1–I8/架构测试不放宽；编译/专项及全量 Go 回归另行记录。此通用演进的具体差异在阶段提交前独立审查，不混淆为纯平台零内核改动。
+- 实现后证据：用户另行完成五文件 gofmt、四包专项及全量 test/race/vet/diff/status；助手核验 brwv1gd7f.txt，新增 tools 4/harness 5 共 9 项全部 PASS，架构专项通过。详细耗时及边界见 [步骤 5 中央记录](web-durable-runs.md)；明确关闭 PG，不算真实 Web/模型/进程恢复或生产分配器装配验收。
+- 后续平台适配状态：Artifacts/WithArtifacts/Executor opt-in 输出接入已由用户独立完成六文件 gofmt、三包专项与全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项顶层测试全部 PASS（含绑定前故障子场景），架构专项通过，部分其他包缓存。真实 PG 显式关闭，不算 SQL/实际 Web 验收；本批证据独立，不沿用上一批 9 PASS。仅在平台闭包保留 owner/session/run 和 capability，trace 从同一 Session 的本次确认区间复用 DeriveTrace；写入 fault 停接入与主/摘要调用，实际模型/Store 关闭及写入 join 后 Seal，再 Finalize。此批不另改内核文件/事件/Store，不将引用视为已有授权取回接口，也不声称所有工具文件 Close 或 RSS/物理磁盘硬边界已获证明。完整生产 lifecycle 与真实 PG/Web 重启仍未验收，503 和步骤 5 开发中状态保持。

@@ -18,23 +18,42 @@ import (
 )
 
 var (
-	ErrReadOnly = errors.New("read-only event store")
-	ErrExecution = errors.New("execution binding is no longer valid")
+	ErrReadOnly            = errors.New("read-only event store")
+	ErrExecution           = errors.New("execution binding is no longer valid")
 	ErrIdempotencyConflict = errors.New("idempotency conflict")
-	ErrInProgress = errors.New("session creation in progress")
-	ErrMigration = errors.New("unsupported or unowned platform schema")
+	ErrInProgress          = errors.New("session creation in progress")
+	ErrMigration           = errors.New("unsupported or unowned platform schema")
 )
 
 //go:embed migrations/001.sql
 var migrationOne string
+
+//go:embed migrations/002.sql
+var migrationTwo string
+
+const currentSchemaVersion = 2
+
+// Version 1 retains its original checksum. Later checksums cover the complete
+// immutable migration prefix, so altering an older migration is rejected too.
+func migrationChecksum(version int) (string, bool) {
+	if version < 1 || version > currentSchemaVersion {
+		return "", false
+	}
+	source := migrationOne
+	if version >= 2 {
+		source += "\n-- go-tiny-claw migration 2 --\n" + migrationTwo
+	}
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:]), true
+}
 
 var schemaPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 // DB borrows an externally owned pool. EventStore.Close closes only its handle;
 // the application closes the pool after all executions and requests have stopped.
 type DB struct {
-	pool *sql.DB
-	schema string
+	pool    *sql.DB
+	schema  string
 	timeout time.Duration
 }
 
@@ -56,27 +75,55 @@ func (d *DB) Migrate(ctx context.Context) error {
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
 	tx, err := d.pool.BeginTx(ctx, nil)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback()
 	// A transaction-scoped lock serializes only migrations in this schema.
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "go-tiny-claw:web-schema:"+d.schema); err != nil { return err }
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "go-tiny-claw:web-schema:"+d.schema); err != nil {
+		return err
+	}
 	var exists bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname=$1)`, strings.Trim(d.schema, `"`)).Scan(&exists); err != nil { return err }
-	if !exists { return ErrMigration }
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname=$1)`, strings.Trim(d.schema, `"`)).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrMigration
+	}
 	var metadata sql.NullString
-	if err = tx.QueryRowContext(ctx, `SELECT to_regclass($1)::text`, d.schema+`.web_schema`).Scan(&metadata); err != nil { return err }
-	checksum := sha256.Sum256([]byte(migrationOne))
+	if err = tx.QueryRowContext(ctx, `SELECT to_regclass($1)::text`, d.schema+`.web_schema`).Scan(&metadata); err != nil {
+		return err
+	}
+	version := 0
 	if metadata.Valid {
-		var version int
 		var stored string
-		if err = tx.QueryRowContext(ctx, `SELECT version, checksum FROM `+d.schema+`.web_schema WHERE singleton=true`).Scan(&version, &stored); err != nil { return errors.Join(ErrMigration, err) }
-		if version != 1 || stored != hex.EncodeToString(checksum[:]) { return ErrMigration }
+		if err = tx.QueryRowContext(ctx, `SELECT version, checksum FROM `+d.schema+`.web_schema WHERE singleton=true`).Scan(&version, &stored); err != nil {
+			return errors.Join(ErrMigration, err)
+		}
+		want, supported := migrationChecksum(version)
+		if !supported || stored != want {
+			return ErrMigration
+		}
 	} else {
-		// Plain CREATE (not IF NOT EXISTS) rejects existing names; transaction
-		// rollback leaves all pre-existing objects untouched.
-		if _, err = tx.ExecContext(ctx, `CREATE TABLE `+d.schema+`.web_schema (singleton boolean PRIMARY KEY CHECK (singleton), version integer NOT NULL, checksum text NOT NULL)`); err != nil { return err }
-		if _, err = tx.ExecContext(ctx, strings.ReplaceAll(migrationOne, "{{schema}}", d.schema)); err != nil { return err }
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_schema VALUES (true,1,$1)`, hex.EncodeToString(checksum[:])); err != nil { return err }
+		// Plain CREATE rejects existing names; rollback preserves existing objects.
+		if _, err = tx.ExecContext(ctx, `CREATE TABLE `+d.schema+`.web_schema (singleton boolean PRIMARY KEY CHECK (singleton), version integer NOT NULL, checksum text NOT NULL)`); err != nil {
+			return err
+		}
+	}
+	migrations := []string{migrationOne, migrationTwo}
+	for next := version + 1; next <= currentSchemaVersion; next++ {
+		if _, err = tx.ExecContext(ctx, strings.ReplaceAll(migrations[next-1], "{{schema}}", d.schema)); err != nil {
+			return err
+		}
+		checksum, _ := migrationChecksum(next)
+		if next == 1 {
+			_, err = tx.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_schema VALUES (true,$1,$2)`, next, checksum)
+		} else {
+			err = changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_schema SET version=$1,checksum=$2 WHERE singleton=true AND version=$3`, next, checksum, next-1))
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -86,36 +133,54 @@ func (d *DB) CheckVersion(ctx context.Context) error {
 	defer cancel()
 	var version int
 	var checksum string
-	if err := d.pool.QueryRowContext(ctx, `SELECT version, checksum FROM `+d.schema+`.web_schema WHERE singleton=true`).Scan(&version, &checksum); err != nil { return errors.Join(ErrMigration, err) }
-	want := sha256.Sum256([]byte(migrationOne))
-	if version != 1 || checksum != hex.EncodeToString(want[:]) { return ErrMigration }
+	if err := d.pool.QueryRowContext(ctx, `SELECT version, checksum FROM `+d.schema+`.web_schema WHERE singleton=true`).Scan(&version, &checksum); err != nil {
+		return errors.Join(ErrMigration, err)
+	}
+	want, _ := migrationChecksum(currentSchemaVersion)
+	if version != currentSchemaVersion || checksum != want {
+		return ErrMigration
+	}
 	return nil
 }
 
 func (d *DB) AuthorizeSession(ctx context.Context, p auth.Principal, id string) error {
-	if !p.Valid() || !workspace.ValidSessionID(id) { return workspace.ErrNotFound }
+	if !p.Valid() || !workspace.ValidSessionID(id) {
+		return workspace.ErrNotFound
+	}
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
 	var found string
 	err := d.pool.QueryRowContext(ctx, `SELECT id FROM `+d.schema+`.web_sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3`, id, p.TenantID, p.UserID).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) { return workspace.ErrNotFound }
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.ErrNotFound
+	}
 	return err
 }
 
 func (d *DB) AuthorizeRun(ctx context.Context, p auth.Principal, id string) error {
-	if !p.Valid() || !workspace.ValidRunID(id) { return workspace.ErrNotFound }
+	if !p.Valid() || !workspace.ValidRunID(id) {
+		return workspace.ErrNotFound
+	}
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
 	var found string
 	err := d.pool.QueryRowContext(ctx, `SELECT r.id FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, id, p.TenantID, p.UserID).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) { return workspace.ErrNotFound }
+	if errors.Is(err, sql.ErrNoRows) {
+		return workspace.ErrNotFound
+	}
 	return err
 }
 
 func changed(result sql.Result, err error) error {
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	n, err := result.RowsAffected()
-	if err != nil { return err }
-	if n != 1 { return fmt.Errorf("%w: conditional update affected %d rows", ErrExecution, n) }
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("%w: conditional update affected %d rows", ErrExecution, n)
+	}
 	return nil
 }

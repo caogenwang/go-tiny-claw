@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"sync"
 
 	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
 )
@@ -40,7 +41,10 @@ type PublicCorpus struct {
 
 // Catalog pins each ID to a version AND an administrator-published content hash.
 // Grant updates may revoke access, but never change content under an existing ID.
-type Catalog struct{ entries map[string]Corpus }
+type Catalog struct {
+	mu      sync.RWMutex
+	entries map[string]Corpus
+}
 
 func NewCatalog(corpora []Corpus) (*Catalog, error) {
 	if len(corpora) > 100 {
@@ -69,6 +73,13 @@ func (c *Catalog) Authorized(p auth.Principal, id string) (Corpus, error) {
 	if c == nil || !p.Valid() {
 		return Corpus{}, ErrNotFound
 	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.authorized(p, id)
+}
+
+// authorized requires mu.RLock; each returned grant slice is detached.
+func (c *Catalog) authorized(p auth.Principal, id string) (Corpus, error) {
 	item, ok := c.entries[id]
 	if ok {
 		for _, reader := range item.Readers {
@@ -81,13 +92,38 @@ func (c *Catalog) Authorized(p auth.Principal, id string) (Corpus, error) {
 	return Corpus{}, ErrNotFound
 }
 
+// SetReaders is a trusted administrator operation, NEVER an HTTP/Agent field.
+// Content identity cannot be changed; an empty list revokes all current grants.
+func (c *Catalog) SetReaders(id string, readers []auth.Principal) error {
+	if c == nil {
+		return ErrNotFound
+	}
+	for _, p := range readers {
+		if !p.Valid() {
+			return ErrNotFound
+		}
+	}
+	copy := append([]auth.Principal(nil), readers...)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item, ok := c.entries[id]
+	if !ok {
+		return ErrNotFound
+	}
+	item.Readers = copy
+	c.entries[id] = item
+	return nil
+}
+
 func (c *Catalog) List(p auth.Principal) []PublicCorpus {
 	items := []PublicCorpus{}
-	if c == nil {
+	if c == nil || !p.Valid() {
 		return items
 	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	for id := range c.entries {
-		if item, err := c.Authorized(p, id); err == nil {
+		if item, err := c.authorized(p, id); err == nil {
 			items = append(items, PublicCorpus{ID: item.ID, Name: item.Name, Version: item.Version})
 		}
 	}

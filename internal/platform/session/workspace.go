@@ -40,15 +40,16 @@ type Workspace struct {
 }
 
 type Manager struct {
-	mu        sync.Mutex
-	roots     Roots
-	limits    Limits
-	catalog   *Catalog
-	managerID string
-	journals  map[string]Journal
-	stopped   atomic.Bool
-	cancelMu  sync.Mutex
-	cancel    context.CancelFunc
+	mu         sync.Mutex
+	roots      Roots
+	limits     Limits
+	catalog    *Catalog
+	managerID  string
+	journals   map[string]Journal
+	stopped    atomic.Bool
+	traceBound atomic.Bool // Exactly one allocator per lifecycle Manager.
+	cancelMu   sync.Mutex
+	cancel     context.CancelFunc
 }
 
 func canonicalDirectory(name string, private bool) (string, error) {

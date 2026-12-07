@@ -11,7 +11,7 @@
 - [x] 阶段 5：多 agent 协作
 - [x] 阶段 6：评估体系
 - [x] 阶段 7：交付运维
-- [ ] 阶段 15：Web 多用户与高并发改造（用户确认步骤 3 提交推送、4A 已提交；4B 存储基础开发中，未编译/数据库验收，HTTP 与后续步骤未完成）
+- [ ] 阶段 15：Web 多用户与高并发改造（用户确认步骤 4 已提交；步骤 5 基础/modelcall/Worker/再授权/TraceAllocator/通用输出已通过各批独立 Go 回归；最新平台 Artifacts 适配六文件及 12 项测试已通过用户独立 Go 回归；真实 PostgreSQL、生产 worker/HTTP lifecycle 与 Web 重启未完成，503 保持）
 
 ---
 
@@ -453,7 +453,7 @@
 
 ## 阶段 15：Web 多用户与高并发改造
 
-**状态**：步骤 1 静态验收通过，步骤 2/3 核心回归通过；用户确认步骤 3 已提交推送并授权进入步骤 4。4A 通用 Store/JSONL 增量读取/派生缓存与资源装配实现、测试已落盘；首次格式化和四包内核专项通过，全量在 Web 关闭兼容断言处失败。用户随后确认 4A 已提交并要求继续，修复版全量/race/vet 及远端状态未独立核验。4B PostgreSQL 事务存储、创建持久接口/对账和区间用量基础正在落盘，编译及真实数据库测试受权限服务阻断；v1 成功处理尚未接入（2026-12-07）
+**状态**：步骤 1 静态验收、步骤 2/3 核心回归通过；用户确认步骤 4 已提交并要求继续步骤 5。任务/许可基础、预算/槽位、含 OpenAI 后端的 modelcall 21 项、executor/轮边界/Worker、再授权/共享读工具、TraceAllocator 与通用输出 hooks 9 项均已由用户独立完成相应 Go 回归，失败/阻断历史保留于下文。最新 Artifacts/WithArtifacts/Executor opt-in 平台产物适配六文件已由用户独立格式化并完成三包专项及全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS（含绑定前故障子场景）。此前助手被阻断记录是历史，本批证据独立；真实 PG 显式关闭，部分其他包缓存，不算实际 Web 验收。实际生产 worker/HTTP/数据库/许可 lifecycle、权威产物清理/取回、真实 PostgreSQL/模型端点/Web 重启尚未完成，v1 503 闸保持（2026-12-07）。最新成功 status 来自本批用户输出（main...origin/main、无暂存条目），是本批代码后的工作树证据，但不是实时远端证明；此后文档同步的 diff/status 重查仍被安全评估服务不可用阻断。提交前仍须审查最新差异/暂存区并先建功能分支。步骤 5 未完成，未暂存提交推送，不进入步骤 6/7。
 
 **当前范围**：只交付里程碑 A——单实例、多用户、只读工具、有界并发、持久任务和安全事件重放。任务级沙盒、多实例和更大规模容量在 A 验收后另出方案，不作为本阶段实施承诺。
 
@@ -519,7 +519,7 @@
 
 **本步说明**：[身份、私有工作区与平台目录隔离](docs/web-identity-workspaces.md)。当前 v1 成功处理受依赖闸阻断；不是可用的多用户聊天或生产 SSO，也不是物理磁盘硬配额/OS 强沙盒。
 
-### 步骤 4：通用存储与增量投影（用户确认 4A 已提交，4B 存储基础开发中）
+### 步骤 4：通用存储与增量投影（用户确认已提交，后续全量 Go 回归通过；真实数据库待验收）
 
 **4A 通用内核，独立交付**：[实现与验收边界](docs/web-session-storage.md)
 - [x] 实现落盘：通用 Store、StartWithStore/OpenWithStore、JSONL 默认兼容；序号检查/错误后拒写/幂等关闭
@@ -527,27 +527,61 @@
 - [x] 实现落盘：OpenSession/TraceDir 通用资源装配，非文件派生不依赖 Path；错误与资源所有权处理
 - [x] 测试已编写：存储契约、读取计数、缓存上限、失败前缀、压缩/续跑、无 Path 装配、并发与用量；首次四包内核专项通过
 - [x] 设计依据与 kernel_files.txt/BASELINE 已同步，不放宽 I2 或闭集
-- [x] 首次全量失败定位与修复落盘：保留 ErrClosed/os.ErrClosed 双分类，Web 关闭失败用例改用真实 Store 错误注入；修复版未重新验证
-- [ ] 修复版格式化、编译、专项/全量 test/race/vet 和最新差异检查通过；首次全量 Web 失败导致 race/vet/Git 检查未执行
+- [x] 首次全量失败定位与修复落盘：保留 ErrClosed/os.ErrClosed 双分类，Web 关闭失败用例改用真实 Store 错误注入；修复版已随后续全量回归通过
+- [x] 用户后续全量 test/race/vet 和当时 diff 检查通过；首次 Web 失败及链中断记录保留，最新差异仍需提交前审查
 - [x] 用户确认通用内核 4A 已提交并要求继续 4B；不再以旧未提交记录阻塞开发
-- [ ] 4A 远端推送状态与修复版回归独立核验；不把提交确认当作测试通过
+- [ ] 4A 提交 ID/实时远端独立核验；提交确认与 Go 回归证据分别记录
 
-**4B PostgreSQL 平台，存储基础开发中**：[实现与验收边界](docs/web-postgres-storage.md)
-- [x] 存储基础落盘：连续 seq 事务追加、run 区间/version 原子更新、绑定执行归属复核、只读句柄及失败后拒写；未编译验证
+**4B PostgreSQL 平台，存储基础 Go 回归通过，真实数据库待验收**：[实现与验收边界](docs/web-postgres-storage.md)
+- [x] 存储基础落盘：连续 seq 事务追加、run 区间/version 原子更新、绑定执行归属复核、只读句柄及失败后拒写；编译/非数据库 Go 回归通过
 - [x] 持久创建基础接口落盘：身份/来源/幂等占位、session/start 与响应同事务、journal 权威对账；不是 HTTP 创建/恢复全流程验收
 - [x] 按 run 区间扫描已记录用量；unknown/partial、负数/溢出/公开安全整数检查；不累计 session/end 快照
-- [x] 数据库测试编写：同 expectedSeq 并发、事务中途回滚、连接池关闭重开、文件派生一致、两段用量、锁等待/旧归属/恢复阻断/缺号及对账失败；未执行
-- [ ] 驱动模块解析与 go.sum、格式化/编译/专项/全量 test/race/vet 及最新差异审查；权限服务阻断，不能记为通过
+- [x] 数据库测试编写：同 expectedSeq 并发、事务中途回滚、连接池关闭重开、文件派生一致、两段用量、锁等待/旧归属/恢复阻断/缺号及对账失败；编译通过，显式真实 PG 执行证据未取得
+- [x] 用户已完成驱动模块解析/go.sum、平台格式化、全量 test/race/vet 与当时 diff/status；不代表数据库集成通过，最新具体差异仍待提交前审查
 - [ ] HTTP 创建处理、私有配置/连接池生命周期、启动恢复与失败占位释放接入；当前 v1 503 闸保持，不伪造 201/202
 - [ ] 真实 PostgreSQL 验收（显式 claw_test 专用账号及本次新建 schema）；未设置测试凭证的 skip 不算通过
-- [ ] 平台适配独立验收提交推送，不以 fixture 或 4A 代替 PostgreSQL 联调
+- [x] 用户最新确认步骤 4 已提交并要求继续步骤 5；助手未独立核验提交 ID/最新分支/远端，不将此确认等同于 PostgreSQL 联调通过
 
-### 步骤 5：持久任务、预算与单实例重启
-- [ ] 持久接收/幂等后返回 202，同会话串行、限额与租户公平调度
-- [ ] 记录实例代次与事件区间，确认旧进程退出后将遗留 running/cancel_requested 标中断
-- [ ] 中断会话阻止新任务及 queued 执行；确认后仅创建新会话，不自动重试
-- [ ] 服务层先包装主/摘要 Provider 再传入 harness，不使用评测 WrapProvider
-- [ ] 流式/摘要限额、缺 usage 预留、重启、过载、取消竞争与公平性测试通过
+### 步骤 5：持久任务、预算与单实例重启（组件 Go 回归通过，含 executor 26 项及 Worker；生产装配未完成）
+
+**本步说明**：[持久任务、预算与单实例重启](docs/web-durable-runs.md)。不修改已提交的 001.sql、内核事件/Store 或 CLI 默认行为，不装配 Inbox，不进入步骤 6/7。通用输出资源装配演进按设计约束 §9.3 先行说明，只改既有 harness/tools 文件，具体差异另行审查，不冒称纯平台零内核修改。
+
+- [x] 基础落盘：002 增量迁移/v1 原摘要与 v2 完整前缀校验，DDL/版本同事务
+- [x] 基础落盘：任务/首次 queued 快照/幂等同事务，24h 过期、所有非终态接收额度、owner 隔离；不等于 HTTP 202 已开放
+- [x] 基础落盘：有限执行额度、同会话 FIFO/活跃排斥、持久租户服务顺序、公平领取
+- [x] 基础落盘：Linux/macOS 本机固定文件许可、持久机器/许可身份、新实例代次、已知旧归属中断与恢复阻断；未知归属拒绝接管
+- [x] 基础落盘：queued 取消与 cancel_requested 分离、固定快照 GET、状态/version/本次 usage 同事务读取、停止/关闭/本次 ending 的条件终态
+- [x] 测试已编写：状态/DTO/预算溢出、文件锁/re-exec 子进程、PG 幂等/过期/额度/回滚/公平/FIFO/取消/恢复/终态/迁移失败回滚；修复后的专项/全量 Go 回归通过，显式 PG 证据未取得
+- [x] 预算/槽位基础：主/摘要共享保守账本、有限调用次数、未知/失败保留预留、完整成功结算；全局/租户额度原子取得，有界等待/取消/关闭与 lease 所有权；新增四文件已通过用户 Go 回归
+- [x] 用户完成预算/槽位 gofmt、run/scheduler 专项及全量 test/race/vet/diff/status；部分其他包使用缓存，不代替真实 Provider/数据库验收
+- [x] 平台 modelcall 原版控制层及测试：可信 Backend/Reply、主/摘要共享预算/槽位/停止上下文、有限期限、保守结算、Close 取消并等待实际返回；关闭不明确不放槽、阻断全局新接入，不暴露流式接口；用户 11 项专项及全量 Go 回归通过
+- [x] OpenAI 协议后端与测试落盘：明确 max_completion_tokens/n=1/stream=false/store=false，可信端点+模型硬输入 ceiling，HTTP1 新连接、不重试/重定向/代理、不关闭证书验证，有限请求/响应/时间；等待 request/response Close 确认，严格 usage/结束证据
+- [x] 控制层增量及测试落盘：输出触顶（含工具参数截断）、后端更早 deadline、协议/响应/调用/用量硬闸停止主/摘要 Group，不被摘要降级绕过；用户回归通过
+- [x] 用户完成含 OpenAI 后端/控制层增量的 modelcall gofmt、21 项专项、全量 test/race/vet/diff/status；不代表真实供应商/PG/应用验收
+- [x] 单任务 executor 初版/测试落盘：绑定 Store、B+Q、共享 Group 与真实 harness、持久取消探针、实际 Close/join、基础设施不明确停服务；当前授权/强隔离读工具/trace 的生产 hook 未装配
+- [x] 平台预算终态映射、精确归属 ExecutionStatus 及单测/显式 PG 测试落盘；不改内核事件
+- [x] 用户完成 executor 初版/终态/探针 gofmt、executor 14 项及 run/storage 非数据库专项、全量 test/race/vet/diff/status；所有 PG 用例因未配置测试凭证而跳过
+- [x] 轮边界解释契约与平台增量/测试落盘：只允许本次 continue + max_turns/budget 连续相邻 pair + 可信失败/typed 轮数证据 + 停止/关闭确认，不补写内核事件
+- [x] 用户完成轮边界增量格式化、专项与全量 Go 回归；真实 harness max_turns/token_budget 与四种解释拒绝矩阵通过；只有 session/end 的预算停止仍保守中断
+- [ ] 真实端点能力/上游输出上限/硬输入边界及模型用量验收；本地 mock 不证明厂商行为，不能直接包装旧无界 Provider，不用字符估算硬上界或评测 WrapProvider
+- [x] 有界 Worker/coordinator 初版及 11 项顶层测试落盘：领取前容量、独占 Executor、合并唤醒/轮询、Claim 有限期限与停止通知、实际 join、终态 ACK/本地 active 释放闸、不明确不重试
+- [x] 用户完成 Worker 与轮边界七文件 gofmt、executor 26 项/run/storage 非数据库专项及全量 test/race/vet/diff/status；覆盖全部 11 项 Worker 与 transition 闸；PG 明确跳过，不算真实应用验收
+- [x] 生产再授权适配及共享隔离读工具落盘：DB owner/source/start、ready journal/marker/私有 files、当前 grant/固定 model 核验；trace 只选择已准备的私有空目录，权威故障停服务不 Finalize
+- [x] 用户另行完成再授权/共享读工具 12 文件 gofmt、四包专项及全量 test/race/vet/diff/status，完整链通过；新增 14 PASS、1 PG SKIP。助手先前被阻断命令仍是未执行的历史，不算真实 PG/应用验收
+- [x] TraceAllocator 组件及 12 项测试落盘：持久全局/租户目录与字节预留、受限独占写入、封存/保留期/权威终态后的自建资源清理、重开拒绝未知证据、Close join；不是旧 harness/Registry 直接写入的硬配额
+- [x] 用户完成 TraceAllocator/Manager 绑定三文件 gofmt、三包专项及全量 test/race/vet/diff/status；助手核验完整输出 bm02qw6vf.txt，新增 12 项测试全部 PASS，独立覆盖 context/os.Root 补强；PG 显式跳过，不算实际 Web/进程恢复验收
+- [x] 通用输出装配依据 §9.3 与 TraceOutput/SpillOutput/OutputSink 入口及 9 项测试落盘：注入后无旧写入 fallback，明确记录错误/引用；默认 CLI 不变，不新增内核文件或事件
+- [x] 用户另行完成通用输出五文件格式化、tools/harness/archtest/executor 专项及全量 test/race/vet/diff/status；助手核验 brwv1gd7f.txt，新增 9 项全部 PASS，独立覆盖静态补强；助手先前被阻断命令仍是未执行的历史，真实 PG 未开启
+- [x] 平台产物适配源码及 12 项顶层测试落盘：WithArtifacts 在当前再授权后 Prepare 新能力，Executor 接管错误/迟到回复、一次绑定并传递输出 hooks；故障停止全部本地接入/主摘要调用，本次事件区间派生 trace，实际模型/Store 关闭及写入 join 后才 Seal，再 Finalize；含 foreign/reused/绑定前故障拒绝，未代表验证通过
+- [x] 用户完成本批六文件 gofmt、executor/session/archtest 专项和全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS（含绑定前故障子场景），独立覆盖本批；真实 PG 显式关闭，部分其他包缓存，不算实际 Web/生产 lifecycle 验收
+- [ ] 在实际服务装配 allocator/WithArtifacts 入口、权威终态清理及授权引用取回；旧 TraceDir 兼容入口仍无 allocator 字节保证，整个 session 的通用 Span 不等于本 run 指标
+- [ ] 生产 worker/harness/绑定 Store/再授权适配与 trace 分配/产物预算装配，取消追赶和许可丢失停止服务；不能提前释放许可或同会话执行权
+- [ ] 步骤 4 创建协调/失败占位释放/配置/池生命周期/完整启动对账接入；新任务与幂等重放逐次验证当前语料权限
+- [ ] HTTP 持久接收成功 202/查询/取消接入；当前 v1 503 成功闸保持
+- [x] 用户执行 mod tidy 与平台 gofmt，取得全部包编译输出；不再把依赖解析标为未执行
+- [x] 用户完成许可夹具格式化、scheduler 专项、全量 test/race/vet/diff/status；旧基础修复已验证，不覆盖随后新增的预算/槽位代码
+- [ ] 显式 claw_test/claw_test_app 的真实 PG、实际执行器取消/恢复/未知消费验证；未配置 skip、SQL fixture 或测试子进程不替代实际 Web 生命周期验收
+- [ ] 本步独立验收后检查最新差异/暂存区与分支，再按授权单独提交推送；不混入其他阶段改动
 
 ### 步骤 6：安全 SSE 与任务状态同步
 - [ ] 历史/SSE 共用白名单，以 Event.Seq 重放，过滤事件用 next_seq/checkpoint 推进游标
@@ -570,7 +604,15 @@
 
 **交付要求**：已获用户授权开始按七步顺序开发，每个独立验收步骤完成后单独提交并推送；遵循权限模式，不绕过阻断。阶段 14 Docker、本地 MySQL 与其他已有改动独立处理；共享 README/TODO 的本步差异需单独选择，不能全文件暂存带入旧改动。数据库、浏览器、真实模型与 Go 回归证据分开记录。
 
-**当前验证记录**：2026-12-06，步骤 1 的静态验证任务 `bui64lky8` 退出码 0，用户确认已提交推送。步骤 2 用户在本会话实际执行格式化、`go test ./cmd/web -count=1`、`go test ./...`、`go test -race ./...`、`go vet ./...`、`git diff --check` 和状态查询，命令链运行到最后且无错误：Web 专项 1.360s、全量 Web 1.003s、Web race 2.423s 均通过，部分未改包使用测试缓存；真实本地 socket 与资源回归包含在专项测试中，不是实际 Web 二进制/浏览器/模型或容量验收。当时工作树为 main...origin/main、八项步骤 2 待提交文件，不能作为后续提交后的最新状态。用户随后确认步骤 2 已提交并授权第三步。第三步用户随后在本会话执行格式化、专项/全量 test/race/vet、`git diff --check` 和状态查询，命令链全部通过：专项 Web/auth/workspace 为 1.313s/1.047s/1.802s，全量对应 1.317s/0.735s/1.009s，race 对应 2.537s/2.330s/2.465s。真实回环 socket、身份/归属依赖闸与退出测试包含在通过的测试中；不等于实际 Web 进程/浏览器/数据库/模型验收。最新用户工作树输出为 main...origin/main，只显示本步六项已跟踪修改和新增平台代码/测试/文档，未显示 Docker/数据库安装改动。助手 Git 查询仍被权限评估服务不可用阻断；未创建第三步分支、提交或推送，没有后台代理或绕过执行。该段主分支输出仅为第三步提交前的历史证据。用户随后明确确认步骤 3 已提交推送并授权进入第四步；不再将第三步交付视为阻塞。4A 实现/测试已落盘并同步通用内核基线。用户实际执行首次 gofmt 和内核专项，session/harness/engine/archtest 分别通过（0.946s/0.823s/2.061s/1.563s）；全量 test 失败于 Web 关闭兼容测试，后续 race/vet/diff/Git 查询因 && 链中断而未执行。2026-12-07 关闭兼容修复已落盘，但助手重验仍被权限评估服务阻断，助手未取得修复版格式化/重验输出；用户随后确认 4A 已提交并要求继续 4B。2026-12-07，4B 存储/迁移/创建持久接口/区间用量和显式 PostgreSQL 测试已开始落盘；依赖版本查询、Git 状态及格式化/mod tidy/回归命令均被权限评估服务阻断，未执行、未生成 go.sum 或提交 4B。HTTP 创建/生命周期与启动恢复尚未接入，不关闭现有 503 闸。最新差异、暂存区、提交 ID 与实时远端状态仍待第四步交付前审查。PostgreSQL 安装验收独立保留；真实身份部署、数据库通知、重启持久化与 Go 集成仍待验收。
+**当前验证记录**：2026-12-06，步骤 1 的静态验证任务 `bui64lky8` 退出码 0，用户确认已提交推送。步骤 2 用户在本会话实际执行格式化、`go test ./cmd/web -count=1`、`go test ./...`、`go test -race ./...`、`go vet ./...`、`git diff --check` 和状态查询，命令链运行到最后且无错误：Web 专项 1.360s、全量 Web 1.003s、Web race 2.423s 均通过，部分未改包使用测试缓存；真实本地 socket 与资源回归包含在专项测试中，不是实际 Web 二进制/浏览器/模型或容量验收。当时工作树为 main...origin/main、八项步骤 2 待提交文件，不能作为后续提交后的最新状态。用户随后确认步骤 2 已提交并授权第三步。第三步用户随后在本会话执行格式化、专项/全量 test/race/vet、`git diff --check` 和状态查询，命令链全部通过：专项 Web/auth/workspace 为 1.313s/1.047s/1.802s，全量对应 1.317s/0.735s/1.009s，race 对应 2.537s/2.330s/2.465s。真实回环 socket、身份/归属依赖闸与退出测试包含在通过的测试中；不等于实际 Web 进程/浏览器/数据库/模型验收。最新用户工作树输出为 main...origin/main，只显示本步六项已跟踪修改和新增平台代码/测试/文档，未显示 Docker/数据库安装改动。助手 Git 查询仍被权限评估服务不可用阻断；未创建第三步分支、提交或推送，没有后台代理或绕过执行。该段主分支输出仅为第三步提交前的历史证据。用户随后明确确认步骤 3 已提交推送并授权进入第四步；不再将第三步交付视为阻塞。4A 实现/测试已落盘并同步通用内核基线。用户实际执行首次 gofmt 和内核专项，session/harness/engine/archtest 分别通过（0.946s/0.823s/2.061s/1.563s）；全量 test 失败于 Web 关闭兼容测试，后续 race/vet/diff/Git 查询因 && 链中断而未执行。2026-12-07 关闭兼容修复已落盘，但助手重验仍被权限评估服务阻断，助手未取得修复版格式化/重验输出；用户随后确认 4A 已提交并要求继续 4B。2026-12-07，4B 存储/迁移/创建持久接口/区间用量和显式 PostgreSQL 测试已开始落盘；依赖版本查询、Git 状态及格式化/mod tidy/回归命令均被权限评估服务阻断，没有执行；原有 go.sum 存在，新增依赖校验项未解析补齐，当时助手未提交 4B。HTTP 创建/生命周期与启动恢复尚未接入，不关闭现有 503 闸。最新差异、暂存区、提交 ID 与实时远端状态仍待第四步交付前审查。PostgreSQL 安装验收独立保留；真实身份部署、数据库通知、重启持久化与 Go 集成仍待验收。用户最新确认步骤 4 已提交并要求继续；步骤 5 持久任务/002 迁移/许可/旧代次恢复/取消/公平领取/条件终态基础与测试已落盘，另补幂等键过期、全局额度、迁移失败回滚、同代次重复登记核对未知执行者及 DTO 开始/用量证据测试。新一轮 Git status/diff 查询仍因权限评估服务不可用未执行；没有格式化、模块解析、编译、测试或实际数据库/应用结果，没有后台 agent、暂存、提交或推送。完整执行器、Provider 预算与 HTTP/生命周期尚未装配，保持依赖闸和步骤 5 开发中状态。随后用户实际执行 mod tidy（pgx/v5 v5.7.6 及依赖下载）和平台 gofmt；首次全量 test 编译成功，Web 3.703s、session 1.961s、harness 3.814s、engine 3.194s、archtest 0.930s、run 4.270s、storage 1.321s 显示 ok，scheduler 4.666s 失败于首次许可获取的两个用例。race/vet/diff/status 因 && 中断没有执行，storage 包 ok 不等于真实 PG 验收。已核对本机 Go testing.makeTempDir 返回目录用 0777 创建，不能保证私有权限；仅测试夹具新建 0700 state 子目录，保留生产 Acquire/不安全目录拒绝。助手当时格式化两份修复测试及 scheduler 重验仍因自动安全评估服务不可用而未执行，未标通过，也未提交推送。
+
+**后续验证与当前停点（2026-12-07）**：用户随后执行夹具格式化、scheduler 专项、全量 test/race/vet/diff/status，完整链成功；scheduler 专项 0.631s、全量 scheduler/storage 0.232s/0.657s，race scheduler/storage/run/Web 5.168s/3.218s/5.023s/3.135s 均通过。许可夹具修复已验证，历史失败不再代表当前基础状态。最近用户 status 为 main...origin/main，未显示暂存条目，具体差异/实时远端未独立审查。随后新增 call_budget.go/test 与 call_slots.go/test，预算/槽位尚未接 Provider 或 worker；新四文件的格式化/test/race/vet 及最新 Git 检查尝试因自动安全评估服务不可用未执行，不能沿用上一轮通过结果。步骤 5 整体未完成，显式 PostgreSQL与真实执行器仍待验收，未暂存、提交或推送。
+
+**最新验证与开发（2026-12-07）**：用户已实际格式化预算/槽位四文件并完成专项、全量 test/race/vet/diff/status；专项 run/scheduler 0.554s/1.056s，全量 run/scheduler/storage 0.191s/0.952s/0.642s，race 2.383s/3.009s/1.470s 均通过（部分其他包缓存），最新 status 仍为 main...origin/main、未显示暂存条目。随后新增 internal/platform/modelcall/provider.go/test，将可信 Backend 证据、预算、槽位、期限及实际返回前不释放资源的 Close 串联为平台 LLMProvider 适配，包含共享主/摘要与实际 harness 合成后端测试。助手最初的新 package 验证尝试因自动安全评估服务不可用未执行；用户随后完成原版 modelcall 11 项专项（0.984s）、全量 test（0.510s）/race（1.743s）/vet/diff/status，均通过。继而新增 OpenAI 协议后端、严格序列化/解码、本地 HTTP/TLS/关闭夹具及控制层硬错误增量；本次助手 gofmt/专项/全量 test/race/vet/diff/status 仍因自动安全评估服务不可用未开始执行，后续静态补充也尚未验证。新增代码不沿用原版通过结论，具体范围与复现入口见 [步骤 5 中央记录](docs/web-durable-runs.md)。真实端点验收、worker、PG 与 HTTP/数据库生命周期仍待完成；未暂存、提交或推送。
+
+**最新证据与停点补充**：用户随后完成含 OpenAI 后端/控制层增量的 modelcall 全部 21 项测试及全量 test/race/vet/diff/status，完整链成功、stderr 空；专项 1.066s，全量 modelcall/archtest 1.186s/0.618s，race 2.391s/1.623s，部分其他包缓存。之前的“后端待验证”是历史时点，不是当前状态。其后新增 executor/Store tracker/PG 适配、ExecutionStatus 及预算终态映射，助手验证尝试未执行；用户随后实际完成 gofmt、executor 初版 14 项、run/storage 非数据库专项及全量 test/race/vet/diff/status，完整链通过、stderr 空。所有 PG 用例因 CLAW_POSTGRES_TEST_DSN_FILE 未设置而跳过。之后仅在平台落盘 continue + max_turns/budget 的有限解释及真实 harness/拒绝矩阵测试；格式化/回归再次因自动安全评估服务不可用未执行，增量不沿用初版通过结果。只有 session/end 的预算停止仍保守中断，不伪造事件。详细范围及复现入口统一见 [步骤 5 中央记录](docs/web-durable-runs.md)。当前未接完整 worker/可信授权生产 hook，503 闸保持，未暂存提交推送。
+
+**当前最新停点（2026-12-07）**：用户已格式化轮边界/Worker 七文件并完成三包专项、全量 test/race/vet/diff/status，覆盖 executor 26 项（含 Worker 11 项及 transition 闸）与 Completion 拒绝矩阵，全部通过；专项 executor/run/storage 为 1.834s/1.071s/0.671s，race 为 2.266s/2.929s/3.399s，部分其他包缓存。PG 明确未配置而跳过。此后落盘 DB 来源再授权、Manager ready/当前 grant 检查、Catalog 并发管理员授权更新、共享隔离读工具、私有空 trace 目录选择及 15 项测试；助手这批命令被服务不可用阻断后，用户另行完成 12 文件 gofmt、四包专项及全量 test/race/vet/diff/status，完整链通过（新增 14 PASS、1 PG SKIP）。随后新增 TraceAllocator/Manager 单个绑定及 12 项测试，提供持久资源预留、有界独占写入和权威终态后的保留清理；助手本批验证尝试被安全评估服务不可用阻断，未执行；用户随后另行完成三文件格式化、三包专项及全量 test/race/vet/diff/status，助手核验完整输出，新增 12 项测试全部 PASS。此后按设计约束 §9.3 落盘通用 TraceOutput/SpillOutput 入口及 9 项测试，助手格式化/专项/全量验证尝试仍被服务不可用阻断，未执行；用户随后另行完成五文件格式化、四包专项及全量 test/race/vet/diff/status，助手核验 brwv1gd7f.txt，新增 9 项全部 PASS，覆盖静态补强，真实 PG 未开启；此前被阻断属于助手历史尝试。这批确有既有 harness/tools 内核差异，但不改事件/Store/CLI 默认或文件集合。此后 Artifacts/WithArtifacts/Executor opt-in 接入及 12 项顶层测试已落盘，真实传递输出 hooks，写入 fault 停服务，本次事件区间派生 trace，实际模型/Store 关闭及产物 join 后 Seal，再 Finalize；包含绑定前故障拒绝。用户随后独立完成六文件格式化、三包专项及全量 test/race/vet/diff/status；助手核验 bd2z2uesf.txt，新增 12 项全部 PASS，包含绑定前故障子场景。此前助手被阻断是历史，本批结果独立，不沿用上一批 9 PASS；真实 PG 显式关闭，部分其他包缓存。旧 TraceDir 兼容路径仍无分配器字节保证，实际 cmd/web/HTTP/DB/permit/Worker lifecycle、权威清理和授权取回未装配，503 保持，真实 PG/Web 重启未验收，步骤 5 未完成，未暂存提交推送。详见中央记录。
 
 ---
 
