@@ -341,3 +341,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 - 用量只统计 assistant/message，忽略 session/end 快照；负数和 int 溢出报错，不变成零或无限预算。平台的区间统计与 unknown/partial 仍由后续平台层处理；CLI 的累计预算含义不变。
 - 现有无 context 的 Session 方法保留收尾语义，内部用独立背景 context 做持久操作；远程 Store 适配器必须自行限定每次 I/O 时长。JSONL 保持本地普通文件的 Write/Sync 语义，context 在操作前和记录间检查，不能对阻塞磁盘/Sync 承诺硬期限；不能用遗留后台写协程伪装已经停止。调用方可用 Events(ctx) 取消读取，不能因运行 context 已取消而默默省略结束记录。
 - 这是通用内核演进，不是新业务接入；同步 kernel_files.txt，但不放宽 I2、业务词汇/连接器禁入或事件闭集测试。4A 未经编译/test/race/vet 前不能记为验收通过；PostgreSQL、HTTP 持久创建、任务和安全 SSE 不属于 4A 的实现证明。
+
+### 9.2 步骤 4B：平台 PostgreSQL（2026-12-07，开发中）
+
+细化依据先行记录于 [web-postgres-storage.md](web-postgres-storage.md)。平台借用连接池并构造 owner/run-bound Store；内核签名和事件不变。事务采用会话行 → run 行锁定顺序，连续 seq 与区间/version 原子提交；失败写句柄不能重试。创建幂等占位、初始化事件与响应属于平台事务，journal 属于跨介质证据；数据库读失败、commit 不明确或证据不匹配不能当作可删除目录的依据。运行中的全量对账不是合法补偿方式，启动恢复还需旧进程停止/单实例前提。当前只落盘存储基础和测试，HTTP 装配及恢复流程尚未接入，未编译/真实数据库验收，不放开依赖闸或扩大工具权限。

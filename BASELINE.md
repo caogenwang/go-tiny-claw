@@ -216,9 +216,9 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 - trace 里没有 `compact` / `approval.wait` / `provider.retry` 节点（阶段 7）
 - 日志无关联 ID，并发任务的工具输出交错后无法归因（阶段 7）
 
-## Web 步骤 4A：通用内核存储演进（2026-12-06，落盘待验收）
+## Web 步骤 4A：通用内核存储演进（2026-12-06；2026-12-07 用户确认已提交）
 
-这是通用内核演进，不是业务接入；依据先行记录于 `docs/00-design-constraints.md §9.1`，说明见 `docs/web-session-storage.md`。用户已确认第三步提交推送并授权进入第四步；4A 独立验收提交后再开展 4B PostgreSQL 平台适配。
+这是通用内核演进，不是业务接入；依据先行记录于 `docs/00-design-constraints.md §9.1`，说明见 `docs/web-session-storage.md`。用户已确认第三步提交推送，随后确认 4A 已提交并授权继续 4B PostgreSQL 平台适配；修复版回归与远端状态未独立核验。
 
 | 文件 | 改动与边界 |
 |---|---|
@@ -232,4 +232,10 @@ go run ./cmd/bench -base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-in
 | 新增 session/harness Store 测试与 engine usage 测试 | 契约、失败与缓存重建、读取计数、压缩/续跑、无 Path 装配及并发回归；首次内核专项通过，修复版待重验 |
 | `cmd/web/chat_test.go` | 2026-12-07 适配幂等关闭：Store 边界实际关闭错误注入，检查错误合并、重复关闭保留错误和资源不可继续使用；保留取消/退出回归 |
 
-**验证记录**：用户在本会话执行首次 gofmt 与内核四包专项成功（session/harness/engine/archtest 为 0.946s/0.823s/2.061s/1.563s）。首次全量 test 失败于 Web 关闭断言：新 ErrClosed 未保留 os.ErrClosed 分类，以及旧测试用重复 Close 模拟失败。修复已落盘，ErrClosed 兼容原分类并用 Store 注入真实关闭错误；修复版格式化与回归尝试仍被权限服务阻断。首次链在全量失败处停止，race/vet/diff/Git 查询没有执行，4A 未验收或提交推送。没有实际应用成功证据。JSONL 普通文件 Write/Sync 不承诺阻塞磁盘的硬期限；远程 Store 适配器须限定操作时间。PostgreSQL 事务/连续 seq/run 区间及真实恢复一致性属于 4B，不能以测试 fixture 或内核变更代替验收。
+**验证记录**：用户在本会话执行首次 gofmt 与内核四包专项成功（session/harness/engine/archtest 为 0.946s/0.823s/2.061s/1.563s）。首次全量 test 失败于 Web 关闭断言：新 ErrClosed 未保留 os.ErrClosed 分类，以及旧测试用重复 Close 模拟失败。修复已落盘，ErrClosed 兼容原分类并用 Store 注入真实关闭错误；修复版格式化与回归尝试仍被权限服务阻断。首次链在全量失败处停止，race/vet/diff/Git 查询没有执行；用户随后确认 4A 已提交，但修复版验证结果与远端状态未独立核验。没有实际应用成功证据。JSONL 普通文件 Write/Sync 不承诺阻塞磁盘的硬期限；远程 Store 适配器须限定操作时间。PostgreSQL 事务/连续 seq/run 区间及真实恢复一致性属于 4B，不能以测试 fixture 或内核变更代替验收。
+
+## Web 步骤 4B：PostgreSQL 存储基础（2026-12-07，开发中）
+
+依据及验收边界见 `docs/web-postgres-storage.md`。本轮只新增平台层 `internal/platform/storage` 与 `internal/platform/run`，未修改内核文件、事件或基线清单：事务迁移/ownership、绑定执行者的 Store、连续 seq/run 区间/version 原子追加、创建幂等占位/start/响应同事务、journal 对账，以及按 run 区间派生 unknown/partial 用量。新增单测与显式真实 PostgreSQL 测试；数据库用例只允许 claw_test 专用账号及测试本次新建的随机 schema，未配置凭证时明确 skip。
+
+`go.mod` 加入固定候选 pgx/v5 v5.7.6；模块版本查询、格式化/mod tidy/编译/专项/全量 test/race/vet/diff 与 Git 状态均被权限评估服务阻断，未执行，go.sum 未生成，不称依赖已下载或实现已经编译。未连接、迁移、重启或重装数据库，未启动应用/模型，未提交推送 4B。HTTP 创建协调器、失败占位释放、旧进程已停止前提下的启动恢复及连接池生命周期尚未接入，现有 503 依赖闸保留。本轮不是完整步骤 4、真实任务、SSE 或生产多用户验收。
