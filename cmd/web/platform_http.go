@@ -24,6 +24,7 @@ type webPlatform struct {
 	lifecycle  *webRuntime
 	auth       auth.Verifier
 	owners     resourceOwners
+	history    *historyReader
 	outputs    *runOutputs
 	runs       runService     // nil keeps submit/get/cancel behind the 503 gate.
 	sessions   sessionService // nil keeps createSession behind the 503 gate.
@@ -208,9 +209,11 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !validatePlatformQuery(w, r, sid, stream, events, paged) {
 		return
 	}
-	// Only session creation and durable run acceptance/query/cancel have success
-	// handlers. Lists, history and SSE keep the 503 gate: no success DTO is
-	// fabricated from temporary memory state.
+	if events && p.history != nil {
+		p.history.serve(w, r, identity.Principal, sid)
+		return
+	}
+	// Lists and SSE remain gated until their durable readers are wired.
 	if runOp == "create" && p.sessions != nil {
 		p.createSession(w, r, identity.Principal, body)
 		return

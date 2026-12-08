@@ -104,7 +104,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	start := func() *outputProcess { return startOutputProcess(t, bin, config, base) }
 	app := start()
 	app.login(t, roots.State, 0)
-	run := func() string {
+	run := func() (string, string) {
 		sid := app.resourceID(t, "/api/v1/sessions", `{"corpus_id":"c_fixture001"}`, 201)
 		if !workspace.ValidSessionID(sid) {
 			t.Fatal("bad session ID")
@@ -122,7 +122,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			}
 			switch snap.Status {
 			case "succeeded":
-				return rid
+				return sid, rid
 			case "queued", "running":
 				time.Sleep(25 * time.Millisecond)
 			default:
@@ -130,10 +130,43 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			}
 		}
 		t.Fatal("fixture run did not finish")
-		return ""
+		return "", ""
 	}
-	due := run()
-	fresh := run()
+	_, due := run()
+	sid, fresh := run()
+	history := "/api/v1/sessions/" + sid + "/events"
+	_, hidden := app.request(t, "GET", history+"?limit=1", "", 200)
+	var first struct {
+		Items []json.RawMessage
+		Next  string `json:"next_seq"`
+		More  bool   `json:"has_more"`
+	}
+	if json.Unmarshal(hidden, &first) != nil || first.Items == nil || len(first.Items) != 0 || first.Next != "1" || !first.More {
+		t.Fatal("private initialization row did not advance history")
+	}
+	_, page := app.request(t, "GET", history+"?after_seq=1", "", 200)
+	var events struct {
+		Items []struct {
+			Type  string
+			RunID string `json:"run_id"`
+		}
+	}
+	if json.Unmarshal(page, &events) != nil || len(events.Items) == 0 || events.Items[len(events.Items)-1].Type != "session/end" {
+		t.Fatal("confirmed end missing from history")
+	}
+	seenTool := false
+	for _, e := range events.Items {
+		if e.RunID != fresh {
+			t.Fatal("wrong historical run")
+		}
+		if e.Type == "tool/result" {
+			seenTool = true
+		}
+	}
+	if !seenTool || !bytes.Contains(page, []byte(`"finished"`)) || bytes.Contains(page, []byte("sample.txt")) || bytes.Contains(page, []byte("fixture output")) || bytes.Contains(page, []byte(`"arguments"`)) {
+		t.Fatal("unsafe or incomplete history projection")
+	}
+	app.request(t, "GET", history+"?after_seq=9223372036854775807", "", 400)
 	path := func(rid string) string { return "/api/v1/runs/" + rid + "/artifacts/output_000001.txt" }
 	check := func(rid string) {
 		h, b := app.request(t, "GET", path(rid), "", 200)
@@ -145,6 +178,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	check(fresh)
 	app.login(t, roots.State, 1)
 	app.request(t, "GET", path(fresh), "", 404)
+	app.request(t, "GET", history, "", 404)
 	app.stop(t)
 	// Advance only one acknowledged sealed timestamp in this stopped test fixture;
 	// do not sleep 24h, change the host clock or add a production expiry override.
