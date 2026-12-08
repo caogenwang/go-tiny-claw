@@ -594,6 +594,7 @@
 
 ### 步骤 6：安全 SSE 与任务状态同步
 - [x] [6A 安全分页历史](docs/web-event-replay.md)：实际 `listEvents`、可供 SSE 复用的白名单投影、过滤游标和待确认结束屏障；已通过真实 PostgreSQL 和 Web 子进程专项
+- [x] [6B 共享内容追赶器（内部组件）](docs/web-event-replay.md#6b-共享内容追赶器)：分身份／会话共享已投影页，按各自游标补发，通知仅唤醒、定时补读；通过并发专项和真实 PostgreSQL 测试，未开放流接口
 - [ ] SSE 接入同一白名单，以 Event.Seq 重放，过滤事件用 checkpoint 推进游标
 - [ ] run ID/version 独立快照，重连不承诺所有中间状态重放
 - [ ] NOTIFY 仅唤醒，共享有界追赶器与定时补偿，无 outbox/统一投递序号
