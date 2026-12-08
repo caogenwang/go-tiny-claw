@@ -580,6 +580,7 @@
 - [x] 后续 OpenPool 凭证父目录别名隔离补强及 1 项非 PG 测试源码落盘：规范化父目录后按 inode 祖先拒绝 corpus/workspace/trace 深层别名，打开已核验路径；不读真实凭证，不连接数据库
 - [x] 用户独立完成后续 connect.go/connection_path_test.go 两文件 gofmt/凭证专项/全量 test/race/vet/diff/status，完整链通过、新加 1 项 PASS；专项 storage 0.661s，全量/race storage 0.763s/2.199s，部分其他包缓存。不沿用首批 b9rflv23m.txt，累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭；助手先前阻断是历史，不算 SQL 或完整应用验收
 - [ ] 实际 cmd/web 启动/HTTP 交互/取消/故障驻留/第二实例排斥/重启验收；Worker 可能领取既有 queued，未经授权不运行真实任务库/模型
+- [x] 2026-12-08 实际 cmd/web 二进制 + 真实 PG（claw_test 独立 schema claw_e2e）+ 本地模拟模型端到端：创建/幂等重放/提交/成功完成、同键异文 409、跨用户 404、排队与运行中取消、其余路由 503、第二实例拒绝启动、SIGTERM 干净退出后重启数据保留、SIGKILL 后 executor_lost 中断/会话阻断/排队可取消/显式重开全部符合契约。故障驻留（收尾不明确时保持进程）未在实际进程中触发验证
 - [ ] 权威终态清理及授权引用取回；旧 TraceDir 兼容入口仍无 allocator 字节保证，整个 session 的通用 Span 不等于本 run 指标
 - [ ] 步骤 4 HTTP 创建协调/失败且未接受占位安全恢复与明确释放；真实 PG/实际应用验收前不勾选
 - [x] 2026-12-08 createSession 201 源码接线：ReleaseCreation 等待在途提交后删除未提交行或采用已提交响应，ReleaseUncommitted 只删本进程准备且证据完全一致的工作区；不可收尾时保留并停服务。新增 7 项非 PG 测试及 1 项显式 PG 测试（SKIP）；助手本机全量 test/race/vet/diff 通过（PG 显式关闭）。启动时遗留 pending 仍拒绝启动，不自动接管

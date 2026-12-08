@@ -137,6 +137,29 @@ createSession 现返回 201（首次持久响应原字节，无 Location）；�
 
 范围：这是存储层 SQL 证据（迁移、幂等、额度、公平领取、取消、终态、启动恢复、创建释放），用的是测试账号与测试库。不是实际 cmd/web 进程、真实模型或浏览器验收；LISTEN/NOTIFY 与数据库重启持久化仍未验证。
 
+### 首次实际应用端到端验收（2026-12-08）
+
+环境：提交 `957716b` 构建的 `cmd/web` 二进制；本机 PostgreSQL 17.12 测试库 `claw_test`、账号 `claw_test_app`，新建独立 schema `claw_e2e`，用一次性迁移程序显式执行 `Migrate`（应用本身只做 CheckVersion）。corpora/workspaces/state/traces、私有配置、日志都放在仓库外的私有目录，配置权限 0600。模型端点是本地模拟 OpenAI 接口（`127.0.0.1:18788`），不连接真实模型，不读取 API key；使用两个虚构本地身份，`bounds_verified=true` 只针对这个模拟端点。迁移程序源码在构建后删除，仓库没有新增文件。
+
+| 场景 | 结果 |
+|---|---|
+| 创建会话；同键重放 | 201；重放返回相同 ID 和原字节 |
+| 提交任务并等待 | 202 + Location，queued v1 → succeeded/model_stopped，区间 1/2/7，用量 11/3 partial |
+| 同键同文重放；同键异文；他人读取 | 202 原 queued 快照；409 idempotency_conflict；404 |
+| 模拟端点请求参数 | max_completion_tokens=4096、n=1、stream=false、store=false |
+| 同会话先 SLOW 任务再排第二个 | 第二个保持 queued（FIFO）；取消后 canceled、区间为空，重复取消 version 不变 |
+| 取消运行中任务 | 先 cancel_requested，约 0.2s 后 canceled/user_canceled；模型调用被取消，没有等满模拟端点的 25s |
+| 列表/历史/SSE/语料 | 全部 503 service_unavailable |
+| 同一配置启动第二个实例（不同端口） | 未监听，退出码 1，第一个实例继续服务 |
+| SIGTERM | 干净退出（未驻留），端口释放 |
+| 重启后 | 旧 run 状态/version/区间不变；创建键重放返回原会话；同会话新任务区间接续 7/8/12 |
+| SIGKILL 运行中任务后重启 | 被杀任务 interrupted/executor_lost，区间保留到 4；同会话 queued 保持不调度；新提交 409 recovery_required；queued 仍可取消 |
+| 显式重开 | 从 interrupted 重开返回 201（带 restart_from_run_id），新会话任务成功；从 succeeded 重开返回 409 restart_not_interrupted |
+
+说明：取消重复请求时，有一次 version 从 6 增加到 7，原因是同时 end_seq 从 4 推进到 5（执行器写入了收尾事件），不是重复取消本身递增。
+
+未覆盖：收尾不明确时的故障驻留没有在实际进程中触发（只有单测覆盖）；LISTEN/NOTIFY、数据库自身重启、浏览器、真实模型、语料复制与产物清理/取回都未验证。内核日志会在服务端输出工作区绝对路径，这只是服务端受控日志，不进入 API 响应。
+
 当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
 
 ## 已落盘任务/许可基础（Go 回归已通过，真实集成仍待验收）
