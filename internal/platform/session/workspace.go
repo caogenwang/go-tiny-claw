@@ -267,11 +267,11 @@ func (m *Manager) Prepare(ctx context.Context, owner auth.Principal, corpusID st
 	}
 	journalPath := filepath.Join(m.roots.State, m.journalName(j.ID))
 	if err := exclusiveWrite(journalPath, raw); err != nil {
-		return nil, err
+		return nil, errors.Join(err, ErrReconcile) // A partial intent may remain.
 	}
 	m.journals[j.ID] = j
 	if err := syncDirectory(m.roots.State); err != nil {
-		return nil, err
+		return nil, errors.Join(err, ErrReconcile)
 	}
 	container := m.container(j.ID)
 	created := false
@@ -288,14 +288,23 @@ func (m *Manager) Prepare(ctx context.Context, owner auth.Principal, corpusID st
 				err = errors.Join(err, ErrReconcile)
 				return // a replaced directory is not ours to delete
 			}
-			err = errors.Join(err, os.RemoveAll(container), syncDirectory(m.roots.Workspaces))
+			if cleanupErr := errors.Join(os.RemoveAll(container), syncDirectory(m.roots.Workspaces)); cleanupErr != nil {
+				err = errors.Join(err, cleanupErr, ErrReconcile)
+			}
 		}
 		if !created || directoryMissing(container) {
 			removeErr := os.Remove(journalPath)
-			err = errors.Join(err, removeErr, syncDirectory(m.roots.State))
+			syncErr := syncDirectory(m.roots.State)
 			if removeErr == nil {
 				delete(m.journals, j.ID)
 			}
+			// Callers release their DB reservation only when cleanup is confirmed;
+			// ErrReconcile signals that local evidence may remain.
+			if removeErr != nil || syncErr != nil {
+				err = errors.Join(err, removeErr, syncErr, ErrReconcile)
+			}
+		} else {
+			err = errors.Join(err, ErrReconcile) // Container still present.
 		}
 	}()
 	if err = os.Mkdir(container, 0700); err != nil {

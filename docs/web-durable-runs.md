@@ -111,7 +111,23 @@ git -C "$root" status --short --branch
 
 新增 `cmd/web/runs_test.go` 5 项顶层测试：202 原字节重放与 prompt 不改写、其余 operation 保持 503 且 ownership/CSRF/非法体不触达服务、错误映射与不泄露原因、`durableRuns` 当前 grant/快照/空语料/许可丢失/唤醒规则、queue_limits 配置校验。服务与 store 均为合成 fixture。助手本机执行 `CLAW_POSTGRES_TEST_DSN_FILE=` 下的全量 test/race、vet、diff --check 全部通过；不是真实 PG、实际应用或浏览器验收。未暂存、提交或推送。
 
-当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。HTTP 创建成功处理、未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
+### 会话创建成功路由与未提交占位释放（2026-12-08，非 PG Go 回归已通过）
+
+createSession 现返回 201（首次持久响应原字节，无 Location）；列表、历史与 SSE 仍为 503。不改 OpenAPI、001/002 迁移或公开 DTO。
+
+协调顺序（`cmd/web/sessions.go` 的 `durableSessions`）：重开先 `RestartSource` 校验 interrupted 与固定来源的当前 grant → `BeginCreation` 预留键 → 重放则重新 `SessionAuthorization` + 当前 grant 后返回原字节 → `Prepare` 私有副本 → 核对 grant/快照 → `BindCreation` → 许可检查 → `CompleteCreation` → `Confirm` → 201。
+
+失败收尾，不按超时接管：
+
+- 新增 `storage.ReleaseCreation`：按本次 token `FOR UPDATE` 读取行，等待仍在进行的提交事务结束。已有响应则视为已提交，返回原响应、不删除任何东西；仍未提交则先删除该行（之后不可能再提交），再由调用方释放自己准备的工作区。已绑定 journal 与调用方不一致、行已不属于本 token 或任何错误，都不当作删除证据。
+- 新增 `Manager.ReleaseUncommitted`：只删除本进程缓存中、未 Ready、journal 完全一致、`.owner` 匹配且容器内只有 `.owner`/`files` 的工作区；其他情况保留并返回 ErrReconcile。
+- `Prepare` 自身清理不完整时现明确返回 ErrReconcile（原先可能只返回原因错误），调用方据此保留预留行。
+- 无法确认收尾（release 错误、Prepare 留下证据、许可丢失、提交后 Confirm 失败）时保留行与目录，调用 runtime.Stop 停接入，返回 503 + Retry-After 1；随后启动核验遇到 pending 行会拒绝启动，交管理员调查。收尾使用 `context.WithoutCancel`，浏览器断开不会让键停在 in-progress。
+- 错误映射：404、409 restart_not_interrupted/corpus_unavailable/idempotency_conflict、409 idempotency_in_progress（Retry-After 1）、429 quota_exceeded、ErrCorrupt/ErrReconcile 为 500，其余 503。
+
+新增测试：`cmd/web/sessions_test.go` 7 项（真实 Manager/Catalog + 临时目录 + 合成 DB store）：成功提交后 Confirm、失败先删行再删目录且键可复用、提交 ACK 丢失时采用已提交响应且不删目录、不可收尾时保留证据并停服务、重放/重开逐次重新授权、ReleaseUncommitted 拒绝变更或含未知条目的证据、错误映射。`storage/release_creation_integration_test.go` 1 项显式 PG 测试（未绑定/已绑定 pending、已提交三个子场景），本机未配置连接，SKIP，不算 SQL 验收。助手本机执行 `CLAW_POSTGRES_TEST_DSN_FILE=` 下全量 test/race、vet、diff --check 全部通过；未运行实际应用或浏览器，未暂存、提交或推送。
+
+当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
 
 ## 已落盘任务/许可基础（Go 回归已通过，真实集成仍待验收）
 

@@ -24,7 +24,8 @@ type webPlatform struct {
 	lifecycle  *webRuntime
 	auth       auth.Verifier
 	owners     resourceOwners
-	runs       runService // nil keeps submit/get/cancel behind the 503 gate.
+	runs       runService     // nil keeps submit/get/cancel behind the 503 gate.
+	sessions   sessionService // nil keeps createSession behind the 503 gate.
 	workspaces *workspace.Manager
 	catalog    *workspace.Catalog
 	// Explicit local adapter only; maps server-issued random login tokens to
@@ -107,12 +108,12 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
 	method := http.MethodGet
 	var sid, rid string
-	var runOp string // submit/get/cancel; the only operations with success handlers.
+	var runOp string // create/submit/get/cancel; the only operations with success handlers.
 	switch {
 	case len(path) == 1 && path[0] == "corpora":
 	case len(path) == 1 && path[0] == "sessions":
 		if r.Method == http.MethodPost {
-			method = http.MethodPost
+			method, runOp = http.MethodPost, "create"
 		} else if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET, POST")
 			writeAPIError(w, 405, "method_not_allowed", "请求方法不支持", nil)
@@ -192,10 +193,14 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !validatePlatformQuery(w, r, sid, stream, events, paged) {
 		return
 	}
-	// Only durable run acceptance/query/cancel have success handlers. Session
-	// creation, lists, history and SSE keep the 503 gate: no success DTO is
+	// Only session creation and durable run acceptance/query/cancel have success
+	// handlers. Lists, history and SSE keep the 503 gate: no success DTO is
 	// fabricated from temporary memory state.
-	if runOp != "" && p.runs != nil {
+	if runOp == "create" && p.sessions != nil {
+		p.createSession(w, r, identity.Principal, body)
+		return
+	}
+	if runOp != "" && runOp != "create" && p.runs != nil {
 		switch runOp {
 		case "submit":
 			p.submitRun(w, r, identity.Principal, sid, body)

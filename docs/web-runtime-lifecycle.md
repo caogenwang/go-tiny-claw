@@ -14,7 +14,7 @@
 6. 构造 Manager；在已登记代次的 permit 下读取有限、完整、同一 DB 快照的会话来源清单，核对 owner/固定 model/seq=1。未接受创建占位直接拒绝，不按年龄接管。
 7. VerifyStartup 对照全部 journal/marker/files 与 DB 清单；拒绝未知目录、缺少 DB 的 journal、未知临时 journal 和来源/路径不匹配。全部证据匹配后才 Confirm 已提交但未确认的工作区。**不调用递归删除 Reconcile，不自动清理占位。**
 8. 打开 TraceAllocator（首次为管理员已准备的空、私有、独立根），固定有界 Backend/CallSlots、WithArtifacts Authorizer、PostgresRepository、Executor、Worker。
-9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`（见[中央记录](web-durable-runs.md)），其余 v1 operation 仍为 503。
+9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`，createSession 接到 `durableSessions`（见[中央记录](web-durable-runs.md)），列表/历史/SSE 仍为 503。
 
 源码首次启动会写本机许可/manager/trace 所有权标记和本地虚构登录文件；仅写组件独占新建的资源，不覆盖管理员既有文件。未运行真实实例，本批没有读任何真实凭证。
 

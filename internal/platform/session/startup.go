@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +23,57 @@ func (m *Manager) Join() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return nil
+}
+
+// ReleaseUncommitted removes a workspace THIS process prepared, and only after
+// the caller durably deleted the pending PostgreSQL reservation so it can never
+// commit. Ready, unknown or changed journals, replaced containers, unexpected
+// entries and marker mismatches are retained for investigation, never adopted.
+func (m *Manager) ReleaseUncommitted(ctx context.Context, j Journal) error {
+	if m == nil || ctx == nil {
+		return ErrReconcile
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped.Load() {
+		return ErrBusy
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cached, ok := m.journals[j.ID]
+	if !ok || cached != j || cached.Ready {
+		return ErrReconcile
+	}
+	container := m.container(j.ID)
+	if !directoryMissing(container) {
+		if err := m.checkMarker(j); err != nil {
+			return err
+		}
+		entries, err := traceEntries(container, 2)
+		if err != nil {
+			return ErrReconcile
+		}
+		for _, e := range entries {
+			if e.Name() != ".owner" && e.Name() != "files" {
+				return ErrReconcile
+			}
+		}
+		if err := os.RemoveAll(container); err != nil {
+			return errors.Join(err, ErrReconcile)
+		}
+		if err := syncDirectory(m.roots.Workspaces); err != nil {
+			return errors.Join(err, ErrReconcile)
+		}
+	}
+	if err := os.Remove(filepath.Join(m.roots.State, m.journalName(j.ID))); err != nil {
+		return errors.Join(err, ErrReconcile)
+	}
+	delete(m.journals, j.ID)
+	if err := syncDirectory(m.roots.State); err != nil {
+		return errors.Join(err, ErrReconcile)
+	}
 	return nil
 }
 

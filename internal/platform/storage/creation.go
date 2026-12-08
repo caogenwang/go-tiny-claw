@@ -131,6 +131,57 @@ func (d *DB) BindCreation(ctx context.Context, c *Creation, j workspace.Journal)
 	return changed(d.pool.ExecContext(ctx, `UPDATE `+d.schema+`.web_session_creations SET journal=$6 WHERE tenant_id=$1 AND user_id=$2 AND idempotency_key=$3 AND token=$4 AND fingerprint=$5 AND response IS NULL AND (journal IS NULL OR journal=$6)`, c.Owner.TenantID, c.Owner.UserID, c.Key, c.Token, c.Fingerprint[:], raw))
 }
 
+// ReleaseCreation settles a failed or uncertain creation for THIS reservation
+// token. FOR UPDATE waits for any still-open CompleteCreation transaction on the
+// row, so the observed state is final. A committed response means the earlier
+// error was not a rollback: it is returned and nothing is deleted. Otherwise the
+// pending row is deleted and can never commit, so the caller may release only
+// the workspace it prepared (expected). Any other journal evidence is retained.
+// An error (including commit uncertainty) is never deletion proof.
+func (d *DB) ReleaseCreation(ctx context.Context, c *Creation, expected *workspace.Journal) ([]byte, error) {
+	if ctx == nil || c == nil || c.SessionID != "" || c.Response != nil || len(c.Token) != 43 || !c.Owner.Valid() {
+		return nil, workspace.ErrReconcile
+	}
+	ctx, cancel := d.operation(ctx)
+	defer cancel()
+	tx, err := d.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var bound, response []byte
+	var sid sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT journal,session_id,response FROM `+d.schema+`.web_session_creations WHERE tenant_id=$1 AND user_id=$2 AND idempotency_key=$3 AND token=$4 AND fingerprint=$5 FOR UPDATE`, c.Owner.TenantID, c.Owner.UserID, c.Key, c.Token, c.Fingerprint[:]).Scan(&bound, &sid, &response)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, workspace.ErrReconcile // Not ours any more; never guess.
+	}
+	if err != nil {
+		return nil, err
+	}
+	if bound != nil {
+		var j workspace.Journal
+		if expected == nil || json.Unmarshal(bound, &j) != nil || !sameJournal(j, *expected) {
+			return nil, workspace.ErrReconcile
+		}
+	}
+	if response != nil {
+		if expected == nil || !sid.Valid || sid.String != expected.ID || !json.Valid(response) {
+			return nil, workspace.ErrReconcile
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, err
+		}
+		return response, nil
+	}
+	if err = changed(tx.ExecContext(ctx, `DELETE FROM `+d.schema+`.web_session_creations WHERE tenant_id=$1 AND user_id=$2 AND idempotency_key=$3 AND token=$4 AND response IS NULL`, c.Owner.TenantID, c.Owner.UserID, c.Key, c.Token)); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
 // CompleteCreation commits ownership, provenance, session/start and the exact
 // accepted response atomically. Prepare/Confirm are filesystem steps OUTSIDE
 // this transaction. An error, especially Commit failure, is not deletion proof.

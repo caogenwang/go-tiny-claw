@@ -581,7 +581,8 @@
 - [x] 用户独立完成后续 connect.go/connection_path_test.go 两文件 gofmt/凭证专项/全量 test/race/vet/diff/status，完整链通过、新加 1 项 PASS；专项 storage 0.661s，全量/race storage 0.763s/2.199s，部分其他包缓存。不沿用首批 b9rflv23m.txt，累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭；助手先前阻断是历史，不算 SQL 或完整应用验收
 - [ ] 实际 cmd/web 启动/HTTP 交互/取消/故障驻留/第二实例排斥/重启验收；Worker 可能领取既有 queued，未经授权不运行真实任务库/模型
 - [ ] 权威终态清理及授权引用取回；旧 TraceDir 兼容入口仍无 allocator 字节保证，整个 session 的通用 Span 不等于本 run 指标
-- [ ] 步骤 4 HTTP 创建协调/失败且未接受占位安全恢复与明确释放；本批只读清单核验拒绝 pending，不按超时接管/删除。新任务与幂等重放须逐次验证当前语料权限
+- [ ] 步骤 4 HTTP 创建协调/失败且未接受占位安全恢复与明确释放；真实 PG/实际应用验收前不勾选
+- [x] 2026-12-08 createSession 201 源码接线：ReleaseCreation 等待在途提交后删除未提交行或采用已提交响应，ReleaseUncommitted 只删本进程准备且证据完全一致的工作区；不可收尾时保留并停服务。新增 7 项非 PG 测试及 1 项显式 PG 测试（SKIP）；助手本机全量 test/race/vet/diff 通过（PG 显式关闭）。启动时遗留 pending 仍拒绝启动，不自动接管
 - [ ] HTTP 持久接收成功 202/查询/取消接入；真实 PG/实际应用验收前不勾选
 - [x] 2026-12-08 submitRun 202/getRun/cancelRun 200 源码接线及 5 项非 PG 测试：每次提交（含同键重放）先读 DB 来源并核对当前 grant/固定快照，重放原字节不重编码，接收/取消成功后合并唤醒 Worker，许可丢失停服务；新增 runtime.queue_limits。助手本机执行全量 test/race/vet/diff 通过（PG 显式关闭）；会话创建/列表/历史/SSE 仍为 503
 - [x] 用户执行 mod tidy 与平台 gofmt，取得全部包编译输出；不再把依赖解析标为未执行
