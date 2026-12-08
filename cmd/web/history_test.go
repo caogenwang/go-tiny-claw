@@ -107,4 +107,19 @@ func TestHistoryGrantBeforeReadAndDelivery(t *testing.T) {
 	if f.reads != 1 || strings.Contains(rec.Body.String(), "next_seq") {
 		t.Fatal("page disclosed after revocation")
 	}
+	// Same source for the shared replay hub; deny both before reading and
+	// before handing a freshly projected page to any cache.
+	for _, grant := range []bool{false, true} {
+		wantReads := f.reads
+		if grant {
+			if err := cat.SetReaders(c.ID, []auth.Principal{webOwner}); err != nil {
+				t.Fatal(err)
+			}
+			wantReads++ // revoked by the fixture during HistoryPage
+		}
+		page, _, err := p.history.streamPage(context.Background(), webOwner, f.j.ID, 0, 1)
+		if !errors.Is(err, workspace.ErrNotFound) || f.reads != wantReads || page.NextSeq != "" {
+			t.Fatal("unauthorized page reached replay hub", err, f.reads)
+		}
+	}
 }

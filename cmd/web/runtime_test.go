@@ -103,6 +103,21 @@ func TestWebLifecycleJoinsHandlersBeforeWorkerAndAuthority(t *testing.T) {
 	}
 }
 
+func TestWebLifecycleJoinsNotificationListenerBeforePool(t *testing.T) {
+	r, _, pool, permit := runtimeFixture(t)
+	r.replayListenerDone = make(chan struct{})
+	finished := make(chan error, 1)
+	go func() { finished <- r.Close(nil) }()
+	waitRuntimeSignal(t, r.Done())
+	if pool.calls.Load() != 0 || permit.calls.Load() != 0 {
+		t.Fatal("released authority while listener is stopping")
+	}
+	close(r.replayListenerDone)
+	if err := <-finished; err != nil || pool.calls.Load() != 1 || permit.calls.Load() != 1 {
+		t.Fatal("did not release on join", err)
+	}
+}
+
 func TestWebLifecycleClosesResourcesInOwnershipOrder(t *testing.T) {
 	r, worker, pool, permit := runtimeFixture(t)
 	var order []string

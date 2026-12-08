@@ -25,6 +25,40 @@ type historyReader struct {
 	slots   chan struct{}
 }
 
+// A pinned source is immutable; its catalog grant is not. Page reads for the
+// hub and HTTP share this pre-read check; delivery must check again even if
+// the bytes came from the shared cache.
+func (h *historyReader) grant(p auth.Principal, j workspace.Journal) error {
+	err := currentGrant(h.catalog, p, j)
+	if errors.Is(err, workspace.ErrCorpusUnavailable) {
+		return workspace.ErrNotFound
+	}
+	return err
+}
+
+func (h *historyReader) readPage(ctx context.Context, p auth.Principal, sid string, after int64, limit int) (replay.Page, bool, workspace.Journal, error) {
+	source, err := h.db.SessionAuthorization(ctx, p, sid)
+	if err == nil {
+		err = h.grant(p, source.Journal)
+	}
+	if err != nil {
+		return replay.Page{}, false, workspace.Journal{}, err
+	}
+	page, waiting, err := h.db.HistoryPage(ctx, p, sid, after, limit)
+	return page, waiting, source.Journal, err
+}
+
+func (h *historyReader) streamPage(ctx context.Context, p auth.Principal, sid string, after int64, limit int) (replay.Page, bool, error) {
+	page, waiting, source, err := h.readPage(ctx, p, sid, after, limit)
+	if err == nil {
+		err = h.grant(p, source)
+	}
+	if err != nil {
+		return replay.Page{}, false, err
+	}
+	return page, waiting, nil
+}
+
 // Called after identity, session ownership and query syntax checks. Keep page
 // buffers bounded even for slow clients; the DB transaction closes before I/O.
 func (h *historyReader) serve(w http.ResponseWriter, r *http.Request, p auth.Principal, sid string) {
@@ -41,26 +75,7 @@ func (h *historyReader) serve(w http.ResponseWriter, r *http.Request, p auth.Pri
 	if val := q.Get("limit"); val != "" {
 		limit, _ = strconv.Atoi(val)
 	}
-	source, err := h.db.SessionAuthorization(r.Context(), p, sid)
-	if err != nil {
-		writeRunError(w, err)
-		return
-	}
-	allowed := func() bool {
-		err := currentGrant(h.catalog, p, source.Journal)
-		if errors.Is(err, workspace.ErrCorpusUnavailable) {
-			err = workspace.ErrNotFound
-		} // history only exposes accessible sessions
-		if err != nil {
-			writeRunError(w, err)
-			return false
-		}
-		return true
-	}
-	if !allowed() {
-		return
-	}
-	page, waiting, err := h.db.HistoryPage(r.Context(), p, sid, after, limit)
+	page, waiting, source, err := h.readPage(r.Context(), p, sid, after, limit)
 	if errors.Is(err, replay.ErrCursorAhead) {
 		writeAPIError(w, 400, "cursor_out_of_range", "事件游标超过当前会话高水位", nil)
 		return
@@ -74,7 +89,8 @@ func (h *historyReader) serve(w http.ResponseWriter, r *http.Request, p auth.Pri
 		writeAPIError(w, 500, "internal_error", "服务内部错误", err)
 		return
 	}
-	if !allowed() {
+	if err := h.grant(p, source); err != nil {
+		writeRunError(w, err)
 		return
 	}
 	if r.Context().Err() != nil {

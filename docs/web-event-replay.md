@@ -1,6 +1,6 @@
 # 第 6 步：事件历史与实时重放
 
-**2026-12-08 进度：6A 分页历史已接通；6B 的共享内容追赶器已通过组件测试，实时 SSE 尚未开放。** 实际入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。语料、会话、任务列表和 `/stream` 仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
+**2026-12-08 进度：6A 分页历史已接通；6B 的共享内容追赶器已接入 PostgreSQL 事务通知，实时 SSE 尚未开放。** 实际入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。语料、会话、任务列表和 `/stream` 仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
 
 ## 读一页时发生什么
 
@@ -24,4 +24,13 @@
 - **资源上限：**每个 Hub 最多 16 组、64 个订阅、每组 8 个；同时最多 2 个读取／编码操作，每次最多扫描 32 条源事件。每组只缓存一个编码正文合计不超过 512 KiB 的区间；大页可交给当前请求但不进入共享缓存。此值不含在途页、客户端正在写的批次或 Go 对象开销，不是进程 RSS 上限。
 - **验证：**[组件测试](../internal/platform/eventstream/hub_test.go)和[帧测试](../internal/platform/eventstream/batch_test.go)共 7 项，`-race -count=20` 通过，覆盖并发共享、不同身份和会话、补发、屏障、漏唤醒、慢读者与资源收尾。首次 race 暴露测试读取计数器没有同步；改用原子计数后重跑通过。[真实 PostgreSQL 专项](../internal/platform/storage/eventstream_integration_test.go)用隔离 schema 验证私有初始化只推进游标、另一个用户不能命中缓存、终态确认后才交付结束事件，并从断开前的游标补回；`-race -count=3` 三次通过。启用 PG 与既有 Web 进程用例后，全量 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...` 通过。
 
-**尚未接线：**数据库专项手动唤醒追赶器，不是 `LISTEN/NOTIFY` 验收。本批没有改 Web 路由。下一步接入数据库事务通知和监听重连，再接独立的 `run_state/run_sync`、连接配额、长连接身份／授权复验、逐帧写入期限。慢读者组件测试不等于慢 socket 验收；实际 SSE 断线、撤权和慢连接通过前，`/stream` 保持 503。
+上述首批验证使用手动唤醒，不是 `LISTEN/NOTIFY` 验收；以下为随后启用数据库通知的独立实测。
+
+## PostgreSQL 事务通知与断线补读
+
+- **什么时候唤醒：**在写入事件、创建任务或更新任务版本的原事务内，由 [v3 触发器](../internal/platform/storage/migrations/003.sql)发送会话 ID。事务回滚不会交付通知，同事务的相同通知会合并。任务确认终态即使没有新增内容事件，也能唤醒停在 `session/end` 前的读者。通知没有正文、身份、凭证或可直接推进的游标，不能代替授权读取。
+- **断线怎么办：**每个 Web 实例的[监听器](../internal/platform/storage/replay_listener.go)从现有 12 个连接名额借用 1 个，不为每条浏览器连接建数据库监听，不持有事务。连接断开后丢弃该物理连接，按 250 毫秒至 5 秒退避重连；每次 `LISTEN` 成功均唤醒已有会话重新检查。断线期间仍能按原游标定时读库。关停等待监听器和共享读取实际退出，再关闭连接池。频道按 schema 区分，但不是权限边界。
+- **升级要求：**新二进制只接受 schema v3。既有 v2 应停旧实例后显式调用存储层 `DB.Migrate`，使用已有的专用 schema；普通 Web 启动只检查版本。不要单独执行带模板占位符的 SQL。迁移不重写历史事件，不新增 outbox。本次只在测试夹具创建的隔离 schema 验证，未迁移现有业务库。
+- **验证：**[真实 PG 专项](../internal/platform/storage/replay_listener_integration_test.go)核验回滚不通知、同事务通知合并、错误频道或无效载荷不唤醒、v2 存量会话升级后仍可读。仅让测试监听连接因空闲超时断开，保留数据库与写入者；在没有监听连接时提交的事件由定时读取补回，新连接恢复后又收到后续事务通知。[共享重放专项](../internal/platform/storage/eventstream_integration_test.go)已改走真实通知，确认终态才交付结束事件。以上四项 PG 测试及授权／收尾两项 Web 测试均在 `-race -count=3` 下通过。实际 Web 子进程回归、启用 PG 和进程用例的全量 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...` 均通过。
+
+**下一步：**独立的 `run_state/run_sync` 与任务列表刷新，再接 SSE 长连接身份／授权复验、连接配额、逐帧写入期限。数据库监听重连不等于浏览器断线重连；在实际 SSE 权限、补发与慢 socket 验收前，`/stream` 保持 503。

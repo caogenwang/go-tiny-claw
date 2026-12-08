@@ -134,6 +134,16 @@ func (h *Hub) Wake(sid string) {
 	}
 }
 
+// WakeAll is for completed LISTEN (including re-LISTEN) only. There may have
+// been commits while disconnected. Do not create groups or trust a cursor.
+func (h *Hub) WakeAll() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, g := range h.groups {
+		signal(g.hint)
+	}
+}
+
 // Next returns an immutable suffix for a single consumer. Its first call may
 // return an empty batch confirming an idle cursor; subsequent calls wait for
 // progress. The caller must recheck identity/grant before writing (even on a

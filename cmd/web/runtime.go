@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/caogenwang/go-tiny-claw/internal/platform/eventstream"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/executor"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/modelcall"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
@@ -40,6 +41,9 @@ type webRuntime struct {
 	sessions            sessionService // Borrows db/permit/Manager; never closes them.
 	workspaces          *workspace.Manager
 	catalog             *workspace.Catalog
+	history             *historyReader
+	replay              *eventstream.Hub
+	replayListenerDone  chan struct{}
 	watchDone           chan struct{}
 	stopOnce, closeOnce sync.Once
 	gate                sync.Mutex
@@ -74,6 +78,9 @@ func (r *webRuntime) Stop() {
 		r.accepting = false
 		r.gate.Unlock()
 		r.cancel()
+		if r.replay != nil {
+			r.replay.Close() // Wake any pending pulls before joining HTTP.
+		}
 		if r.slots != nil {
 			r.slots.Close() // Does NOT release active leases.
 		}
@@ -90,6 +97,12 @@ func (r *webRuntime) Close(prior error) error {
 			<-r.watchDone
 		}
 		r.requests.Wait()
+		if r.replayListenerDone != nil {
+			<-r.replayListenerDone
+		}
+		if r.replay != nil {
+			<-r.replay.Close()
+		}
 		err := prior
 		if r.worker != nil {
 			err = errors.Join(err, r.worker.Close())
@@ -231,6 +244,13 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		return r, err
 	}
 	r.worker = worker
+	r.history = &historyReader{db: db, catalog: catalog, slots: make(chan struct{}, 2)}
+	r.replay = eventstream.New(r.history.streamPage)
+	r.replayListenerDone = make(chan struct{})
+	go func() {
+		defer close(r.replayListenerDone)
+		db.ListenReplay(serviceCtx, r.replay.Wake, r.replay.WakeAll)
+	}()
 	r.runs = &durableRuns{db: db, permit: permit, catalog: catalog, limits: c.QueueLimits.storage(),
 		notify: worker.Notify, lost: r.Stop}
 	r.outputs = &runOutputs{db: db, files: allocator, catalog: catalog, fault: r.Stop}

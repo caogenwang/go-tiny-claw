@@ -19,7 +19,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 )
 
-// Actual committed reads; manual wake, NOT a LISTEN/NOTIFY or Web socket test.
+// Actual committed reads and transactional LISTEN/NOTIFY, not an HTTP stream.
 func TestPostgresSharedReplay(t *testing.T) {
 	d := postgresFixture(t)
 	permit, _ := startedFixture(t, d)
@@ -56,6 +56,14 @@ func TestPostgresSharedReplay(t *testing.T) {
 		}
 		return b
 	}
+	l := observeListener(t, d, h.Wake, h.WakeAll)
+	receive(t, l.ready)
+	wantHint := func() {
+		t.Helper()
+		if got := receive(t, l.hints); got != sid {
+			t.Fatal("wrong session hint")
+		}
+	}
 	a, b := sub(pgOwner, 0), sub(pgOwner, 0)
 	for _, s := range []*eventstream.Subscription{a, b} {
 		got := next(s)
@@ -71,10 +79,12 @@ func TestPostgresSharedReplay(t *testing.T) {
 		t.Fatal("foreign cache access", got, err)
 	}
 	accepted := acceptFixture(t, d, permit, pgOwner, sid, strings.Repeat("k", 16))
+	wantHint() // queued, no new content
 	claim, err := d.ClaimNext(ctx, permit, ExecutionLimits{1, 1})
 	if err != nil || claim == nil || claim.Binding.RunID != accepted.RunID {
 		t.Fatal(err)
 	}
+	wantHint() // claimed, no new content
 	store, err := d.OpenEventStore(ctx, pgOwner, sid, &claim.Binding)
 	if err != nil {
 		t.Fatal(err)
@@ -92,11 +102,11 @@ func TestPostgresSharedReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		wantHint()
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	h.Wake(sid)
 	for _, s := range []*eventstream.Subscription{a, b} {
 		got := next(s)
 		if got.Len() != 1 {
@@ -110,7 +120,7 @@ func TestPostgresSharedReplay(t *testing.T) {
 	if _, err = d.FinalizeRun(ctx, permit, pgOwner, sid, claim.Binding, run.CompletionEvidence{ExecutorStopped: true, CloseConfirmed: true}); err != nil {
 		t.Fatal(err)
 	}
-	h.Wake(sid)
+	wantHint() // terminal committed: release the parked session/end
 	got := next(a)
 	if got.Len() != 1 || got.Frame(0).Seq != seq {
 		t.Fatal("missing confirmed end", got)
