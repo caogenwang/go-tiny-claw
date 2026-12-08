@@ -104,11 +104,14 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	start := func() *outputProcess { return startOutputProcess(t, bin, config, base) }
 	app := start()
 	app.login(t, roots.State, 0)
-	run := func() (string, string) {
+	newSession := func() string {
 		sid := app.resourceID(t, "/api/v1/sessions", `{"corpus_id":"c_fixture001"}`, 201)
 		if !workspace.ValidSessionID(sid) {
 			t.Fatal("bad session ID")
 		}
+		return sid
+	}
+	run := func(sid string) string {
 		rid := app.resourceID(t, "/api/v1/sessions/"+sid+"/runs", `{"prompt":"read fixture"}`, 202)
 		if !workspace.ValidRunID(rid) {
 			t.Fatal("bad run ID")
@@ -122,7 +125,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			}
 			switch snap.Status {
 			case "succeeded":
-				return sid, rid
+				return rid
 			case "queued", "running":
 				time.Sleep(25 * time.Millisecond)
 			default:
@@ -130,10 +133,10 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			}
 		}
 		t.Fatal("fixture run did not finish")
-		return "", ""
+		return ""
 	}
-	_, due := run()
-	sid, fresh := run()
+	otherSID, sid := newSession(), newSession()
+	due, fresh := run(otherSID), run(sid)
 	history := "/api/v1/sessions/" + sid + "/events"
 	_, hidden := app.request(t, "GET", history+"?limit=1", "", 200)
 	var first struct {
@@ -167,6 +170,27 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 		t.Fatal("unsafe or incomplete history projection")
 	}
 	app.request(t, "GET", history+"?after_seq=9223372036854775807", "", 400)
+	list := "/api/v1/sessions/" + sid + "/runs"
+	newer := run(sid)
+	checkList := func(query, rid string) *string {
+		t.Helper()
+		_, b := app.request(t, "GET", list+query, "", 200)
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+			Next  *string           `json:"next_cursor"`
+		}
+		_, snap := app.request(t, "GET", "/api/v1/runs/"+rid, "", 200)
+		if json.Unmarshal(b, &page) != nil || len(page.Items) != 1 || !bytes.Equal(page.Items[0], snap) || !bytes.Contains(snap, []byte(`"completeness":"partial"`)) {
+			t.Fatal("run list differs from owned terminal snapshot with recorded usage")
+		}
+		return page.Next
+	}
+	next := checkList("?limit=1", newer)
+	if next == nil || *next == "" {
+		t.Fatal("missing resume cursor")
+	}
+	resume := "?cursor=" + url.QueryEscape(*next)
+	app.request(t, "GET", "/api/v1/sessions/"+otherSID+"/runs"+resume, "", 400)
 	path := func(rid string) string { return "/api/v1/runs/" + rid + "/artifacts/output_000001.txt" }
 	check := func(rid string) {
 		h, b := app.request(t, "GET", path(rid), "", 200)
@@ -179,6 +203,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	app.login(t, roots.State, 1)
 	app.request(t, "GET", path(fresh), "", 404)
 	app.request(t, "GET", history, "", 404)
+	app.request(t, "GET", list+resume, "", 404)
 	app.stop(t)
 	// Advance only one acknowledged sealed timestamp in this stopped test fixture;
 	// do not sleep 24h, change the host clock or add a production expiry override.
@@ -204,6 +229,9 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	}
 	app = start()
 	app.login(t, roots.State, 0)
+	if checkList(resume, fresh) != nil {
+		t.Fatal("list did not end after restart")
+	}
 	check(fresh)
 	app.request(t, "GET", path(due), "", 404)
 	for _, p := range []string{record, filepath.Join(traces, due)} {

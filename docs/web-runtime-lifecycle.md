@@ -14,9 +14,9 @@
 6. 构造 Manager；在已登记代次的 permit 下读取有限、完整、同一 DB 快照的会话来源清单，核对 owner/固定 model/seq=1。未接受创建占位直接拒绝，不按年龄接管。
 7. VerifyStartup 对照全部 journal/marker/files 与 DB 清单；拒绝未知目录、缺少 DB 的 journal、未知临时 journal 和来源/路径不匹配。全部证据匹配后才 Confirm 已提交但未确认的工作区。**不调用递归删除 Reconcile，不自动清理占位。**
 8. 打开 TraceAllocator（首次为管理员已准备的空、私有、独立根）。在启动 Worker 前，对已封存且到达保留期限的记录逐个核对数据库终态、owner/session/run 和旧执行绑定；当前 permit 必须与 DB 部署登记一致。只通过 `Prune` 删除已登记的文件和空目录，证据不符则停止启动。随后才构造固定有界 Backend/CallSlots、WithArtifacts Authorizer、PostgresRepository、Executor、Worker。
-9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`，createSession 接到 `durableSessions`（见[中央记录](web-durable-runs.md)），列表/历史/SSE 仍为 503。
+9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`，createSession 接到 `durableSessions`（见[中央记录](web-durable-runs.md)）。步骤 6 接通历史和会话任务列表，语料/会话列表和 SSE 仍为 503。
 
-源码首次启动会写本机许可/manager/trace 所有权标记和本地虚构登录文件；仅写组件独占新建的资源，不覆盖管理员既有文件。
+源码首次启动会写本机许可/manager/trace 所有权标记、私有列表签名密钥 `state/list-cursor.key` 和本地虚构登录文件；仅写组件独占新建的资源，不覆盖管理员既有文件。
 
 ## 配置
 

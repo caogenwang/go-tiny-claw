@@ -188,7 +188,13 @@ func (d *DB) AcceptRun(ctx context.Context, permit *scheduler.Permit, p auth.Pri
 			return err
 		}
 		accepted.RunID = "r_" + token
-		now := time.Now().UTC().Truncate(time.Microsecond)
+		// We hold the session write lock. Keep subsequent creations strictly above
+		// any previously visible list watermark, even if the clock steps back.
+		var now time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT greatest(clock_timestamp(), (SELECT created_at + interval '1 microsecond' FROM `+d.schema+`.web_runs WHERE session_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1))`, sid).Scan(&now); err != nil {
+			return err
+		}
+		now = now.UTC()
 		snap := platformrun.Snapshot{ID: accepted.RunID, SessionID: sid, Version: "1", Status: platformrun.Queued, CreatedAt: now, RecordedUsage: platformrun.RecordedUsage{Completeness: "unknown"}}
 		accepted.Response, err = json.Marshal(snap)
 		if err != nil {
@@ -256,12 +262,19 @@ func (d *DB) GetRun(ctx context.Context, p auth.Principal, rid string) (platform
 
 // readRunState reads only the owned run row, without walking the event history.
 func (d *DB) readRunState(ctx context.Context, tx *sql.Tx, p auth.Principal, rid string) (platformrun.Snapshot, error) {
+	row := tx.QueryRowContext(ctx, `SELECT `+runStateColumns+` FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, rid, p.TenantID, p.UserID)
+	return scanRunState(row)
+}
+
+const runStateColumns = `r.id,r.session_id,r.version,r.status,r.reason,r.created_at,r.started_at,r.finished_at,r.before_seq,r.start_seq,r.end_seq`
+
+func scanRunState(row interface{ Scan(...any) error }) (platformrun.Snapshot, error) {
 	var snap platformrun.Snapshot
 	var version int64
 	var reason sql.NullString
 	var before, start, end sql.NullInt64
 	var started, finished sql.NullTime
-	err := tx.QueryRowContext(ctx, `SELECT r.id,r.session_id,r.version,r.status,r.reason,r.created_at,r.started_at,r.finished_at,r.before_seq,r.start_seq,r.end_seq FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, rid, p.TenantID, p.UserID).Scan(&snap.ID, &snap.SessionID, &version, &snap.Status, &reason, &snap.CreatedAt, &started, &finished, &before, &start, &end)
+	err := row.Scan(&snap.ID, &snap.SessionID, &version, &snap.Status, &reason, &snap.CreatedAt, &started, &finished, &before, &start, &end)
 	if errors.Is(err, sql.ErrNoRows) {
 		return snap, workspace.ErrNotFound
 	}

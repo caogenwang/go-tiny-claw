@@ -213,7 +213,11 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.history.serve(w, r, identity.Principal, sid)
 		return
 	}
-	// Lists and SSE remain gated until their durable readers are wired.
+	if paged && sid != "" && p.history != nil {
+		p.history.serveRuns(w, r, identity.Principal, sid)
+		return
+	}
+	// Other lists and SSE remain gated until their durable readers are wired.
 	if runOp == "create" && p.sessions != nil {
 		p.createSession(w, r, identity.Principal, body)
 		return

@@ -210,6 +210,10 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 	}); err != nil {
 		return r, err
 	}
+	cursor, err := openCursorKey(cfg.Roots.State)
+	if err != nil {
+		return r, err
+	}
 	key, err := readWebAPIKey(c.Model.APIKeyFile, cfg.Roots, c.TraceRoot)
 	if err != nil {
 		return r, err
@@ -244,7 +248,7 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		return r, err
 	}
 	r.worker = worker
-	r.history = &historyReader{db: db, catalog: catalog, slots: make(chan struct{}, 2)}
+	r.history = &historyReader{db: db, catalog: catalog, cursor: cursor, slots: make(chan struct{}, 2)}
 	r.replay = eventstream.New(r.history.streamPage)
 	r.replayListenerDone = make(chan struct{})
 	go func() {

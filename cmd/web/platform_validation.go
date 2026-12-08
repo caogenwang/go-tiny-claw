@@ -100,7 +100,11 @@ func validatePlatformQuery(w http.ResponseWriter, r *http.Request, sid string, s
 			n, err := strconv.Atoi(values[0])
 			valid = !stream && (paged || events) && err == nil && n > 0 && n <= max
 		case "cursor":
-			valid = paged && len(values[0]) > 0 && len(values[0]) <= 512
+			if paged && (len(values[0]) == 0 || len(values[0]) > 512) {
+				writeAPIError(w, 400, "invalid_cursor", "列表游标无效", nil)
+				return false
+			}
+			valid = paged
 		case "after_seq":
 			valid = (stream || events) && decimalSeq(values[0])
 		}

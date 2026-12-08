@@ -1,6 +1,6 @@
 # 第 6 步：事件历史与实时重放
 
-**2026-12-08 进度：6A 分页历史已接通；6B 的共享内容追赶器已接入 PostgreSQL 事务通知，实时 SSE 尚未开放。** 实际入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。语料、会话、任务列表和 `/stream` 仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
+**2026-12-08 进度：6A 分页历史已接通；6B 的共享内容追赶器已接入 PostgreSQL 事务通知，实时 SSE 尚未开放。** 实际入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。`GET /api/v1/sessions/{sid}/runs` 也已开放，供断线后刷新当前任务；语料列表、会话列表和 `/stream` 仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
 
 ## 读一页时发生什么
 
@@ -33,4 +33,12 @@
 - **升级要求：**新二进制只接受 schema v3。既有 v2 应停旧实例后显式调用存储层 `DB.Migrate`，使用已有的专用 schema；普通 Web 启动只检查版本。不要单独执行带模板占位符的 SQL。迁移不重写历史事件，不新增 outbox。本次只在测试夹具创建的隔离 schema 验证，未迁移现有业务库。
 - **验证：**[真实 PG 专项](../internal/platform/storage/replay_listener_integration_test.go)核验回滚不通知、同事务通知合并、错误频道或无效载荷不唤醒、v2 存量会话升级后仍可读。仅让测试监听连接因空闲超时断开，保留数据库与写入者；在没有监听连接时提交的事件由定时读取补回，新连接恢复后又收到后续事务通知。[共享重放专项](../internal/platform/storage/eventstream_integration_test.go)已改走真实通知，确认终态才交付结束事件。以上四项 PG 测试及授权／收尾两项 Web 测试均在 `-race -count=3` 下通过。实际 Web 子进程回归、启用 PG 和进程用例的全量 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...` 均通过。
 
-**下一步：**独立的 `run_state/run_sync` 与任务列表刷新，再接 SSE 长连接身份／授权复验、连接配额、逐帧写入期限。数据库监听重连不等于浏览器断线重连；在实际 SSE 权限、补发与慢 socket 验收前，`/stream` 保持 503。
+## 断线后刷新任务列表
+
+`GET /api/v1/sessions/{sid}/runs` 返回当前任务快照；不要重新提交 prompt，也不要将列表游标传给 `/events`。例如首次取 `?limit=1`，将返回的 `next_cursor` 原样作为下一次的 `cursor`，直至其值为 `null`。默认每页 50 条，最多 100 条。要看首页之后新建的任务，重新从无游标的首页开始。
+
+- [数据库分页](../internal/platform/storage/run_list.go)按 `(created_at,id)` 降序，固定首页的创建高水位；同一会话的新任务在持锁接收时取得严格递增的创建时间。旧分页不会混入新任务，后续页仍可反映取消等新状态。单页在只读快照内核对归属；已领取任务的 `recorded_usage` 仍从该任务的持久区间核算。页长不限制这些区间的总事件数，不能把任务列表当成高频状态推送器。
+- [HTTP 读取](../cmd/web/run_list.go)与历史页共享两个并发名额，读取前和发送前核对当前固定语料授权。[签名游标](../cmd/web/run_cursor.go)绑定身份、操作、会话、高水位、最后一项和首次过期时间；续页不续期。越权资源返回 404，有权资源使用错误游标返回 `400 invalid_cursor`，24 小时到期返回 `400 cursor_expired`。私有 `state/list-cursor.key` 与登录凭据独立，重启保留；既有文件不安全或长度不符时拒绝启动，不覆盖。
+- [真实 PG 测试](../internal/platform/storage/run_list_integration_test.go)覆盖同创建时间的分页、时钟落后时接收新任务、翻页期间排队取消、恢复阻断下 queued 仍可见，以及内容高水位不动。该测试与两项 HTTP／游标单测均在 `-race -count=3` 下通过。[实际 Web 子进程](../internal/platform/storage/output_process_test.go)验证重新登录后可跨重启续页，分页终态与单任务查询（含部分用量）逐字节一致，另一个用户不能读取，同一用户也不能跨会话复用游标。启用真实 PG、进程测试与回环模拟模型的全量 test/race 和 vet 通过；未调用真实供应商。
+
+**下一步：**连接时发 `run_sync`，有界读取活跃任务与最新终态，按任务 ID 和数字版本去重后发 `run_state`，两种帧都不带内容 `id`。列表可用不代表浏览器 SSE 已接通；在长连接身份／授权复验、连接配额、写入期限与慢 socket 验收前，`/stream` 保持 503。

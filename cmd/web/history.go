@@ -10,6 +10,7 @@ import (
 
 	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/replay"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/run"
 	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/storage"
 )
@@ -17,9 +18,11 @@ import (
 type historyStore interface {
 	SessionAuthorization(context.Context, auth.Principal, string) (storage.AuthorizationSource, error)
 	HistoryPage(context.Context, auth.Principal, string, int64, int) (replay.Page, bool, error)
+	ListRuns(context.Context, auth.Principal, string, *storage.RunPosition, int) ([]run.Snapshot, *storage.RunPosition, error)
 }
 
 type historyReader struct {
+	cursor  cursorKey
 	db      historyStore
 	catalog *workspace.Catalog
 	slots   chan struct{}
@@ -36,16 +39,21 @@ func (h *historyReader) grant(p auth.Principal, j workspace.Journal) error {
 	return err
 }
 
-func (h *historyReader) readPage(ctx context.Context, p auth.Principal, sid string, after int64, limit int) (replay.Page, bool, workspace.Journal, error) {
+func (h *historyReader) source(ctx context.Context, p auth.Principal, sid string) (workspace.Journal, error) {
 	source, err := h.db.SessionAuthorization(ctx, p, sid)
-	if err == nil {
-		err = h.grant(p, source.Journal)
+	if err != nil {
+		return workspace.Journal{}, err
 	}
+	return source.Journal, h.grant(p, source.Journal)
+}
+
+func (h *historyReader) readPage(ctx context.Context, p auth.Principal, sid string, after int64, limit int) (replay.Page, bool, workspace.Journal, error) {
+	source, err := h.source(ctx, p, sid)
 	if err != nil {
 		return replay.Page{}, false, workspace.Journal{}, err
 	}
 	page, waiting, err := h.db.HistoryPage(ctx, p, sid, after, limit)
-	return page, waiting, source.Journal, err
+	return page, waiting, source, err
 }
 
 func (h *historyReader) streamPage(ctx context.Context, p auth.Principal, sid string, after int64, limit int) (replay.Page, bool, error) {
@@ -84,6 +92,10 @@ func (h *historyReader) serve(w http.ResponseWriter, r *http.Request, p auth.Pri
 		writeRunError(w, err)
 		return
 	}
+	h.sendPage(w, r, p, source, page, waiting)
+}
+
+func (h *historyReader) sendPage(w http.ResponseWriter, r *http.Request, p auth.Principal, source workspace.Journal, page any, waiting bool) {
 	raw, err := json.Marshal(page)
 	if err != nil {
 		writeAPIError(w, 500, "internal_error", "服务内部错误", err)
