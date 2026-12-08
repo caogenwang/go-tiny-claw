@@ -587,7 +587,8 @@
 - [x] 2026-12-08 submitRun 202/getRun/cancelRun 200 源码接线及 5 项非 PG 测试：每次提交（含同键重放）先读 DB 来源并核对当前 grant/固定快照，重放原字节不重编码，接收/取消成功后合并唤醒 Worker，许可丢失停服务；新增 runtime.queue_limits。助手本机执行全量 test/race/vet/diff 通过（PG 显式关闭）；会话创建/列表/历史/SSE 仍为 503
 - [x] 用户执行 mod tidy 与平台 gofmt，取得全部包编译输出；不再把依赖解析标为未执行
 - [x] 用户完成许可夹具格式化、scheduler 专项、全量 test/race/vet/diff/status；旧基础修复已验证，不覆盖随后新增的预算/槽位代码
-- [ ] 显式 claw_test/claw_test_app 的真实 PG、实际执行器取消/恢复/未知消费验证；未配置 skip、SQL fixture 或测试子进程不替代实际 Web 生命周期验收
+- [x] 2026-12-08 显式 claw_test/claw_test_app 真实 PostgreSQL 17.12：storage 22 项 TestPostgres 顶层测试（含 9 个子场景）全部 PASS、0 SKIP，随机测试 schema 残留 0；带真实 PG 的全量 test 与平台/Web race 通过。仅为 SQL/存储层验收
+- [ ] 实际执行器取消/恢复/未知消费验证；SQL fixture 或测试子进程不替代实际 Web 生命周期验收
 - [ ] 本步独立验收后检查最新差异/暂存区与分支，再按授权单独提交推送；不混入其他阶段改动
 
 ### 步骤 6：安全 SSE 与任务状态同步

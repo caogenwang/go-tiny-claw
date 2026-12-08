@@ -127,6 +127,16 @@ createSession 现返回 201（首次持久响应原字节，无 Location）；�
 
 新增测试：`cmd/web/sessions_test.go` 7 项（真实 Manager/Catalog + 临时目录 + 合成 DB store）：成功提交后 Confirm、失败先删行再删目录且键可复用、提交 ACK 丢失时采用已提交响应且不删目录、不可收尾时保留证据并停服务、重放/重开逐次重新授权、ReleaseUncommitted 拒绝变更或含未知条目的证据、错误映射。`storage/release_creation_integration_test.go` 1 项显式 PG 测试（未绑定/已绑定 pending、已提交三个子场景），本机未配置连接，SKIP，不算 SQL 验收。助手本机执行 `CLAW_POSTGRES_TEST_DSN_FILE=` 下全量 test/race、vet、diff --check 全部通过；未运行实际应用或浏览器，未暂存、提交或推送。
 
+### 首次真实 PostgreSQL 验收（2026-12-08）
+
+上一批以 `aa0581f`（分支 `step5-session-create`）提交后，助手在本机 PostgreSQL 17.12 容器（仅 `127.0.0.1:5432`）上执行显式数据库测试。连接文件放在安装脚本生成的仓库外私有目录，权限 0600，只含主机/库/账号/`sslmode=disable` 及 `passfile` 引用，不含密码；本记录不写私有路径。
+
+- `CLAW_POSTGRES_TEST_DSN_FILE=<私有连接文件> go test ./internal/platform/... ./cmd/web -run Postgres -count=1 -v`：storage 22 项顶层测试全部 PASS，0 SKIP，耗时 5.387s。包括此前一直 SKIP 的启动清单四个子场景（complete/pending/corrupt_source/unregistered）和本批 ReleaseCreation 三个子场景。
+- 同一连接下 `go test ./... -count=1` 与 `go test -race ./internal/platform/... ./cmd/web -count=1` 全部通过。
+- 用 `claw_test_app` 查询 `claw_it_%` schema 残留为 0，说明每个测试只删除了自己新建的随机 schema。
+
+范围：这是存储层 SQL 证据（迁移、幂等、额度、公平领取、取消、终态、启动恢复、创建释放），用的是测试账号与测试库。不是实际 cmd/web 进程、真实模型或浏览器验收；LISTEN/NOTIFY 与数据库重启持久化仍未验证。
+
 当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
 
 ## 已落盘任务/许可基础（Go 回归已通过，真实集成仍待验收）
