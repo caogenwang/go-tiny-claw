@@ -2,12 +2,12 @@
   "openapi": "3.1.0",
   "info": {
     "title": "go-tiny-claw Web API — milestone A",
-    "version": "0.1.0",
-    "description": "目标契约，尚未接入 HTTP 实现。字段与响应以此文件为准；事务、恢复和安全语义见 web-api-contract.md。单实例、只读工具、PostgreSQL；不是当前共享 Web 入口的能力声明。"
+    "version": "0.2.0",
+    "description": "单实例、只读工具、PostgreSQL。会话创建、任务提交/查询/取消和产物下载已接入 HTTP；列表、历史及 SSE 尚未开放。事务、恢复和安全语义见 web-api-contract.md。"
   },
   "servers": [{"url": "/", "description": "同源部署；生产必须 HTTPS，本地测试可用 loopback HTTP"}],
   "security": [{"WebSession": []}],
-  "x-delivery-status": "contract-written-not-validated-or-implemented",
+  "x-delivery-status": "partially-implemented",
   "x-idempotency": {
     "required_operations": ["createSession", "submitRun"],
     "scope": ["tenant_id", "user_id", "operation_id", "target_session_id"],
@@ -107,6 +107,19 @@
           "200": {"description": "安全 DTO，不包含执行器标识、启动代次或内部错误", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Run"}}}},
           "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/NotFound"},
           "400": {"$ref": "#/components/responses/BadRequest"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"},
+          "429": {"$ref": "#/components/responses/RateLimited"}, "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/v1/runs/{rid}/artifacts/{name}": {
+      "parameters": [{"$ref": "#/components/parameters/RunID"}, {"name": "name", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^output_0000(0[1-9]|[12][0-9]|3[0-2])\\.txt$"}, "example": "output_000001.txt"}],
+      "get": {
+        "operationId": "downloadRunOutput", "summary": "取回本人已终止任务的单个工具输出附件",
+        "description": "每次校验当前语料授权及固定快照。仅返回清单内已封存且未过保留期的 output 文件，最多 32 MiB；无查询参数，不支持分页，Range 忽略。未领取、非终态、未封存、过期、未登记或无权访问均为 404。已登记文件丢失或与清单不符是完整性故障，返回 500 并停止接入。每租户同时 1 个下载，超限 429；全实例同时 2 个，满载 503。没有目录列表、公开链接或 trace 下载。",
+        "responses": {
+          "200": {"description": "完整原始字节，仅作附件；不解释为网页", "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}, "X-Content-Type-Options": {"schema": {"type": "string", "const": "nosniff"}}, "Content-Disposition": {"schema": {"type": "string"}, "example": "attachment; filename=\"output_000001.txt\""}}, "content": {"application/octet-stream": {}}},
+          "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"}, "409": {"$ref": "#/components/responses/Conflict"},
           "429": {"$ref": "#/components/responses/RateLimited"}, "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }

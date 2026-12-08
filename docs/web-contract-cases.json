@@ -42,6 +42,11 @@
     {"name": "run_sync_no_content_cursor", "schema": "RunSync", "valid": true, "value": {"session_id": "s_demo0001", "refresh_runs": true}}
   ],
   "http_cases": [
+    {"name": "download_owned_output", "step": 5, "operation": "downloadRunOutput", "expected_status": "200", "setup": "authorized immutable corpus; claimed terminal run; retained sealed output; Range header set", "assert": "返回完整原始字节、no-store、nosniff 和固定附件名，不返回 206"},
+    {"name": "download_revoked", "step": 5, "operation": "downloadRunOutput", "expected_status": "404", "expected_code": "not_found", "setup": "owner still knows the reference but no longer has the corpus grant", "assert": "引用不是授权，不返回文件或路径"},
+    {"name": "download_changed_snapshot", "step": 5, "operation": "downloadRunOutput", "expected_status": "409", "expected_code": "corpus_unavailable", "setup": "reader granted but digest no longer matches the pinned session source", "assert": "不读取替代快照"},
+    {"name": "download_expired", "step": 5, "operation": "downloadRunOutput", "expected_status": "404", "expected_code": "not_found", "setup": "expired output still present before next startup prune", "assert": "磁盘上存在不代表可下载"},
+    {"name": "download_quota", "step": 5, "operation": "downloadRunOutput", "expected_status": "429", "expected_code": "quota_exceeded", "setup": "same tenant is still downloading another output", "assert": "带 Retry-After；不排队也不打开第二份文件"},
     {"name": "cross_user_history", "step": 3, "operation": "listEvents", "expected_status": "404", "expected_code": "not_found", "setup": "identity=A; session owned by B in same tenant", "assert": "与不存在的资源相同安全错误，不读原始事件"},
     {"name": "cross_tenant_stream", "step": 3, "operation": "streamSession", "expected_status": "404", "expected_code": "not_found", "setup": "identity=A; session owned by other tenant; Last-Event-ID guessed", "assert": "不建立订阅，猜测 cursor 不产生授权"},
     {"name": "cross_user_cancel", "step": 3, "operation": "cancelRun", "expected_status": "404", "expected_code": "not_found", "setup": "identity=A; run owned by B", "assert": "不改变任务状态和 version"},

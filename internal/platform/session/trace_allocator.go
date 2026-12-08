@@ -72,16 +72,20 @@ type traceRecord struct {
 // Host writers and blocking disk I/O are outside a hard sandbox/deadline claim.
 type TraceAllocator struct {
 	mu                     sync.Mutex
+	outputGate             sync.RWMutex // Joins downloads for prune/Close, never taken by writers.
+	sealed                 sync.Map     // run ID -> immutable acknowledged sealed traceRecord.
 	stopped                atomic.Bool
 	manager                *Manager
 	root, recordsDir, pool string
 	rootInfo, recordsInfo  os.FileInfo
 	limits                 TraceLimits
 	records                map[string]traceRecord
+	faultMu                sync.Mutex // A download can discover an integrity fault outside mu.
 	fault                  error
 	released               bool
 	now                    func() time.Time
-	writeArtifact          func(string, []byte) error // Private filesystem test seam.
+	writeArtifact          func(string, []byte) error // Private filesystem test seams.
+	readOutput             func(*os.Root, traceFile) ([]byte, error)
 }
 
 // NewTraceAllocator never adopts populated, markerless, or incomplete resources.
@@ -113,7 +117,7 @@ func NewTraceAllocator(m *Manager, root string, limits TraceLimits) (*TraceAlloc
 			m.traceBound.Store(false)
 		}
 	}()
-	a := &TraceAllocator{manager: m, root: root, recordsDir: filepath.Join(root, "_records"), limits: limits, records: make(map[string]traceRecord), now: time.Now, writeArtifact: exclusiveWrite}
+	a := &TraceAllocator{manager: m, root: root, recordsDir: filepath.Join(root, "_records"), limits: limits, records: make(map[string]traceRecord), now: time.Now, writeArtifact: exclusiveWrite, readOutput: readTraceOutput}
 	a.rootInfo, err = os.Lstat(root)
 	if err != nil {
 		return nil, ErrReconcile
@@ -184,6 +188,9 @@ func NewTraceAllocator(m *Manager, root string, limits TraceLimits) (*TraceAlloc
 			return nil, err
 		}
 		a.records[r.RunID] = r
+		if r.State == "sealed" {
+			a.sealed.Store(r.RunID, r)
+		}
 	}
 	if err := a.checkInventory(); err != nil {
 		return nil, err
@@ -351,6 +358,8 @@ func (a *TraceAllocator) checkAllocation(r traceRecord) error {
 }
 
 func (a *TraceAllocator) fail(err error) error {
+	a.faultMu.Lock()
+	defer a.faultMu.Unlock()
 	if a.fault == nil {
 		a.fault = errors.Join(ErrTraceUnconfirmed, err)
 	}
@@ -603,6 +612,7 @@ func (a *TraceAllocator) Seal(ctx context.Context, allocation TraceAllocation) e
 	if err := ctx.Err(); err != nil {
 		return a.fail(err)
 	}
+	a.sealed.Store(r.RunID, r)
 	return nil
 }
 
@@ -681,6 +691,16 @@ func (a *TraceAllocator) Prune(ctx context.Context, allocation TraceAllocation, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	a.outputGate.Lock()
+	defer a.outputGate.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Both operation gates are held: no writer or reader can now change fault.
+	// A normal Close stops new admissions but must let this admitted prune finish.
+	if a.fault != nil {
+		return a.fault
+	}
 	r.State = "deleting"
 	if err := a.save(r, false); err != nil {
 		return a.fail(err)
@@ -689,13 +709,18 @@ func (a *TraceAllocator) Prune(ctx context.Context, allocation TraceAllocation, 
 	if err := a.removeOwned(r); err != nil {
 		return a.fail(err)
 	}
+	a.sealed.Delete(r.RunID)
 	delete(a.records, r.RunID)
 	return nil
 }
 
 // Deletion uses pinned os.Root handles, never absolute-path traversal or
 // RemoveAll. All root closes complete before the caller releases reservations.
-func (a *TraceAllocator) removeOwned(r traceRecord) (err error) {
+func (a *TraceAllocator) removeOwned(r traceRecord) error {
+	return a.withOwnedTrace(r, removeTraceFiles)
+}
+
+func (a *TraceAllocator) withOwnedTrace(r traceRecord, use func(traceRecord, *os.Root, *os.Root, *os.Root, *os.Root) error) (err error) {
 	root, err := os.OpenRoot(a.root)
 	if err != nil {
 		return err
@@ -737,6 +762,10 @@ func (a *TraceAllocator) removeOwned(r traceRecord) (err error) {
 	if err != nil || marshalErr != nil || !bytes.Equal(persisted, want) {
 		return ErrReconcile
 	}
+	return use(r, root, container, payload, records)
+}
+
+func removeTraceFiles(r traceRecord, root, container, payload, records *os.Root) error {
 	for _, file := range r.Files {
 		info, err := payload.Lstat(file.Name)
 		if err != nil || !info.Mode().IsRegular() || !singleLink(info) || info.Mode().Perm()&0077 != 0 || info.Size() != file.Bytes {
@@ -821,6 +850,8 @@ func (a *TraceAllocator) Close() error {
 	a.stopped.Store(true)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.outputGate.Lock()
+	defer a.outputGate.Unlock()
 	if a.fault == nil && !a.released {
 		a.released = true
 		a.manager.traceBound.Store(false)

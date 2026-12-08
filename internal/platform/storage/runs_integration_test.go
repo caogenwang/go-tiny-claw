@@ -272,6 +272,47 @@ func TestPostgresRestartInterruptsKnownExecutorAndBlocksNewTasks(t *testing.T) {
 	}
 }
 
+func TestPostgresOutputAuthorization(t *testing.T) {
+	ctx := context.Background()
+	d := postgresFixture(t)
+	permit, _ := startedFixture(t, d)
+	_, w, _, _ := createPGSession(t, d)
+	sid := w.Journal.ID
+	check := func(owner auth.Principal, rid string, want error) {
+		t.Helper()
+		j, err := d.OutputAuthorization(ctx, owner, rid)
+		if !errors.Is(err, want) || (err == nil && !sameJournal(j, w.Journal)) || (err != nil && j != (workspace.Journal{})) {
+			t.Fatal("unexpected output authority", err, "want", want)
+		}
+	}
+	queued := acceptFixture(t, d, permit, pgOwner, sid, strings.Repeat("q", 16))
+	check(pgOwner, queued.RunID, workspace.ErrNotFound)
+	if _, err := d.CancelRun(ctx, pgOwner, queued.RunID); err != nil {
+		t.Fatal(err)
+	}
+	check(pgOwner, queued.RunID, workspace.ErrNotFound) // terminal but never claimed
+	claimed := acceptFixture(t, d, permit, pgOwner, sid, strings.Repeat("a", 16))
+	claim, err := d.ClaimNext(ctx, permit, ExecutionLimits{1, 1})
+	if err != nil || claim == nil || claim.Binding.RunID != claimed.RunID {
+		t.Fatal(claim, err)
+	}
+	check(pgOwner, claimed.RunID, workspace.ErrNotFound)
+	if _, err := d.CancelRun(ctx, pgOwner, claimed.RunID); err != nil {
+		t.Fatal(err)
+	}
+	check(pgOwner, claimed.RunID, workspace.ErrNotFound)
+	if _, err := d.FinalizeRun(ctx, permit, pgOwner, sid, claim.Binding, platformrun.CompletionEvidence{ExecutorStopped: true, CloseConfirmed: true, UserCanceled: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(pgOwner, claimed.RunID, nil)
+	check(auth.Principal{TenantID: pgOwner.TenantID, UserID: "other_user"}, claimed.RunID, workspace.ErrNotFound)
+	check(auth.Principal{TenantID: "other_tenant", UserID: pgOwner.UserID}, claimed.RunID, workspace.ErrNotFound)
+	if _, err := d.pool.ExecContext(ctx, `UPDATE `+d.schema+`.web_sessions SET corpus_version='changed' WHERE id=$1`, sid); err != nil {
+		t.Fatal(err)
+	}
+	check(pgOwner, claimed.RunID, workspace.ErrReconcile)
+}
+
 func TestPostgresStartupTraceAuthority(t *testing.T) {
 	ctx := context.Background()
 	d := postgresFixture(t)

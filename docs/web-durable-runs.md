@@ -166,7 +166,26 @@ createSession 现返回 201（首次持久响应原字节，无 Location）；�
 
 没有在线定时清理，也不会代崩溃的写入者封存 `ready` 目录。在线授权取回和实际进程故障驻留仍待做。用户运行 `-run 'TestPruneExpiredAtStartup|TestPostgresStartupTraceAuthority' -count=1 -v`：两项 allocator 测试均通过，覆盖仅选择到期封存记录、无法确认删除依据时停止并保留文件。`TestPostgresStartupTraceAuthority` 因 `CLAW_POSTGRES_TEST_DSN_FILE` 未设置而跳过；`cmd/web` 已编译但没有匹配用例。随后用示例占位路径重跑 PG 专项，测试夹具在打开连接时 FAIL，未进入权威核验断言；最后通过现有容器的安装标签定位真实 `test-connection.dsn`，用户以 `-count=1` 重跑，`TestPostgresStartupTraceAuthority` PASS（0.19s），无跳过。该测试验证数据库判定，不是实际 Web 进程启动并删除文件的端到端测试。本次没有运行全量回归；此前的 22 项 PG 与 12 个端到端场景不覆盖此增量。启动/停止及配置见[实际 Web 生命周期接线](web-runtime-lifecycle.md)。
 
-## 已落盘任务/许可基础（Go 回归已通过，真实集成仍待验收）
+### 授权取回、启动清理与实际故障驻留（2026-12-08）
+
+`downloadRunOutput` 只读取登录者本人已领取且终态的任务输出。DB 用只读可重复读事务核对 run、会话 journal 与首条事件，不扫描区间历史；随后核对当前 grant、固定版本和摘要。分配器按不可变封存清单检查文件名、尺寸、私有普通单链接文件和所有权标记，确认文件及目录句柄关闭后才交付正文。未登记或到期为 404；已登记但物理文件异常是服务故障，不伪装成 404。详情见[附件契约](web-api-contract.md#5-白名单与数据安全)。
+
+- 组件专项：分配器 3 项、HTTP 4 项、真实 PostgreSQL 权威读取 1 项均通过。首次全量回归暴露正常 Close 误拒已接入 Prune（`workspace creation busy`）；修正后并发用例各重复 8 次通过。普通关停等待在途清理完成，只有锁存的故障才阻止删除。
+- 实际进程：`TestPostgresWebOutputProcess` 在新建的随机 `claw_it_*` schema 上构建并启动 `cmd/web`，使用本地模拟模型、两个虚构用户和一个只读语料快照。两次任务都经真实工具读取、spill、Seal 和数据库终态提交，附件与 15,000 字节输入逐字节相同；同租户另一用户收到 404。
+- SIGTERM 干净退出后，仅把一个测试清单的 `SealedAt` 调早 25 小时（不改系统时钟，不伪造 DB 终态）。重启后新鲜输出仍可下载；已到期输出返回 404，清单及目录均已删除。随后改变新鲜输出的私有权限触发完整性故障：HTTP 500、监听关闭、进程仍在、同一许可的独立获取返回 `ErrAlreadyRunning`，文件仍保留。初次进程测试把最后的许可错误期望成 `ErrPermitLost` 而失败；按 flock 的实际契约改正断言后 `-count=2` 两次均通过。
+- 标准 OpenAPI 3.1 校验（0.7.2）、严格 JSON、Go 契约测试通过。同时启用真实 PostgreSQL 与显式进程测试后，`go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...` 及 `git diff --check` 全部通过。进程测试构建的是普通 Web 二进制，不能把父测试的 `-race` 当作子二进制也带有 race 插桩。
+- 未连接真实供应商，不证明其输入/输出上限或实际计费。不覆盖数据库本身重启、LISTEN/NOTIFY、浏览器、所有类型的 I/O 故障或生产并发容量。真实回环 HTTP 不是浏览器验收。
+
+复现（现有本机测试容器；不输出凭证、不使用 `claw_e2e`）：
+
+```sh
+id=$(docker container inspect --format '{{ index .Config.Labels "go-tiny-claw.postgres-installation" }}' go-tiny-claw-postgres) &&
+test -f "$HOME/$id/test-connection.dsn" &&
+CLAW_WEB_PROCESS_TEST=1 CLAW_POSTGRES_TEST_DSN_FILE="$HOME/$id/test-connection.dsn" \
+  go test ./internal/platform/storage -run '^TestPostgresWebOutputProcess$' -count=1 -v
+```
+
+## 已落盘任务/许可基础（以下为较早的分批记录）
 
 | 位置 | 内容与边界 |
 |---|---|
@@ -185,7 +204,7 @@ createSession 现返回 201（首次持久响应原字节，无 Location）；�
 
 该流程已由本批实际入口源码接线并通过独立非 PG Go 回归，完整应用运行尚未验收：持许可 → 领取 → 逐次再授权 → 绑定 Store/装配预算 → harness → 等待执行停止 → 关闭全部资源 → 确认区间并提交终态 → 才释放同会话执行权。许可不得在执行或收尾仍存活时提前 Close；失去许可后还必须停止调度并取消执行。现有基础 API 不自动保证这些生产生命周期纪律。
 
-## 尚未交付
+## 基础阶段当时尚未交付（最新范围见上方 2026-12-08 记录）
 
 - 本批实际 lifecycle/trace 分配/WithArtifacts/预算接线的真实 SQL、真实端点硬边界及完整应用验收。独立格式化、编译与非 PG Go 回归已通过，覆盖本批 file/root Close 故障增量；本地响应截断不是上游消费上限。
 - 实际 Web 进程启动/HTTP 交互/取消/停止/故障驻留/第二实例排斥/重启验收。Worker 与 transition 闸组件此前已通过专项及全量 Go 回归，但合成 Queue/Repository/Backend 不证明最新服务接线或真实 PG。

@@ -1,6 +1,6 @@
 # 实际 Web 生命周期接线
 
-日期：2026-12-07。状态：生命周期源码已接线，用户独立完成本批格式化、专项/全量 test/race/vet/diff/status；新增 15 项非 PG 测试 PASS，新增 PG 用例四个子场景 SKIP。后续 OpenPool 凭证父目录别名补强及 1 项新测试也已由用户独立格式化并完成凭证专项/全量 test/race/vet/diff/status，不沿用首批通过结果。真实 SQL 与完整应用启停/重启未验收；步骤 5 未完成。实施契约与逐批证据以 [中央记录](web-durable-runs.md) 为准。
+当前状态（2026-12-08）：实际 Web 二进制 + 真实 PostgreSQL + 回环模拟模型已验证任务启停、重启、产物取回与过期清理。对测试输出注入权限异常后，观察到 HTTP 500、停止监听、原进程驻留且仍排斥另一许可持有者。不是实际供应商或浏览器验收。实施契约与逐批证据见[中央记录](web-durable-runs.md)。
 
 ## 启动
 
@@ -16,7 +16,7 @@
 8. 打开 TraceAllocator（首次为管理员已准备的空、私有、独立根）。在启动 Worker 前，对已封存且到达保留期限的记录逐个核对数据库终态、owner/session/run 和旧执行绑定；当前 permit 必须与 DB 部署登记一致。只通过 `Prune` 删除已登记的文件和空目录，证据不符则停止启动。随后才构造固定有界 Backend/CallSlots、WithArtifacts Authorizer、PostgresRepository、Executor、Worker。
 9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`，createSession 接到 `durableSessions`（见[中央记录](web-durable-runs.md)），列表/历史/SSE 仍为 503。
 
-源码首次启动会写本机许可/manager/trace 所有权标记和本地虚构登录文件；仅写组件独占新建的资源，不覆盖管理员既有文件。未运行真实实例，本批没有读任何真实凭证。
+源码首次启动会写本机许可/manager/trace 所有权标记和本地虚构登录文件；仅写组件独占新建的资源，不覆盖管理员既有文件。
 
 ## 配置
 
@@ -28,7 +28,8 @@
 - `-max-turns/-max-tokens/-max-duration` 现在实际传入 Executor，均有限且为正。max-tokens 是本 run 保守额度 Q；内核传 B+Q，会话 ceiling 另限。固定输入 ceiling + 输出 limit 大于 Q 时任务在模型调用前拒绝，不能靠字符估算调小 ceiling。
 - `-base-url/-model/-thinking` 显式传入会拒绝，避免静默忽略或覆盖固定配置；thinking 改由 runtime 配置。旧 `-dir/-session` 继续拒绝。
 - 主/摘要 spec 使用同一个固定有界 Backend；Executor 为每个 run 创建共享预算、槽位及停止上下文的 Group。`Compact` 保持零值，harness 默认关闭压缩；这不是专用廉价摘要模型或实际压缩验收。
-- 默认产物保留期为封存后 24 小时。清理只在启动核验时发生，不是在线定时 GC；长期不停机的实例到期后仍占额度。未封存的 `ready` 记录即使其任务已中断也不会被自动封存或回收。尚无授权产物下载接口。
+- 默认产物保留期为封存后 24 小时。清理只在启动核验时发生，不是在线定时 GC；长期不停机的实例到期后仍占额度。未封存的 `ready` 记录即使其任务已中断也不会被自动封存或回收。到期即不能再下载，不依赖文件是否已经删除。
+- 附件读取不占执行器写锁；Prune/Close 等待在途本地读取和句柄关闭。先完成数据库事务与磁盘读取，再写附件。下载名额从授权前持有至网络 flush：全实例 2 个、每租户 1 个、无等待队列，正文缓冲总量最多 64 MiB（不含运行时和网络开销）。网络写入期限 30 秒。客户端断线不锁存资源故障；已登记文件缺失、所有权证据异常或文件关闭失败则停止服务，allocator.Close 将故障传给实际生命周期，保留池与许可。
 
 管理员准备既有依赖与私有配置后，实际应用入口为：
 
@@ -39,7 +40,7 @@ go -C /Volumes/work/github/go-tiny-claw run ./cmd/web \
   -max-turns 25 -max-tokens 131072 -max-duration 5m
 ```
 
-这只是启动示例，**尚未执行**。应用会启动 Worker，可能领取该 schema 中既有 queued；不要用开发/生产任务库做合成验收，也不要未经许可运行真实模型。真实 PG、真实应用与本地 mock 的启动/取消/shutdown/restart 应另行验收，测试套件不等于 app run。
+这是配置示例，不是可直接使用的测试配置。应用会启动 Worker，可能领取该 schema 中既有 queued；不要用开发/生产任务库做合成验收，也不要未经许可运行真实模型。可重复的进程验证入口见中央记录的 `TestPostgresWebOutputProcess`。
 
 ## 停止与故障驻留
 

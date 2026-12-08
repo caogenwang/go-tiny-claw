@@ -125,7 +125,7 @@ func TestWebOpenAPIStructure(t *testing.T) {
 		t.Fatal("all operations must inherit verified session authentication")
 	}
 	operations := contractOperations(t, root)
-	want := []string{"cancelRun", "createSession", "getRun", "listCorpora", "listEvents", "listRuns", "listSessions", "streamSession", "submitRun"}
+	want := []string{"cancelRun", "createSession", "downloadRunOutput", "getRun", "listCorpora", "listEvents", "listRuns", "listSessions", "streamSession", "submitRun"}
 	var got []string
 	for id, operation := range operations {
 		got = append(got, id)
@@ -523,7 +523,7 @@ func TestWebContractHTTPAcceptanceInputs(t *testing.T) {
 		}
 	}
 	// This verifies fixture consistency only; it does not send HTTP requests.
-	for _, required := range []string{"cross_user_history", "private_artifact_denial", "raw_metadata_filtered", "recovery_blocks_new_key", "restart_missing_snapshot", "end_event_waits_for_finalization"} {
+	for _, required := range []string{"cross_user_history", "private_artifact_denial", "download_owned_output", "download_expired", "download_revoked", "download_changed_snapshot", "download_quota", "raw_metadata_filtered", "recovery_blocks_new_key", "restart_missing_snapshot", "end_event_waits_for_finalization"} {
 		if !seen[required] {
 			t.Errorf("missing required acceptance case %s", required)
 		}

@@ -6,7 +6,11 @@
 - [web-contract-cases.json](web-contract-cases.json) 是虚构的验收输入，不是运行记录。Go 静态检查见 `docs/web_contract_test.go`。
 - 不创建第二份手写 Postman collection、不绑定或发布工作区。步骤 1 仅建立契约；随后身份/存储/持久任务基础按步骤落盘，不以这些基础代替完整认证部署、执行器、HTTP 或 SSE 验收。
 
-### 当前接线状态（2026-12-07；不改变 OpenAPI）
+### 当前接线状态（2026-12-08）
+
+创建会话、提交/查询/取消任务及下载输出已接入实际 runtime。列表、历史和 SSE 仍返回 503。下载使用下述独立附件接口，不改变事件 DTO、模型工具权限或历史投影。
+
+### 早期接线记录（2026-12-07）
 
 以上验证过程保留为历史；最新 Artifacts 12 项已由用户独立通过，完整证据见中央记录。此后实际 cmd/web 的固定 runtime/permit/PG/保守完整启动核验/allocator-aware Worker/HTTP 停接入与实际 join 源码已落盘，新增 16 项顶层测试；用户独立完成本批 14 文件格式化、五包专项及全量 test/race/vet/diff/status，助手核验 b9rflv23m.txt，新增 15 项非 PG PASS、PG 四个子场景 SKIP，不沿用旧结果，不算 SQL 或完整应用验收。主/摘要使用同一有界 Backend，压缩默认关闭。v1 成功处理仍返回 503，不伪造 201/202，不更改公开 DTO/状态/SSE 或恢复阻断规则。pending 创建占位保留并拒绝启动，不自动接管/释放；创建及任务 HTTP 成功协调、占位恢复/释放、生产认证/安全投影和实际应用验收仍待完成。[生命周期说明](web-runtime-lifecycle.md)区分源码、fixture、真实 PG 与应用证据；未启动实际应用或模型。
 
@@ -90,7 +94,11 @@ Last-Event-ID 必须与请求 sid 一致；存在时优先于 after_seq，但两
 
 PublicEvent 仅含 seq、ts、run_id、type、data。原始 Event.Data 不得直接序列化；schema 中所有公开对象默认拒绝额外字段。只公开：用户正文、action 正文和受控工具调用元信息、工具结果状态/分类、受控 assistant/error、轮次进度与确认后的 session/end 投影。
 
-`session/start`、system/prompt、policy/decision、context/compacted、thinking 正文默认过滤。工具 name 从 Web 注册白名单映射（read_file/grep/glob）；未知名称展示 unknown，不透传不受控名字。工具调用仅 call_id/name/requested，requested 不表示已执行。tool/result 默认不展示 output、duration_ms、原始参数或内部错误文本；产物下载 API 不在本版本，不能临时增加未授权 URL。
+`session/start`、system/prompt、policy/decision、context/compacted、thinking 正文默认过滤。工具 name 从 Web 注册白名单映射（read_file/grep/glob）；未知名称展示 unknown，不透传不受控名字。工具调用仅 call_id/name/requested，requested 不表示已执行。tool/result 默认不展示 output、duration_ms、原始参数或内部错误文本；`artifact:<runID>/<name>` 引用本身不授予下载权限。
+
+**取回附件：** `GET /api/v1/runs/{rid}/artifacts/{name}`。名称仅限 `output_000001.txt` 至 `output_000032.txt`。每次按当前身份检查任务已领取且处于合法终态，再比对会话固定的语料版本、摘要与当前授权。仅返回已登记、封存且未过期的输出；无记录、未领取、未封存、过期或撤权返回 404，授权快照不匹配返回 409。已登记文件与磁盘证据不符不是普通 404，应停止接入并保留现场。
+
+成功响应是完整原始字节（最多 32 MiB），`application/octet-stream`、`Content-Disposition: attachment`、`no-store`、`nosniff`。不接受查询参数、不分页，忽略 Range。无清单、公开链接、宿主路径或 `trace.json` 接口。读盘后、发送前再检查一次 grant；撤权不会收回已经交付的字节。
 
 用户/模型正文仍可能含用户主动输入或模型复述的信息；契约不宣称靠字符串脱敏杜绝所有敏感信息。前端按纯文本或经安全处理的 Markdown 渲染，不信任 HTML。私有源目录、策略和提示不能通过内部元数据主动泄露。
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
+	platformrun "github.com/caogenwang/go-tiny-claw/internal/platform/run"
 	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 )
@@ -29,10 +30,53 @@ func (d *DB) SessionAuthorization(ctx context.Context, p auth.Principal, sid str
 	}
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
+	return d.readAuthorization(ctx, d.pool, p, sid)
+}
+
+// OutputAuthorization establishes ownership, a claimed terminal run and the
+// pinned session source in one snapshot. Neither the event range nor usage
+// history is needed. End the transaction before touching disk or the network.
+func (d *DB) OutputAuthorization(ctx context.Context, p auth.Principal, rid string) (workspace.Journal, error) {
+	var none workspace.Journal
+	if ctx == nil || !p.Valid() || !workspace.ValidRunID(rid) {
+		return none, workspace.ErrNotFound
+	}
+	ctx, cancel := d.operation(ctx)
+	defer cancel()
+	tx, err := d.pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return none, err
+	}
+	defer tx.Rollback()
+	snap, err := d.readRunState(ctx, tx, p, rid)
+	if err != nil {
+		return none, err
+	}
+	if err := snap.Validate(); err != nil {
+		return none, errors.Join(session.ErrCorrupt, err)
+	}
+	if !platformrun.Terminal(snap.Status) || snap.StartedAt == nil {
+		return none, workspace.ErrNotFound
+	}
+	source, err := d.readAuthorization(ctx, tx, p, snap.SessionID)
+	if err != nil {
+		return none, err
+	}
+	if err := tx.Commit(); err != nil {
+		return none, err
+	}
+	return source.Journal, nil
+}
+
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (d *DB) readAuthorization(ctx context.Context, q rowQuerier, p auth.Principal, sid string) (AuthorizationSource, error) {
 	var source AuthorizationSource
 	var raw, start []byte
 	var corpusID, version, digest string
-	err := d.pool.QueryRowContext(ctx, `SELECT s.journal,s.workdir,s.model,s.corpus_id,s.corpus_version,s.corpus_sha256,e.data FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, sid, p.TenantID, p.UserID).Scan(&raw, &source.WorkDir, &source.Model, &corpusID, &version, &digest, &start)
+	err := q.QueryRowContext(ctx, `SELECT s.journal,s.workdir,s.model,s.corpus_id,s.corpus_version,s.corpus_sha256,e.data FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, sid, p.TenantID, p.UserID).Scan(&raw, &source.WorkDir, &source.Model, &corpusID, &version, &digest, &start)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthorizationSource{}, workspace.ErrNotFound
 	}

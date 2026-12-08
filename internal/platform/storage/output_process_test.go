@@ -1,0 +1,357 @@
+//go:build linux || darwin
+
+package storage
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
+	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
+)
+
+// Explicit opt-in: builds the production binary, opens only loopback listeners,
+// and reuses the guarded PG fixture (new random schema, never an existing one).
+func TestPostgresWebOutputProcess(t *testing.T) {
+	if os.Getenv("CLAW_WEB_PROCESS_TEST") != "1" {
+		t.Skip("set CLAW_WEB_PROCESS_TEST=1 with the local test database to run the binary")
+	}
+	d := postgresFixture(t)
+	base := t.TempDir()
+	bin := filepath.Join(base, "web")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../../cmd/web").CombinedOutput(); err != nil {
+		t.Fatalf("build: %s", out)
+	}
+	roots := workspace.Roots{Corpora: filepath.Join(base, "corpora"), Workspaces: filepath.Join(base, "workspaces"), State: filepath.Join(base, "state")}
+	traces := filepath.Join(base, "traces")
+	source := filepath.Join(roots.Corpora, "fixture")
+	for _, path := range []string{roots.Corpora, roots.Workspaces, roots.State, traces, source} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := bytes.Repeat([]byte("fixture output\n"), 1000)
+	if err := os.WriteFile(filepath.Join(source, "sample.txt"), full, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(source, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(source, 0700); err != nil {
+			t.Error(err)
+		}
+	})
+	digest, err := workspace.Fingerprint(context.Background(), source, workspace.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []struct{ Role string } }
+		if r.URL.Path != "/v1/chat/completions" || json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req) != nil || len(req.Messages) == 0 {
+			http.Error(w, "invalid fixture request", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Messages[len(req.Messages)-1].Role == "tool" {
+			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"finished"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+			return
+		}
+		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"sample.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+	}))
+	defer mock.Close()
+	// Keep configuration keys in sync with the operator's checked-in sample.
+	example, err := os.ReadFile("../../../docs/web-platform-local.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err = json.Unmarshal(example, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	runtime := cfg["runtime"].(map[string]any)
+	model := runtime["model"].(map[string]any)
+	model["base_url"], model["bounds_verified"], model["name"] = mock.URL+"/v1", true, "fixture-model"
+	delete(model, "api_key_file")
+	runtime["dsn_file"], runtime["schema"], runtime["trace_root"] = os.Getenv("CLAW_POSTGRES_TEST_DSN_FILE"), strings.Trim(d.schema, `"`), traces
+	other := auth.Principal{TenantID: pgOwner.TenantID, UserID: "other_user"}
+	cfg["roots"], cfg["local_principals"] = roots, []auth.Principal{pgOwner, other}
+	cfg["corpora"] = []workspace.Corpus{{ID: "c_fixture001", Name: "fixture", Version: "v1", SHA256: digest, Directory: "fixture", Readers: []auth.Principal{pgOwner}}}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(base, "web.json")
+	if err := os.WriteFile(config, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := func() *outputProcess { return startOutputProcess(t, bin, config, base) }
+	app := start()
+	app.login(t, roots.State, 0)
+	run := func() string {
+		sid := app.resourceID(t, "/api/v1/sessions", `{"corpus_id":"c_fixture001"}`, 201)
+		if !workspace.ValidSessionID(sid) {
+			t.Fatal("bad session ID")
+		}
+		rid := app.resourceID(t, "/api/v1/sessions/"+sid+"/runs", `{"prompt":"read fixture"}`, 202)
+		if !workspace.ValidRunID(rid) {
+			t.Fatal("bad run ID")
+		}
+		until := time.Now().Add(20 * time.Second)
+		for time.Now().Before(until) {
+			_, body := app.request(t, "GET", "/api/v1/runs/"+rid, "", 200)
+			var snap struct{ Status string }
+			if err := json.Unmarshal(body, &snap); err != nil {
+				t.Fatal(err)
+			}
+			switch snap.Status {
+			case "succeeded":
+				return rid
+			case "queued", "running":
+				time.Sleep(25 * time.Millisecond)
+			default:
+				t.Fatalf("unexpected run status %q", snap.Status)
+			}
+		}
+		t.Fatal("fixture run did not finish")
+		return ""
+	}
+	due := run()
+	fresh := run()
+	path := func(rid string) string { return "/api/v1/runs/" + rid + "/artifacts/output_000001.txt" }
+	check := func(rid string) {
+		h, b := app.request(t, "GET", path(rid), "", 200)
+		if !bytes.Equal(b, full) || h.Get("Content-Disposition") != `attachment; filename="output_000001.txt"` {
+			t.Fatal("download did not match corpus bytes and attachment name")
+		}
+	}
+	check(due)
+	check(fresh)
+	app.login(t, roots.State, 1)
+	app.request(t, "GET", path(fresh), "", 404)
+	app.stop(t)
+	// Advance only one acknowledged sealed timestamp in this stopped test fixture;
+	// do not sleep 24h, change the host clock or add a production expiry override.
+	record := filepath.Join(traces, "_records", due+".json")
+	before, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		State, RunID string
+		SealedAt     time.Time
+	}
+	if err := json.Unmarshal(before, &saved); err != nil || saved.State != "sealed" || saved.RunID != due || saved.SealedAt.IsZero() {
+		t.Fatal("unexpected sealed fixture")
+	}
+	previous, _ := json.Marshal(saved.SealedAt)
+	past, _ := json.Marshal(saved.SealedAt.Add(-25 * time.Hour))
+	if bytes.Count(before, previous) != 1 {
+		t.Fatal("ambiguous fixture timestamp")
+	}
+	if err := os.WriteFile(record, bytes.Replace(before, previous, past, 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app = start()
+	app.login(t, roots.State, 0)
+	check(fresh)
+	app.request(t, "GET", path(due), "", 404)
+	for _, p := range []string{record, filepath.Join(traces, due)} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("startup did not reclaim expired fixture")
+		}
+	}
+	// Fault injection only against our newly created, positively identified output.
+	file := filepath.Join(traces, fresh, "files", "output_000001.txt")
+	stored, err := os.ReadFile(file)
+	if err != nil || !bytes.Equal(full, stored) {
+		t.Fatal("not the expected fixture output")
+	}
+	if err := os.Chmod(file, 0644); err != nil {
+		t.Fatal(err)
+	}
+	app.request(t, "GET", path(fresh), "", 500)
+	app.waitLog(t, "故障驻留")
+	origin, _ := url.Parse(app.origin)
+	c, err := net.DialTimeout("tcp", origin.Host, time.Second)
+	if err == nil {
+		c.Close()
+		t.Fatal("faulted process still listening")
+	}
+	if err := app.cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatal("faulted process exited")
+	}
+	deployment := runtime["deployment_id"].(string)
+	machine := runtime["machine_id"].(string)
+	if p, err := scheduler.Acquire(roots.State, deployment, machine); err == nil {
+		p.Close()
+		t.Fatal("faulted process released permit")
+	} else if !errors.Is(err, scheduler.ErrAlreadyRunning) {
+		t.Fatal("unexpected permit probe result", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal("evidence lost")
+	}
+}
+
+type outputProcess struct {
+	cmd               *exec.Cmd
+	log, origin, csrf string
+	cookie            *http.Cookie
+	done              chan struct{}
+	err               error
+	client            http.Client
+}
+
+var outputOrigin = regexp.MustCompile(`生命周期启动：(http://127\.0\.0\.1:[0-9]+)`)
+
+func startOutputProcess(t *testing.T, bin, config, dir string) *outputProcess {
+	t.Helper()
+	f, err := os.CreateTemp(dir, "child-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "-local-dev-auth", "-addr", "127.0.0.1:0", "-platform-config", config, "-max-tokens", "131072")
+	cmd.Stdout, cmd.Stderr = f, f
+	p := &outputProcess{cmd: cmd, log: f.Name(), done: make(chan struct{}), client: http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}}
+	err = cmd.Start()
+	closeErr := f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { p.err = cmd.Wait(); close(p.done) }()
+	t.Cleanup(func() {
+		select {
+		case <-p.done:
+		default:
+			_ = cmd.Process.Kill()
+			<-p.done
+		}
+	})
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	log := p.waitLog(t, "生命周期启动：")
+	m := outputOrigin.FindStringSubmatch(log)
+	if len(m) != 2 {
+		t.Fatal("missing loopback origin")
+	}
+	p.origin = m[1]
+	return p
+}
+func (p *outputProcess) waitLog(t *testing.T, marker string) string {
+	t.Helper()
+	until := time.Now().Add(15 * time.Second)
+	for time.Now().Before(until) {
+		b, err := os.ReadFile(p.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte(marker)) {
+			return string(b)
+		}
+		select {
+		case <-p.done:
+			t.Fatalf("Web exited before %s (private log not printed)", marker)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	t.Fatalf("Web did not reach %s", marker)
+	return ""
+}
+func (p *outputProcess) stop(t *testing.T) {
+	t.Helper()
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.done:
+		if p.err != nil {
+			t.Fatal("graceful Web exit failed", p.err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Web did not stop")
+	}
+}
+func (p *outputProcess) request(t *testing.T, method, path, body string, want int) (http.Header, []byte) {
+	t.Helper()
+	r, err := http.NewRequest(method, p.origin+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.cookie != nil {
+		r.AddCookie(p.cookie)
+	}
+	r.Header.Set("Origin", p.origin)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-CSRF-Token", p.csrf)
+	key, err := auth.RandomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Idempotency-Key", key)
+	resp, err := p.client.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	closeErr := resp.Body.Close()
+	if resp.StatusCode != want || readErr != nil || closeErr != nil {
+		t.Fatalf("%s %s status %d want %d (response withheld)", method, path, resp.StatusCode, want)
+	}
+	if path == "/auth/local/login" {
+		cookies := resp.Cookies()
+		if len(cookies) != 1 {
+			t.Fatal("missing login cookie")
+		}
+		p.cookie = cookies[0]
+	}
+	return resp.Header, b
+}
+func (p *outputProcess) login(t *testing.T, state string, idx int) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(state, "local-login.json"))
+	if err != nil {
+		t.Fatal("cannot open fixture credentials")
+	}
+	var creds []struct {
+		Token string `json:"login_token"`
+	}
+	if json.Unmarshal(raw, &creds) != nil || len(creds) != 2 {
+		t.Fatal("unexpected fixture credentials")
+	}
+	body, _ := json.Marshal(map[string]string{"login_token": creds[idx].Token})
+	_, reply := p.request(t, "POST", "/auth/local/login", string(body), 200)
+	var res struct {
+		Token string `json:"csrf_token"`
+	}
+	if json.Unmarshal(reply, &res) != nil || res.Token == "" {
+		t.Fatal("missing CSRF token")
+	}
+	p.csrf = res.Token
+}
+func (p *outputProcess) resourceID(t *testing.T, path, body string, status int) string {
+	t.Helper()
+	_, b := p.request(t, "POST", path, body, status)
+	var dto struct{ ID string }
+	if err := json.Unmarshal(b, &dto); err != nil {
+		t.Fatal(err)
+	}
+	return dto.ID
+}

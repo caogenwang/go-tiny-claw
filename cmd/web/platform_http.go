@@ -24,6 +24,7 @@ type webPlatform struct {
 	lifecycle  *webRuntime
 	auth       auth.Verifier
 	owners     resourceOwners
+	outputs    *runOutputs
 	runs       runService     // nil keeps submit/get/cancel behind the 503 gate.
 	sessions   sessionService // nil keeps createSession behind the 503 gate.
 	workspaces *workspace.Manager
@@ -108,7 +109,7 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
 	method := http.MethodGet
 	var sid, rid string
-	var runOp string // create/submit/get/cancel; the only operations with success handlers.
+	var runOp string
 	switch {
 	case len(path) == 1 && path[0] == "corpora":
 	case len(path) == 1 && path[0] == "sessions":
@@ -134,6 +135,8 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	case len(path) == 4 && path[0] == "runs" && path[2] == "artifacts":
+		rid, runOp = path[1], "output"
 	case len(path) == 2 && path[0] == "runs":
 		rid, runOp = path[1], "get"
 	case len(path) == 3 && path[0] == "runs" && path[2] == "cancel":
@@ -142,11 +145,23 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 404, "not_found", "资源不存在", nil)
 		return
 	}
-	if rid != "" && !workspace.ValidRunID(rid) {
+	if (runOp == "get" || runOp == "cancel" || runOp == "output") && !workspace.ValidRunID(rid) {
 		writeAPIError(w, 400, "invalid_request", "任务 ID 无效", nil)
 		return
 	}
 	if !requireMethod(w, r, method) {
+		return
+	}
+	if runOp == "output" {
+		if !workspace.ValidOutputName(path[3]) {
+			writeAPIError(w, 404, "not_found", "资源不存在", nil)
+			return
+		}
+		if validatePlatformQuery(w, r, "", false, false, false) {
+			// The download service checks the owner-bound run and session in one
+			// snapshot inside its admission limit, not via a separate owners probe.
+			p.outputs.download(w, r, identity.Principal, rid, path[3])
+		}
 		return
 	}
 	body, valid := validatePlatformBody(w, r, sid, rid)

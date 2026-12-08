@@ -11,7 +11,7 @@
 - [x] 阶段 5：多 agent 协作
 - [x] 阶段 6：评估体系
 - [x] 阶段 7：交付运维
-- [ ] 阶段 15：Web 多用户与高并发改造。步骤 5 进行中：会话创建和任务提交/查询/取消已通过真实 PG 与本地模拟模型端到端验收；列表/历史/SSE 仍为 503。启动时的产物权威清理已接线，2 项分配器测试与 1 项真实 PostgreSQL 权威核验测试均通过，本增量尚未运行全量回归或实际进程端到端清理测试；授权取回、实际进程故障驻留验收未完成。详见[步骤 5 记录](docs/web-durable-runs.md)。
+- [ ] 阶段 15：Web 多用户与高并发改造。步骤 5 功能开发完成，真实供应商验收待办：会话创建和任务提交/查询/取消已通过真实 PG 与本地模拟模型端到端验收；列表/历史/SSE 仍为 503。授权取回、重启保留新鲜附件并清理过期附件、完整性故障后停监听并持有许可，均已通过真实 Web 子进程验收。使用回环模拟模型，不代表真实供应商的用量与硬边界已验收。详见[步骤 5 记录](docs/web-durable-runs.md)。
 
 ---
 
@@ -542,7 +542,7 @@
 - [ ] 真实 PostgreSQL 验收（显式 claw_test 专用账号及本次新建 schema）；未设置测试凭证的 skip 不算通过
 - [x] 用户最新确认步骤 4 已提交并要求继续步骤 5；助手未独立核验提交 ID/最新分支/远端，不将此确认等同于 PostgreSQL 联调通过
 
-### 步骤 5：持久任务、预算与单实例重启（组件 Go 回归通过，含 executor 26 项及 Worker；生产装配未完成）
+### 步骤 5：持久任务、预算与单实例重启（实际 Web/PG 接线与产物验收通过；真实模型边界另验）
 
 **本步说明**：[持久任务、预算与单实例重启](docs/web-durable-runs.md)。不修改已提交的 001.sql、内核事件/Store 或 CLI 默认行为，不装配 Inbox，不进入步骤 6/7。通用输出资源装配演进按设计约束 §9.3 先行说明，只改既有 harness/tools 文件，具体差异另行审查，不冒称纯平台零内核修改。
 
@@ -563,7 +563,7 @@
 - [x] 用户完成 executor 初版/终态/探针 gofmt、executor 14 项及 run/storage 非数据库专项、全量 test/race/vet/diff/status；所有 PG 用例因未配置测试凭证而跳过
 - [x] 轮边界解释契约与平台增量/测试落盘：只允许本次 continue + max_turns/budget 连续相邻 pair + 可信失败/typed 轮数证据 + 停止/关闭确认，不补写内核事件
 - [x] 用户完成轮边界增量格式化、专项与全量 Go 回归；真实 harness max_turns/token_budget 与四种解释拒绝矩阵通过；只有 session/end 的预算停止仍保守中断
-- [ ] 真实端点能力/上游输出上限/硬输入边界及模型用量验收；本地 mock 不证明厂商行为，不能直接包装旧无界 Provider，不用字符估算硬上界或评测 WrapProvider
+- [ ] **延后验收：真实模型供应商的输入/输出上限与用量。** 在获得真实端点和调用预算授权后，核验固定模型的硬输入边界、`max_completion_tokens` 输出上限（含推理 token），并对照供应商返回的 usage 与 run 记录。记录模型版本、配置和结果，不记录凭证。本地模拟结果不替代此项，也不阻塞本次代码提交。
 - [x] 有界 Worker/coordinator 初版及 11 项顶层测试落盘：领取前容量、独占 Executor、合并唤醒/轮询、Claim 有限期限与停止通知、实际 join、终态 ACK/本地 active 释放闸、不明确不重试
 - [x] 用户完成 Worker 与轮边界七文件 gofmt、executor 26 项/run/storage 非数据库专项及全量 test/race/vet/diff/status；覆盖全部 11 项 Worker 与 transition 闸；PG 明确跳过，不算真实应用验收
 - [x] 生产再授权适配及共享隔离读工具落盘：DB owner/source/start、ready journal/marker/私有 files、当前 grant/固定 model 核验；trace 只选择已准备的私有空目录，权威故障停服务不 Finalize
@@ -579,12 +579,12 @@
 - [x] 用户独立完成本批 14 文件 gofmt/编译/五包专项/全量 test/race/vet/diff/status；助手核验 b9rflv23m.txt，新增 15 非 PG PASS、PG 四子场景 SKIP，不算 SQL 验收。助手此前命令及文档 Agent 被安全评估服务不可用阻断是历史，不沿用旧 Artifacts 12 PASS
 - [x] 后续 OpenPool 凭证父目录别名隔离补强及 1 项非 PG 测试源码落盘：规范化父目录后按 inode 祖先拒绝 corpus/workspace/trace 深层别名，打开已核验路径；不读真实凭证，不连接数据库
 - [x] 用户独立完成后续 connect.go/connection_path_test.go 两文件 gofmt/凭证专项/全量 test/race/vet/diff/status，完整链通过、新加 1 项 PASS；专项 storage 0.661s，全量/race storage 0.763s/2.199s，部分其他包缓存。不沿用首批 b9rflv23m.txt，累计 17 项生命周期测试中 16 非 PG 已通过，PG 显式关闭；助手先前阻断是历史，不算 SQL 或完整应用验收
-- [ ] 实际 cmd/web 启动/HTTP 交互/取消/故障驻留/第二实例排斥/重启验收；Worker 可能领取既有 queued，未经授权不运行真实任务库/模型
+- [x] 实际 cmd/web 启动/HTTP 交互/取消/故障驻留/第二实例排斥/重启验收；使用独立测试 schema 和本地模拟模型，未运行真实任务库或模型
 - [x] 2026-12-08 实际 cmd/web 二进制 + 真实 PG（claw_test 独立 schema claw_e2e）+ 本地模拟模型端到端：创建/幂等重放/提交/成功完成、同键异文 409、跨用户 404、排队与运行中取消、其余路由 503、第二实例拒绝启动、SIGTERM 干净退出后重启数据保留、SIGKILL 后 executor_lost 中断/会话阻断/排队可取消/显式重开全部符合契约。故障驻留（收尾不明确时保持进程）未在实际进程中触发验证
-- [ ] 权威终态清理及授权引用取回；旧 TraceDir 兼容入口仍无 allocator 字节保证，整个 session 的通用 Span 不等于本 run 指标
+- [x] 权威终态清理及授权引用取回；`TestPostgresWebOutputProcess` 实际进程验证当前 grant 下的取回、跨用户拒绝、重启选择性清理和异常后保留现场/持锁驻留
 - [ ] 步骤 4 HTTP 创建协调/失败且未接受占位安全恢复与明确释放；真实 PG/实际应用验收前不勾选
 - [x] 2026-12-08 createSession 201 源码接线：ReleaseCreation 等待在途提交后删除未提交行或采用已提交响应，ReleaseUncommitted 只删本进程准备且证据完全一致的工作区；不可收尾时保留并停服务。新增 7 项非 PG 测试及 1 项显式 PG 测试（SKIP）；助手本机全量 test/race/vet/diff 通过（PG 显式关闭）。启动时遗留 pending 仍拒绝启动，不自动接管
-- [ ] HTTP 持久接收成功 202/查询/取消接入；真实 PG/实际应用验收前不勾选
+- [x] HTTP 持久接收成功 202/查询/取消接入；真实 PG 和实际 Web 进程已验收（见中央记录）
 - [x] 2026-12-08 submitRun 202/getRun/cancelRun 200 源码接线及 5 项非 PG 测试：每次提交（含同键重放）先读 DB 来源并核对当前 grant/固定快照，重放原字节不重编码，接收/取消成功后合并唤醒 Worker，许可丢失停服务；新增 runtime.queue_limits。助手本机执行全量 test/race/vet/diff 通过（PG 显式关闭）；会话创建/列表/历史/SSE 仍为 503
 - [x] 用户执行 mod tidy 与平台 gofmt，取得全部包编译输出；不再把依赖解析标为未执行
 - [x] 用户完成许可夹具格式化、scheduler 专项、全量 test/race/vet/diff/status；旧基础修复已验证，不覆盖随后新增的预算/槽位代码
