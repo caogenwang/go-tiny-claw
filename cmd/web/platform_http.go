@@ -24,6 +24,7 @@ type webPlatform struct {
 	lifecycle  *webRuntime
 	auth       auth.Verifier
 	owners     resourceOwners
+	runs       runService // nil keeps submit/get/cancel behind the 503 gate.
 	workspaces *workspace.Manager
 	catalog    *workspace.Catalog
 	// Explicit local adapter only; maps server-issued random login tokens to
@@ -106,6 +107,7 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
 	method := http.MethodGet
 	var sid, rid string
+	var runOp string // submit/get/cancel; the only operations with success handlers.
 	switch {
 	case len(path) == 1 && path[0] == "corpora":
 	case len(path) == 1 && path[0] == "sessions":
@@ -124,7 +126,7 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if path[2] == "runs" {
 			if r.Method == http.MethodPost {
-				method = http.MethodPost
+				method, runOp = http.MethodPost, "submit"
 			} else if r.Method != http.MethodGet {
 				w.Header().Set("Allow", "GET, POST")
 				writeAPIError(w, 405, "method_not_allowed", "请求方法不支持", nil)
@@ -132,9 +134,9 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case len(path) == 2 && path[0] == "runs":
-		rid = path[1]
+		rid, runOp = path[1], "get"
 	case len(path) == 3 && path[0] == "runs" && path[2] == "cancel":
-		rid, method = path[1], http.MethodPost
+		rid, method, runOp = path[1], http.MethodPost, "cancel"
 	default:
 		writeAPIError(w, 404, "not_found", "资源不存在", nil)
 		return
@@ -146,19 +148,19 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, method) {
 		return
 	}
-	corpusID, restartID, valid := validatePlatformBody(w, r, sid, rid)
+	body, valid := validatePlatformBody(w, r, sid, rid)
 	if !valid {
 		return
 	}
-	if restartID != "" {
-		rid = restartID
+	if body.restartID != "" {
+		rid = body.restartID
 	}
-	if corpusID != "" {
+	if body.corpusID != "" {
 		if p.catalog == nil {
 			unavailable(w)
 			return
 		}
-		if _, err := p.catalog.Authorized(identity.Principal, corpusID); err != nil {
+		if _, err := p.catalog.Authorized(identity.Principal, body.corpusID); err != nil {
 			writeAPIError(w, 404, "not_found", "资源不存在", nil)
 			return
 		}
@@ -190,8 +192,20 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !validatePlatformQuery(w, r, sid, stream, events, paged) {
 		return
 	}
-	// No success DTO is fabricated from temporary memory state. Steps 4–6 replace
-	// this dependency gate AFTER persistence/projection guarantees are implemented.
+	// Only durable run acceptance/query/cancel have success handlers. Session
+	// creation, lists, history and SSE keep the 503 gate: no success DTO is
+	// fabricated from temporary memory state.
+	if runOp != "" && p.runs != nil {
+		switch runOp {
+		case "submit":
+			p.submitRun(w, r, identity.Principal, sid, body)
+		case "get":
+			p.runSnapshot(w, r, identity.Principal, rid, false)
+		case "cancel":
+			p.runSnapshot(w, r, identity.Principal, rid, true)
+		}
+		return
+	}
 	unavailable(w)
 }
 

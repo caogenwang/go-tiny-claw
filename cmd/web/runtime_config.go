@@ -13,6 +13,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/platform/modelcall"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
 	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/storage"
 )
 
 var errWebRuntimeConfig = errors.New("invalid trusted Web runtime configuration")
@@ -36,6 +37,19 @@ type webRuntimeConfig struct {
 	SessionTokenCeiling int            `json:"session_token_ceiling"`
 	Thinking            bool           `json:"thinking"`
 	Model               webModelConfig `json:"model"`
+	// Acceptance quotas over ALL nonterminal runs (queued/running/cancel_requested).
+	QueueLimits webQueueLimits `json:"queue_limits"`
+}
+
+type webQueueLimits struct {
+	Global     int `json:"global"`
+	PerTenant  int `json:"per_tenant"`
+	PerUser    int `json:"per_user"`
+	PerSession int `json:"per_session"`
+}
+
+func (l webQueueLimits) storage() storage.QueueLimits {
+	return storage.QueueLimits{Global: l.Global, PerTenant: l.PerTenant, PerUser: l.PerUser, PerSession: l.PerSession}
 }
 
 type webModelConfig struct {
@@ -72,6 +86,9 @@ func (c *webRuntimeConfig) executorConfig(backend modelcall.Backend, turns, toke
 
 func (c *webRuntimeConfig) validate() error {
 	if c == nil || !scheduler.ValidIdentifier(c.DeploymentID) || !scheduler.ValidIdentifier(c.MachineID) || !filepath.IsAbs(c.DSNFile) || !filepath.IsAbs(c.TraceRoot) || c.Schema == "" || c.Concurrency < 1 || c.Concurrency > 10000 || c.PerTenantExecutors < 1 || c.PerTenantExecutors > c.Concurrency || c.GlobalCalls < 1 || c.GlobalCalls > 10000 || c.PerTenantCalls < 1 || c.PerTenantCalls > c.GlobalCalls || c.MaxCallWaiters < 0 || c.MaxCallWaiters > 100000 || c.PerTenantWaiters < 0 || c.PerTenantWaiters > c.MaxCallWaiters || c.CallWaitSeconds < 1 || c.CallWaitSeconds > 60 || c.MaxCalls < 1 || c.MaxCalls > 10000 || c.SessionTokenCeiling < 0 || c.Model.TimeoutSeconds < 1 || c.Model.TimeoutSeconds > 60 || (c.Model.APIKeyFile != "" && !filepath.IsAbs(c.Model.APIKeyFile)) {
+		return errWebRuntimeConfig
+	}
+	if !c.QueueLimits.storage().Valid() {
 		return errWebRuntimeConfig
 	}
 	if !regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`).MatchString(c.Schema) || c.Schema == "public" || strings.HasPrefix(c.Schema, "pg_") {

@@ -291,6 +291,7 @@ func runtimeConfigFixture() *webRuntimeConfig {
 	return &webRuntimeConfig{DeploymentID: "runtime_test", MachineID: "machine_test", DSNFile: "/not-read/connection", Schema: "claw", TraceRoot: "/not-opened/traces",
 		Concurrency: 2, PerTenantExecutors: 1, GlobalCalls: 2, PerTenantCalls: 1,
 		MaxCallWaiters: 2, PerTenantWaiters: 1, CallWaitSeconds: 1, MaxCalls: 4,
+		QueueLimits: webQueueLimits{Global: 8, PerTenant: 4, PerUser: 2, PerSession: 1},
 		Model: webModelConfig{BaseURL: "http://127.0.0.1:1/v1", Name: "synthetic-local-model", BoundsVerified: true,
 			InputTokenCeiling: 64, OutputLimit: 16, TimeoutSeconds: 1, MaxRequestBytes: 65536, MaxResponseBytes: 65536}}
 }

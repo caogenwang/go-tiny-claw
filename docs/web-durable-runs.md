@@ -100,7 +100,18 @@ git -C "$root" diff --check &&
 git -C "$root" status --short --branch
 ```
 
-当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。HTTP 创建/提交/查询/取消成功处理、未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
+### 任务 HTTP 成功路由接线（2026-12-08，非 PG Go 回归已通过）
+
+只开放 submitRun/getRun/cancelRun 三个 operation；createSession、列表、历史与 SSE 继续返回 503。不改 OpenAPI、DTO 或存储事务。
+
+- `cmd/web/runs.go` 的 `durableRuns` 借用 runtime 的 DB/permit/catalog，不拥有、不关闭它们。提交（包括同键重放）先 `SessionAuthorization` 读权威来源，再核对当前 grant 与固定版本/摘要：撤销 404，同 ID 快照变化 409 corpus_unavailable，空语料会话不需 grant；之后才调用 `AcceptRun`。接收不等于执行授权，Executor 仍逐次再授权。
+- 202 回写首次持久接收的原始字节和 Location，不重编码；GET/取消返回前再次 `Snapshot.Validate`，非法快照为 500。新任务和成功取消调用 `Worker.Notify`，重放与失败不唤醒。`AcceptRun` 返回 `ErrPermitLost` 时调用 runtime.Stop 停接入。
+- 错误映射：404 not_found、409 recovery_required/idempotency_conflict/corpus_unavailable、429 quota_exceeded（Retry-After 5）、ErrCorrupt/ErrReconcile/ErrRunInput 为 500；其余（含 ErrOverload、提交/许可不确定、请求取消）为 503 + Retry-After 1，提示用原键查询或重试。原因只进服务端日志。
+- 新增管理员配置 `runtime.queue_limits`（global/per_tenant/per_user/per_session，覆盖所有非终态任务），启动时校验，缺失拒绝启动；样例已补。
+
+新增 `cmd/web/runs_test.go` 5 项顶层测试：202 原字节重放与 prompt 不改写、其余 operation 保持 503 且 ownership/CSRF/非法体不触达服务、错误映射与不泄露原因、`durableRuns` 当前 grant/快照/空语料/许可丢失/唤醒规则、queue_limits 配置校验。服务与 store 均为合成 fixture。助手本机执行 `CLAW_POSTGRES_TEST_DSN_FILE=` 下的全量 test/race、vet、diff --check 全部通过；不是真实 PG、实际应用或浏览器验收。未暂存、提交或推送。
+
+当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。HTTP 创建成功处理、未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
 
 ## 已落盘任务/许可基础（Go 回归已通过，真实集成仍待验收）
 

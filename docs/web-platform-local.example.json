@@ -25,6 +25,7 @@
     "max_calls": 32,
     "session_token_ceiling": 1000000,
     "thinking": false,
+    "queue_limits": {"global": 16, "per_tenant": 8, "per_user": 4, "per_session": 2},
     "model": {
       "base_url": "https://example.invalid/v1",
       "name": "ADMIN_VERIFIED_MODEL",

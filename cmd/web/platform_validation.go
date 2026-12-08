@@ -13,59 +13,69 @@ import (
 
 var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 
+// platformBody holds validated POST inputs only. Key is the single header value;
+// prompt bytes are preserved exactly for the idempotency fingerprint.
+type platformBody struct {
+	corpusID, restartID, prompt, key string
+}
+
 // Validate even while the persistence-dependent handlers are gated. Inputs may
 // not smuggle host paths/identities into the next adapter or bypass HTTP limits.
-func validatePlatformBody(w http.ResponseWriter, r *http.Request, sid, rid string) (corpusID, restartID string, ok bool) {
+func validatePlatformBody(w http.ResponseWriter, r *http.Request, sid, rid string) (platformBody, bool) {
+	var out platformBody
 	if r.Method != http.MethodPost {
-		return "", "", true
+		return out, true
 	}
 	if rid != "" {
 		var body struct{}
-		return "", "", decodeBody(w, r, &body, true)
+		return out, decodeBody(w, r, &body, true)
 	}
 	if len(r.Header.Values("Idempotency-Key")) != 1 || !idempotencyKeyPattern.MatchString(r.Header.Get("Idempotency-Key")) {
 		writeAPIError(w, 400, "invalid_request", "幂等键无效", nil)
-		return "", "", false
+		return out, false
 	}
+	out.key = r.Header.Get("Idempotency-Key")
 	if sid != "" {
 		var body struct {
 			Prompt *string `json:"prompt"`
 		}
 		if !decodeBody(w, r, &body, false, "prompt") {
-			return "", "", false
+			return out, false
 		}
-		if body.Prompt == nil || strings.TrimSpace(*body.Prompt) == "" || utf8.RuneCountInString(*body.Prompt) > maxPromptRunes {
+		if body.Prompt == nil || !utf8.ValidString(*body.Prompt) || strings.TrimSpace(*body.Prompt) == "" || utf8.RuneCountInString(*body.Prompt) > maxPromptRunes {
 			writeAPIError(w, 400, "invalid_request", "prompt 必须包含正文且不超过 16384 个 Unicode 字符", nil)
-			return "", "", false
+			return out, false
 		}
-		return "", "", true
+		out.prompt = *body.Prompt
+		return out, true
 	}
 	var body map[string]json.RawMessage
 	if !decodeBody(w, r, &body, false, "corpus_id", "restart_from_run_id", "acknowledge_uncertainty") {
-		return "", "", false
+		return out, false
 	}
 	if raw, exists := body["restart_from_run_id"]; exists {
 		var id *string
 		var acknowledge *bool
 		if len(body) != 2 || json.Unmarshal(raw, &id) != nil || id == nil || !workspace.ValidRunID(*id) || json.Unmarshal(body["acknowledge_uncertainty"], &acknowledge) != nil || acknowledge == nil || !*acknowledge {
 			writeAPIError(w, 400, "invalid_request", "重开必须确认不确定性，且不能同时指定语料", nil)
-			return "", "", false
+			return out, false
 		}
-		return "", *id, true
+		out.restartID = *id
+		return out, true
 	}
 	if _, exists := body["acknowledge_uncertainty"]; exists {
 		writeAPIError(w, 400, "invalid_request", "重开参数不完整", nil)
-		return "", "", false
+		return out, false
 	}
 	if raw, exists := body["corpus_id"]; exists {
 		var id *string
 		if json.Unmarshal(raw, &id) != nil || id == nil || !validCorpusID(*id) {
 			writeAPIError(w, 400, "invalid_request", "语料 ID 无效", nil)
-			return "", "", false
+			return out, false
 		}
-		corpusID = *id
+		out.corpusID = *id
 	}
-	return corpusID, "", true
+	return out, true
 }
 
 func validCorpusID(id string) bool {

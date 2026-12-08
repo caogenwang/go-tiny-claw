@@ -35,6 +35,7 @@ type webRuntime struct {
 	pool                io.Closer
 	permit              io.Closer
 	db                  *storage.DB
+	runs                runService // Borrows db/permit; never closes them.
 	workspaces          *workspace.Manager
 	catalog             *workspace.Catalog
 	watchDone           chan struct{}
@@ -221,6 +222,8 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		return r, err
 	}
 	r.worker = worker
+	r.runs = &durableRuns{db: db, permit: permit, catalog: catalog, limits: c.QueueLimits.storage(),
+		notify: worker.Notify, lost: r.Stop}
 	r.gate.Lock()
 	r.accepting = true
 	r.gate.Unlock()

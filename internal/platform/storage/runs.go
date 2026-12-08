@@ -32,6 +32,9 @@ var (
 // rows. Blocked recovery queues continue to consume capacity until canceled.
 type QueueLimits struct{ Global, PerTenant, PerUser, PerSession int }
 
+// Valid lets trusted configuration fail at startup instead of per request.
+func (l QueueLimits) Valid() bool { return l.valid() }
+
 func (l QueueLimits) valid() bool {
 	return l.Global > 0 && l.Global <= 100000 && l.PerTenant > 0 && l.PerTenant <= l.Global && l.PerUser > 0 && l.PerUser <= l.PerTenant && l.PerSession > 0 && l.PerSession <= l.PerUser
 }

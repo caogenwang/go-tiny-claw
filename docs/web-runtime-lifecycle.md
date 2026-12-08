@@ -14,7 +14,7 @@
 6. 构造 Manager；在已登记代次的 permit 下读取有限、完整、同一 DB 快照的会话来源清单，核对 owner/固定 model/seq=1。未接受创建占位直接拒绝，不按年龄接管。
 7. VerifyStartup 对照全部 journal/marker/files 与 DB 清单；拒绝未知目录、缺少 DB 的 journal、未知临时 journal 和来源/路径不匹配。全部证据匹配后才 Confirm 已提交但未确认的工作区。**不调用递归删除 Reconcile，不自动清理占位。**
 8. 打开 TraceAllocator（首次为管理员已准备的空、私有、独立根），固定有界 Backend/CallSlots、WithArtifacts Authorizer、PostgresRepository、Executor、Worker。
-9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。v1 成功响应仍为 503，接线不等于创建/提交/查询/取消成功路由已完成。
+9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`（见[中央记录](web-durable-runs.md)），其余 v1 operation 仍为 503。
 
 源码首次启动会写本机许可/manager/trace 所有权标记和本地虚构登录文件；仅写组件独占新建的资源，不覆盖管理员既有文件。未运行真实实例，本批没有读任何真实凭证。
 
@@ -22,7 +22,7 @@
 
 复用 [私有配置样例](web-platform-local.example.json)，不要将它直接当可运行配置：目录和凭证文件均为占位，模型及硬边界尚未核验，所以样例 `bounds_verified=false` 有意拒绝启动。仅在管理员核验该固定 endpoint/model 的输入 ceiling 与 `max_completion_tokens`（含 reasoning）后才能声明 true；本地合成响应不能代替供应商边界证明。
 
-- `runtime` 固定 deployment/machine、dsn_file/schema、trace_root、执行与模型调用额度、model。JSON 只存凭证文件引用，不存真实 DSN/key。
+- `runtime` 固定 deployment/machine、dsn_file/schema、trace_root、执行与模型调用额度、接收额度 `queue_limits`、model。JSON 只存凭证文件引用，不存真实 DSN/key。
 - corpora/workspaces/state/trace 是管理员预先准备的绝对独立目录；workspaces/state/trace 私有。凭证和配置在 Agent 可读根之外，连接文件还必须在 trace 根之外。
 - `model.api_key_file` 是私有单链接普通文件，最多 4096 字节；应用读入后确认 file/root Close，不输出值。只有本地 mock endpoint 可省略。
 - `-max-turns/-max-tokens/-max-duration` 现在实际传入 Executor，均有限且为正。max-tokens 是本 run 保守额度 Q；内核传 B+Q，会话 ceiling 另限。固定输入 ceiling + 输出 limit 大于 Q 时任务在模型调用前拒绝，不能靠字符估算调小 ceiling。
