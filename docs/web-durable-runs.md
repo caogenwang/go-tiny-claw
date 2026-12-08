@@ -160,7 +160,11 @@ createSession 现返回 201（首次持久响应原字节，无 Location）；�
 
 未覆盖：收尾不明确时的故障驻留没有在实际进程中触发（只有单测覆盖）；LISTEN/NOTIFY、数据库自身重启、浏览器、真实模型、语料复制与产物清理/取回都未验证。内核日志会在服务端输出工作区绝对路径，这只是服务端受控日志，不进入 API 响应。
 
-当前启动/停止源码及配置字段说明见 [实际 Web 生命周期接线](web-runtime-lifecycle.md)。未接受占位安全恢复/释放、权威 Prune/授权取回、生产认证与真实应用启停/重启仍未交付；步骤 5 不标完成。
+### 启动时回收已封存产物（分配器与真实 PostgreSQL 专项通过）
+
+清理窗口是 `StartInstance` 和工作区核验之后、启动本代 Worker 之前。候选取自 allocator 自己的有界清单，不枚举用户路径。每个已封存且到期的候选经 `Prune` 重新检查，回调在当前本机 permit 和 PostgreSQL 的同一个只读快照内核对部署登记、owner/session/run、合法终态及已领取的旧实例/代次。排队后直接取消不是领取证据。数据库无记录或不明确不会授权删除；该项及尚未处理的项保留，启动不继续，先前已完成的逐项清理不回滚。
+
+没有在线定时清理，也不会代崩溃的写入者封存 `ready` 目录。在线授权取回和实际进程故障驻留仍待做。用户运行 `-run 'TestPruneExpiredAtStartup|TestPostgresStartupTraceAuthority' -count=1 -v`：两项 allocator 测试均通过，覆盖仅选择到期封存记录、无法确认删除依据时停止并保留文件。`TestPostgresStartupTraceAuthority` 因 `CLAW_POSTGRES_TEST_DSN_FILE` 未设置而跳过；`cmd/web` 已编译但没有匹配用例。随后用示例占位路径重跑 PG 专项，测试夹具在打开连接时 FAIL，未进入权威核验断言；最后通过现有容器的安装标签定位真实 `test-connection.dsn`，用户以 `-count=1` 重跑，`TestPostgresStartupTraceAuthority` PASS（0.19s），无跳过。该测试验证数据库判定，不是实际 Web 进程启动并删除文件的端到端测试。本次没有运行全量回归；此前的 22 项 PG 与 12 个端到端场景不覆盖此增量。启动/停止及配置见[实际 Web 生命周期接线](web-runtime-lifecycle.md)。
 
 ## 已落盘任务/许可基础（Go 回归已通过，真实集成仍待验收）
 

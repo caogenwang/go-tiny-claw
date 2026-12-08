@@ -6,9 +6,52 @@ import (
 	"errors"
 	"math"
 
+	platformrun "github.com/caogenwang/go-tiny-claw/internal/platform/run"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
+	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 )
+
+// ConfirmPriorTrace is for startup only, AFTER StartInstance and BEFORE the
+// first claim. The runtime owns the same persistent flock throughout pruning.
+// A terminal row is immutable, but a terminal status alone is not evidence that
+// an allocation belonged to a claimed run in a previous local execution.
+func (d *DB) ConfirmPriorTrace(ctx context.Context, permit *scheduler.Permit, a workspace.TraceAllocation) (bool, error) {
+	if ctx == nil || !a.Owner.Valid() || !workspace.ValidSessionID(a.SessionID) || !workspace.ValidRunID(a.RunID) {
+		return false, workspace.ErrReconcile
+	}
+	ctx, cancel := d.operation(ctx)
+	defer cancel()
+	err := permit.Use(ctx, func(id scheduler.Identity) error {
+		tx, err := d.pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := d.checkInstance(ctx, tx, id); err != nil {
+			return err
+		}
+		snap, err := d.readRunState(ctx, tx, a.Owner, a.RunID)
+		if err != nil {
+			return err // A missing or foreign row is never authority to remove files.
+		}
+		if err := snap.Validate(); err != nil || snap.SessionID != a.SessionID || !platformrun.Terminal(snap.Status) || snap.StartedAt == nil {
+			return workspace.ErrReconcile
+		}
+		var deployment, instance, generation string
+		if err := tx.QueryRowContext(ctx, `SELECT deployment_id,instance_id,generation FROM `+d.schema+`.web_runs WHERE id=$1`, a.RunID).Scan(&deployment, &instance, &generation); err != nil {
+			return err
+		}
+		priorToken := func(token, current string) bool {
+			return len(token) == 43 && scheduler.ValidIdentifier(token) && token != current
+		}
+		if deployment != id.DeploymentID || !priorToken(instance, id.InstanceID) || !priorToken(generation, id.Generation) {
+			return scheduler.ErrUnknownExecutor
+		}
+		return tx.Commit()
+	})
+	return err == nil, err
+}
 
 // StartInstance must run before requests/workers. Acquiring the SAME persistent
 // local permit proves its previous holder has released it. A different machine,

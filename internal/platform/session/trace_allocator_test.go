@@ -97,6 +97,83 @@ func TestTraceAllocatorReservationsSurviveSealAndReopen(t *testing.T) {
 	}
 }
 
+func TestPruneExpiredAtStartupSelectsOnlyDueSealedRecords(t *testing.T) {
+	ctx := context.Background()
+	a, m, root := traceAllocatorFixture(t, smallTraceLimits())
+	now := time.Now().UTC()
+	a.now = func() time.Time { return now }
+	due := prepareTrace(t, a, ownerA, "r_trace0001")
+	fresh := prepareTrace(t, a, ownerA, "r_trace0002")
+	ready := prepareTrace(t, a, ownerB, "r_trace0003")
+	if err := a.Write(ctx, due, "output_000001.txt", []byte("expired")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Seal(ctx, due); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(a.limits.Retention)
+	if err := a.Seal(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewTraceAllocator(m, root, a.limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reopened.now = func() time.Time { return now }
+	calls := 0
+	if err := reopened.PruneExpiredAtStartup(ctx, func(op context.Context, allocation TraceAllocation) (bool, error) {
+		calls++
+		if _, bounded := op.Deadline(); !bounded || allocation != due {
+			t.Fatal("unexpected authority probe", bounded, allocation.RunID)
+		}
+		return true, nil
+	}); err != nil || calls != 1 {
+		t.Fatal("startup prune", calls, err)
+	}
+	if _, err := os.Lstat(filepath.Dir(due.Directory)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expired container remains", err)
+	}
+	for _, kept := range []TraceAllocation{fresh, ready} {
+		if got, err := reopened.Lookup(ctx, kept.Owner, kept.SessionID, kept.RunID); got != kept || err != nil {
+			t.Fatal("retained allocation changed", kept.RunID, err)
+		}
+	}
+	prepareTrace(t, reopened, ownerA, "r_trace0004") // Only the deleted reservation is reusable.
+}
+
+func TestPruneExpiredAtStartupStopsOnMissingAuthority(t *testing.T) {
+	ctx := context.Background()
+	a, _, _ := traceAllocatorFixture(t, smallTraceLimits())
+	now := time.Now().UTC()
+	a.now = func() time.Time { return now }
+	var records []TraceAllocation
+	for _, rid := range []string{"r_trace0001", "r_trace0002"} {
+		r := prepareTrace(t, a, ownerA, rid)
+		records = append(records, r)
+		if err := a.Seal(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(a.limits.Retention)
+	calls := 0
+	err := a.PruneExpiredAtStartup(ctx, func(context.Context, TraceAllocation) (bool, error) {
+		calls++
+		return false, ErrReconcile
+	})
+	if !errors.Is(err, ErrTraceUnconfirmed) || !errors.Is(err, ErrReconcile) || calls != 1 {
+		t.Fatal("uncertainty ignored", calls, err)
+	}
+	for _, kept := range records {
+		if _, err := os.Stat(kept.Directory); err != nil {
+			t.Fatal("absent evidence", err)
+		}
+	}
+}
+
 func TestTraceAllocatorGlobalAndTenantCountAndByteQuotas(t *testing.T) {
 	for _, mode := range []string{"global count", "global bytes", "tenant count", "tenant bytes"} {
 		t.Run(mode, func(t *testing.T) {

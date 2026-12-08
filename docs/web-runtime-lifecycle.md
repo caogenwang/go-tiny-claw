@@ -13,7 +13,7 @@
 5. StartInstance 核对旧机器/锁身份，原子中断已知旧代次；未知归属拒绝。
 6. 构造 Manager；在已登记代次的 permit 下读取有限、完整、同一 DB 快照的会话来源清单，核对 owner/固定 model/seq=1。未接受创建占位直接拒绝，不按年龄接管。
 7. VerifyStartup 对照全部 journal/marker/files 与 DB 清单；拒绝未知目录、缺少 DB 的 journal、未知临时 journal 和来源/路径不匹配。全部证据匹配后才 Confirm 已提交但未确认的工作区。**不调用递归删除 Reconcile，不自动清理占位。**
-8. 打开 TraceAllocator（首次为管理员已准备的空、私有、独立根），固定有界 Backend/CallSlots、WithArtifacts Authorizer、PostgresRepository、Executor、Worker。
+8. 打开 TraceAllocator（首次为管理员已准备的空、私有、独立根）。在启动 Worker 前，对已封存且到达保留期限的记录逐个核对数据库终态、owner/session/run 和旧执行绑定；当前 permit 必须与 DB 部署登记一致。只通过 `Prune` 删除已登记的文件和空目录，证据不符则停止启动。随后才构造固定有界 Backend/CallSlots、WithArtifacts Authorizer、PostgresRepository、Executor、Worker。
 9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`，createSession 接到 `durableSessions`（见[中央记录](web-durable-runs.md)），列表/历史/SSE 仍为 503。
 
 源码首次启动会写本机许可/manager/trace 所有权标记和本地虚构登录文件；仅写组件独占新建的资源，不覆盖管理员既有文件。未运行真实实例，本批没有读任何真实凭证。
@@ -28,7 +28,7 @@
 - `-max-turns/-max-tokens/-max-duration` 现在实际传入 Executor，均有限且为正。max-tokens 是本 run 保守额度 Q；内核传 B+Q，会话 ceiling 另限。固定输入 ceiling + 输出 limit 大于 Q 时任务在模型调用前拒绝，不能靠字符估算调小 ceiling。
 - `-base-url/-model/-thinking` 显式传入会拒绝，避免静默忽略或覆盖固定配置；thinking 改由 runtime 配置。旧 `-dir/-session` 继续拒绝。
 - 主/摘要 spec 使用同一个固定有界 Backend；Executor 为每个 run 创建共享预算、槽位及停止上下文的 Group。`Compact` 保持零值，harness 默认关闭压缩；这不是专用廉价摘要模型或实际压缩验收。
-- 默认产物额度仍为 TraceAllocator 默认限制；不装配 Prune/后台 GC/授权产物下载，不因保留期到自动释放额度。
+- 默认产物保留期为封存后 24 小时。清理只在启动核验时发生，不是在线定时 GC；长期不停机的实例到期后仍占额度。未封存的 `ready` 记录即使其任务已中断也不会被自动封存或回收。尚无授权产物下载接口。
 
 管理员准备既有依赖与私有配置后，实际应用入口为：
 

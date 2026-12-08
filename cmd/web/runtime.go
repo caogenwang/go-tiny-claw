@@ -189,6 +189,13 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		return r, err
 	}
 	r.trace = allocator
+	// No current executor can exist here: StartInstance recovered the previous
+	// holder and this process has not constructed a Worker or admitted requests.
+	if err := allocator.PruneExpiredAtStartup(serviceCtx, func(op context.Context, a workspace.TraceAllocation) (bool, error) {
+		return db.ConfirmPriorTrace(op, permit, a)
+	}); err != nil {
+		return r, err
+	}
 	key, err := readWebAPIKey(c.Model.APIKeyFile, cfg.Roots, c.TraceRoot)
 	if err != nil {
 		return r, err

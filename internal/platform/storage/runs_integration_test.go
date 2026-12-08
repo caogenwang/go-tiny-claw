@@ -272,6 +272,76 @@ func TestPostgresRestartInterruptsKnownExecutorAndBlocksNewTasks(t *testing.T) {
 	}
 }
 
+func TestPostgresStartupTraceAuthority(t *testing.T) {
+	ctx := context.Background()
+	d := postgresFixture(t)
+	old, root := startedFixture(t, d)
+	_, w, _, _ := createPGSession(t, d)
+	sid := w.Journal.ID
+	accepted := acceptFixture(t, d, old, pgOwner, sid, strings.Repeat("a", 16))
+	a := workspace.TraceAllocation{Owner: pgOwner, RunID: accepted.RunID, SessionID: sid}
+	check := func(p *scheduler.Permit, alloc workspace.TraceAllocation, want error) {
+		t.Helper()
+		ok, err := d.ConfirmPriorTrace(ctx, p, alloc)
+		if ok != (want == nil) || !errors.Is(err, want) {
+			t.Fatal("unexpected startup authority", ok, err, "want", want)
+		}
+	}
+	check(old, a, workspace.ErrReconcile) // Queued, never claimed.
+	claim, err := d.ClaimNext(ctx, old, ExecutionLimits{1, 1})
+	if err != nil || claim == nil || claim.Binding.RunID != a.RunID {
+		t.Fatal(claim, err)
+	}
+	check(old, a, workspace.ErrReconcile) // Running.
+	if _, err := d.CancelRun(ctx, pgOwner, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	check(old, a, workspace.ErrReconcile) // Cancellation is not execution stop.
+	if _, err := d.FinalizeRun(ctx, old, pgOwner, sid, claim.Binding, platformrun.CompletionEvidence{ExecutorStopped: true, CloseConfirmed: true, UserCanceled: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(old, a, scheduler.ErrUnknownExecutor) // Terminal, but this instance executed it.
+	queued := acceptFixture(t, d, old, pgOwner, sid, strings.Repeat("b", 16))
+	if _, err := d.CancelRun(ctx, pgOwner, queued.RunID); err != nil {
+		t.Fatal(err)
+	}
+	lost := acceptFixture(t, d, old, pgOwner, sid, strings.Repeat("c", 16))
+	claim, err = d.ClaimNext(ctx, old, ExecutionLimits{1, 1})
+	if err != nil || claim == nil || claim.Binding.RunID != lost.RunID {
+		t.Fatal(claim, err)
+	}
+	if err := old.Close(); err != nil { // No real executor was launched in this fixture.
+		t.Fatal(err)
+	}
+	check(old, a, scheduler.ErrPermitLost)
+	next, err := scheduler.Acquire(root, "fixture-deployment", "fixture-machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	check(next, a, scheduler.ErrPermitLost) // Flock without DB registration is insufficient.
+	if err := d.StartInstance(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	check(next, a, nil)
+	recovered := a
+	recovered.RunID = lost.RunID
+	check(next, recovered, nil) // Old running row was durably interrupted by StartInstance.
+	wrong := a
+	wrong.Owner.UserID = "foreign_user"
+	check(next, wrong, workspace.ErrNotFound)
+	wrong = a
+	wrong.SessionID = "s_foreign001"
+	check(next, wrong, workspace.ErrReconcile)
+	wrong = a
+	wrong.RunID = queued.RunID
+	check(next, wrong, workspace.ErrReconcile) // Terminal, but no execution ever existed.
+	if err := changed(d.pool.ExecContext(ctx, `UPDATE `+d.schema+`.web_runs SET deployment_id='other' WHERE id=$1`, a.RunID)); err != nil {
+		t.Fatal(err)
+	}
+	check(next, a, scheduler.ErrUnknownExecutor)
+}
+
 func TestPostgresRejectsUnknownPermitAndExecutor(t *testing.T) {
 	d := postgresFixture(t)
 	permit, root := startedFixture(t, d)

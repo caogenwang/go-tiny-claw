@@ -237,11 +237,31 @@ func (d *DB) GetRun(ctx context.Context, p auth.Principal, rid string) (platform
 		return snap, err
 	}
 	defer tx.Rollback()
+	snap, err = d.readRunState(ctx, tx, p, rid)
+	if err != nil {
+		return platformrun.Snapshot{}, err
+	}
+	snap.RecordedUsage, err = d.runUsage(ctx, tx, p, rid)
+	if err != nil {
+		return platformrun.Snapshot{}, err
+	}
+	if err := snap.Validate(); err != nil {
+		return platformrun.Snapshot{}, errors.Join(session.ErrCorrupt, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return platformrun.Snapshot{}, err
+	}
+	return snap, nil
+}
+
+// readRunState reads only the owned run row, without walking the event history.
+func (d *DB) readRunState(ctx context.Context, tx *sql.Tx, p auth.Principal, rid string) (platformrun.Snapshot, error) {
+	var snap platformrun.Snapshot
 	var version int64
 	var reason sql.NullString
 	var before, start, end sql.NullInt64
 	var started, finished sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT r.id,r.session_id,r.version,r.status,r.reason,r.created_at,r.started_at,r.finished_at,r.before_seq,r.start_seq,r.end_seq FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, rid, p.TenantID, p.UserID).Scan(&snap.ID, &snap.SessionID, &version, &snap.Status, &reason, &snap.CreatedAt, &started, &finished, &before, &start, &end)
+	err := tx.QueryRowContext(ctx, `SELECT r.id,r.session_id,r.version,r.status,r.reason,r.created_at,r.started_at,r.finished_at,r.before_seq,r.start_seq,r.end_seq FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, rid, p.TenantID, p.UserID).Scan(&snap.ID, &snap.SessionID, &version, &snap.Status, &reason, &snap.CreatedAt, &started, &finished, &before, &start, &end)
 	if errors.Is(err, sql.ErrNoRows) {
 		return snap, workspace.ErrNotFound
 	}
@@ -255,16 +275,7 @@ func (d *DB) GetRun(ctx context.Context, p auth.Principal, rid string) (platform
 	snap.CreatedAt = snap.CreatedAt.UTC()
 	snap.StartedAt, snap.FinishedAt = timePointer(started), timePointer(finished)
 	snap.EventRange = platformrun.EventRange{BeforeSeq: seqPointer(before), StartSeq: seqPointer(start), EndSeq: seqPointer(end)}
-	snap.RecordedUsage, err = d.runUsage(ctx, tx, p, rid)
-	if err != nil {
-		return platformrun.Snapshot{}, err
-	}
-	if err := snap.Validate(); err != nil {
-		return platformrun.Snapshot{}, errors.Join(session.ErrCorrupt, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return platformrun.Snapshot{}, err
-	}
+	snap.RecordedUsage.Completeness = "unknown" // No event-derived usage in this row.
 	return snap, nil
 }
 

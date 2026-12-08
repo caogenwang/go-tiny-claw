@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -603,6 +604,33 @@ func (a *TraceAllocator) Seal(ctx context.Context, allocation TraceAllocation) e
 		return a.fail(err)
 	}
 	return nil
+}
+
+// PruneExpiredAtStartup runs before workers or HTTP are admitted. Snapshot only
+// candidates from the bounded, recovered inventory; Prune rechecks each capability,
+// retention and database authority. Never seal a ready record on behalf of a writer.
+func (a *TraceAllocator) PruneExpiredAtStartup(ctx context.Context, terminal func(context.Context, TraceAllocation) (bool, error)) error {
+	if terminal == nil {
+		return ErrReconcile
+	}
+	if err := a.enter(ctx); err != nil {
+		return err
+	}
+	now := a.now()
+	var expired []TraceAllocation
+	for _, r := range a.records {
+		if r.State == "sealed" && !now.Before(r.SealedAt.Add(a.limits.Retention)) {
+			expired = append(expired, a.allocation(r))
+		}
+	}
+	a.mu.Unlock()
+	sort.Slice(expired, func(i, j int) bool { return expired[i].RunID < expired[j].RunID })
+	for _, allocation := range expired {
+		if err := a.Prune(ctx, allocation, terminal); err != nil {
+			return err // No retry, skip or fallback on ambiguous evidence.
+		}
+	}
+	return ctx.Err()
 }
 
 // Prune is explicit, never a time-based background collector. terminal must
