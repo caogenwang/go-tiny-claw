@@ -6,9 +6,9 @@
 - [web-contract-cases.json](web-contract-cases.json) 是虚构的验收输入，不是运行记录。Go 静态检查见 `docs/web_contract_test.go`。
 - 不创建第二份手写 Postman collection、不绑定或发布工作区。步骤 1 仅建立契约；随后身份/存储/持久任务基础按步骤落盘，不以这些基础代替完整认证部署、执行器、HTTP 或 SSE 验收。
 
-### 当前接线状态（2026-12-08）
+### 当前接线状态（2026-12-09）
 
-创建会话、提交/查询/取消任务、下载输出、分页历史 `listEvents` 和会话任务列表 `listRuns` 已接入实际 runtime。语料/会话列表与 SSE 仍返回 503。历史读取的实现、实测和剩余工作见[步骤 6 进度](web-event-replay.md)。
+创建会话、提交/查询/取消任务、下载输出、分页历史 `listEvents`、会话任务列表 `listRuns` 和会话事件流 `streamSession` 已接入实际 runtime。语料/会话列表仍返回 503。重放、撤权和网络实测见[步骤 6 进度](web-event-replay.md)。
 
 ### 早期接线记录（2026-12-07）
 

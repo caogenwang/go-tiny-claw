@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -62,11 +63,30 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	blocked, release := make(chan struct{}), make(chan struct{})
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Messages []struct{ Role string } }
+		var req struct {
+			Messages []struct {
+				Role    string
+				Content json.RawMessage
+			}
+		}
 		if r.URL.Path != "/v1/chat/completions" || json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req) != nil || len(req.Messages) == 0 {
 			http.Error(w, "invalid fixture request", 400)
 			return
+		}
+		if last := req.Messages[len(req.Messages)-1]; last.Role == "user" && bytes.Contains(last.Content, []byte("pause-for-state-test")) {
+			select {
+			case blocked <- struct{}{}:
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if req.Messages[len(req.Messages)-1].Role == "tool" {
@@ -76,6 +96,8 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"sample.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
 	}))
 	defer mock.Close()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	// Keep configuration keys in sync with the operator's checked-in sample.
 	example, err := os.ReadFile("../../../docs/web-platform-local.example.json")
 	if err != nil {
@@ -135,6 +157,9 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 		t.Fatal("fixture run did not finish")
 		return ""
 	}
+	streamSID := newSession()
+	checkProcessStreamCancel(t, app, streamSID, blocked)
+	unblock()
 	otherSID, sid := newSession(), newSession()
 	due, fresh := run(otherSID), run(sid)
 	history := "/api/v1/sessions/" + sid + "/events"
@@ -170,6 +195,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 		t.Fatal("unsafe or incomplete history projection")
 	}
 	app.request(t, "GET", history+"?after_seq=9223372036854775807", "", 400)
+	checkProcessStreamReplay(t, app, sid, page)
 	list := "/api/v1/sessions/" + sid + "/runs"
 	newer := run(sid)
 	checkList := func(query, rid string) *string {
@@ -203,6 +229,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	app.login(t, roots.State, 1)
 	app.request(t, "GET", path(fresh), "", 404)
 	app.request(t, "GET", history, "", 404)
+	app.request(t, "GET", "/api/v1/sessions/"+sid+"/stream?after_seq=99", "", 404)
 	app.request(t, "GET", list+resume, "", 404)
 	app.stop(t)
 	// Advance only one acknowledged sealed timestamp in this stopped test fixture;

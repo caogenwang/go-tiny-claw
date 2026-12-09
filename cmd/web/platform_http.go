@@ -25,6 +25,7 @@ type webPlatform struct {
 	auth       auth.Verifier
 	owners     resourceOwners
 	history    *historyReader
+	streams    *sessionStreams
 	outputs    *runOutputs
 	runs       runService     // nil keeps submit/get/cancel behind the 503 gate.
 	sessions   sessionService // nil keeps createSession behind the 503 gate.
@@ -209,6 +210,10 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !validatePlatformQuery(w, r, sid, stream, events, paged) {
 		return
 	}
+	if stream && p.streams != nil && p.history != nil {
+		p.serveSessionStream(w, r, identity, sid)
+		return
+	}
 	if events && p.history != nil {
 		p.history.serve(w, r, identity.Principal, sid)
 		return
@@ -217,7 +222,7 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.history.serveRuns(w, r, identity.Principal, sid)
 		return
 	}
-	// Other lists and SSE remain gated until their durable readers are wired.
+	// The other lists remain gated until their durable readers are wired.
 	if runOp == "create" && p.sessions != nil {
 		p.createSession(w, r, identity.Principal, body)
 		return

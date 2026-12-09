@@ -216,10 +216,10 @@ func serveWebRuntime(ctx context.Context, addr string, cfg platformConfig, turns
 		return r, r.Close(errors.Join(err, closeErr))
 	}
 	platform := &webPlatform{lifecycle: r, auth: browserAuth, local: browserAuth, localLogin: login,
-		history:    r.history,
+		history: r.history, streams: &sessionStreams{hub: r.replay},
 		workspaces: r.workspaces, catalog: r.catalog, owners: r.db, runs: r.runs, sessions: r.sessions, outputs: r.outputs}
 	server := newHTTPServer(addr, platform) // Never mount shared-chat handlers.
-	log.Printf("[Web] 生命周期启动：%s；旧共享路由关闭，会话创建、任务提交/查询/取消、会话任务列表、历史查询及输出附件取回开放，语料/会话列表和 SSE 仍为 503", origin)
+	log.Printf("[Web] 生命周期启动：%s；旧共享路由关闭，会话创建、任务提交/查询/取消、会话任务列表、历史查询、会话 SSE 及输出附件取回开放，语料/会话列表仍为 503", origin)
 	log.Printf("[Web] 虚构身份凭证仅在私有 state/local-login.json；不要输出到聊天或仓库")
 	return r, runWebServer(ctx, server, listener, platform)
 }

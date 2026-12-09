@@ -297,8 +297,10 @@ func writeSSE(rc *http.ResponseController, w http.ResponseWriter, frame string) 
 	if err := rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout)); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(w, frame); err != nil {
+	if n, err := io.WriteString(w, frame); err != nil {
 		return err
+	} else if n != len(frame) {
+		return io.ErrShortWrite
 	}
 	if err := rc.Flush(); err != nil {
 		return err

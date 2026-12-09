@@ -3,7 +3,7 @@
   "info": {
     "title": "go-tiny-claw Web API — milestone A",
     "version": "0.2.0",
-    "description": "单实例、只读工具、PostgreSQL。会话创建、任务提交/查询/取消和产物下载已接入 HTTP；列表、历史及 SSE 尚未开放。事务、恢复和安全语义见 web-api-contract.md。"
+    "description": "单实例、只读工具、PostgreSQL。会话创建、任务提交/查询/取消、产物下载、会话任务列表、分页历史及会话 SSE 已接入 HTTP；语料列表和会话列表尚未开放。事务、恢复和安全语义见 web-api-contract.md。"
   },
   "servers": [{"url": "/", "description": "同源部署；生产必须 HTTPS，本地测试可用 loopback HTTP"}],
   "security": [{"WebSession": []}],
@@ -159,13 +159,13 @@
       "parameters": [{"$ref": "#/components/parameters/SessionID"}],
       "get": {
         "operationId": "streamSession", "summary": "持久内容重放及版本化任务状态快照",
-        "description": "原生 EventSource 使用同源 Cookie，不把 token 放入 URL。Last-Event-ID 为 session_id:seq，必须属于 sid；存在时优先于 after_seq，两者均须合法。run_state/run_sync 不带 id，不推进内容游标。连接建立先发 run_sync，客户端分页查询 runs 以恢复全部状态；流内快照覆盖活跃任务及最新终态，不重放全部历史中间状态。心跳为注释。慢客户端断开后重放；不发送未持久化 chunk。响应开始前错误用普通 JSON，开始后用 stream_error 并关闭。",
+        "description": "原生 EventSource 使用同源 Cookie，不把 token 放入 URL。Last-Event-ID 为 session_id:seq，必须属于 sid；存在时优先于 after_seq，两者均须合法。run_state/run_sync 不带 id，不推进内容游标。连接建立先发 run_sync，客户端分页查询 runs 以恢复全部状态；流内快照覆盖活跃任务及最新终态，不重放全部历史中间状态。心跳为注释。慢客户端断开后重放；不发送未持久化 chunk。响应开始前错误用普通 JSON，开始后读取或授权失败用无 id 的 stream_error 并关闭；写入或 flush 失败直接断开。",
         "parameters": [{"$ref": "#/components/parameters/AfterSeq"}, {"$ref": "#/components/parameters/LastEventID"}],
         "responses": {
           "200": {"description": "帧 schema 见 x-sse-frames；NOTIFY 仅唤醒，定时追赶补偿遗漏", "headers": {
             "Cache-Control": {"schema": {"type": "string", "const": "no-store"}},
             "X-Accel-Buffering": {"schema": {"type": "string", "const": "no"}}
-          }, "content": {"text/event-stream": {"schema": {"type": "string"}, "example": "event: content\nid: s_demo0001:3\ndata: {\"seq\":\"3\",\"ts\":\"2026-12-06T00:00:00Z\",\"run_id\":\"r_demo0001\",\"type\":\"user/message\",\"data\":{\"content\":\"检查配置\"}}\n\nevent: checkpoint\nid: s_demo0001:5\ndata: {\"next_seq\":\"5\"}\n\n"}}},
+          }, "content": {"text/event-stream": {"schema": {"type": "string"}, "example": "event: run_sync\ndata: {\"session_id\":\"s_demo0001\",\"refresh_runs\":true}\n\nevent: content\nid: s_demo0001:3\ndata: {\"seq\":\"3\",\"ts\":\"2026-12-06T00:00:00Z\",\"run_id\":\"r_demo0001\",\"type\":\"user/message\",\"data\":{\"content\":\"检查配置\"}}\n\nevent: checkpoint\nid: s_demo0001:5\ndata: {\"next_seq\":\"5\"}\n\n"}}},
           "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
           "404": {"$ref": "#/components/responses/NotFound"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"},
           "429": {"$ref": "#/components/responses/RateLimited"}, "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}

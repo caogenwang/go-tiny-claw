@@ -1,6 +1,6 @@
 # 第 6 步：事件历史与实时重放
 
-**2026-12-09 进度：分页历史和任务列表已接通；共享追赶器可独立读取内容和任务状态，实时 SSE 尚未开放。** 实际入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。`GET /api/v1/sessions/{sid}/runs` 也已开放，供断线后刷新当前任务；语料列表、会话列表和 `/stream` 仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
+**2026-12-09 进度：分页历史、会话任务列表和实时 SSE 已接通。** 历史入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。`GET /api/v1/sessions/{sid}/runs` 也已开放，供断线后刷新当前任务；`GET /api/v1/sessions/{sid}/stream` 在同一连接上交付公开内容与状态。语料列表、会话列表仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
 
 ## 读一页时发生什么
 
@@ -49,4 +49,9 @@
 - **升级到 v4：**[迁移 004](../internal/platform/storage/migrations/004.sql)只增加队列和最近终态的两个部分索引，不建事件表或 outbox。既有 v2/v3 应停实例后显式执行 `DB.Migrate`，正常启动不迁移。仅在测试夹具的隔离 schema 验证两种升级路径，未改业务库。
 - **验证：**[状态组件](../internal/platform/eventstream/state_test.go)三项专项 `-race -count=20` 通过，覆盖重复唤醒、漏通知、数字版本 9→10、慢读者、错误快照和实际退出。[真实 PG](../internal/platform/storage/run_window_integration_test.go)验证取消只改对应任务版本、内容不前进、重订阅刷新、跨用户拒绝、窗口排序及未变版本不重扫用量。上述 PG 用例、撤权复查和两个显式升级用例均 `-race -count=3` 通过。启用 PG 与实际 Web 子进程回归的全量 `go test`、`go test -race`、`go vet` 通过；这不是浏览器 SSE 验收。
 
-**下一步：**接入 `/stream` HTTP 传输：响应开始前验证身份、授权和内容游标，首帧写 `run_sync`；逐连接复验身份／授权，落实配额、逐帧写入与 flush 期限，并用真实 socket 验收慢客户端和断线重连。在此之前 `/stream` 保持 503。
+## 会话 HTTP 流
+
+- **首次连接或重连：**[处理器](../cmd/web/session_stream.go)先查登录、归属和固定语料授权，再登记订阅并读取第一批内容。越界游标在 SSE 开始前返回 JSON `400 cursor_out_of_range`。首帧总是无 `id` 的 `run_sync`，客户端应分页刷新任务。只有 `content` 和 `checkpoint` 携带 `{sid}:{seq}`。重连以客户端最后收到的 `Last-Event-ID` 为准，不能使用服务端已预取的页尾；无需重新提交任务。
+- **写出与退出：**每个连接在发送每个数据帧前复验原登录与固定快照的当前授权（共享缓存命中也不例外），不跨网络写入持有授权锁或数据库事务。每 2 秒复验空闲连接，到登录过期时间主动关闭；正常心跳是 15 秒一次的注释。撤权不会收回已经写出的字节。每帧写入和 flush 共用 5 秒期限；业务读取/授权失败可发无 `id` 的安全 `stream_error` 后关闭，网络写失败直接中止，不追加不完整的帧。
+- **连接额度：**单实例网络连接最多 64 条，每租户 16 条，每用户 8 条，不排队。主体超额返回 `429`，全局或共享组暂不可用返回 `503`，都带 `Retry-After`。网络名额持有到最后的写入和该连接的取数协程退出；内容与状态各最多一批在途，在帧边界交替发送。断线只移除订阅，不取消持久任务。
+- **证据：**[HTTP 专项](../cmd/web/session_stream_test.go)在回环连接验证响应前拒绝、首帧、重连补发、结束屏障、排队取消不动内容 `id`、过期/登出/撤权、连接限额与关停。慢读者测试观察到服务端真实写超时和名额释放，另一连接仍能接收状态。[实际 Web 进程测试](../internal/platform/storage/stream_process_test.go)使用 PostgreSQL 隔离 schema 和回环模型，观察到排队任务从 v1 到取消 v2、分页内容逐字节未变；中途断开按最后收到的 `id` 重连，后续内容逐项与授权历史相同，包含已确认的结束事件。六项新传输测试 `go test -race -count=3 -run '^TestSessionStream' ./cmd/web` 通过。启用真实测试 PG、`CLAW_WEB_PROCESS_TEST=1` 和 `GOPROXY=off` 后，全量 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...` 均通过；子进程由普通 `go build` 构建。以上是 HTTP 客户端证据，不是浏览器、生产并发容量或真实供应商验收。
