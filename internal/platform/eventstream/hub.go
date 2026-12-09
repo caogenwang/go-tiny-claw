@@ -38,23 +38,25 @@ type key struct {
 }
 
 type Hub struct {
-	read   ReadPage
-	slots  chan struct{}
-	mu     sync.Mutex // membership, subscriptions and their outstanding requests; never database I/O
-	groups map[key]*group
-	subs   int
-	closed bool
-	done   chan struct{}
+	readState ReadState
+	read      ReadPage
+	slots     chan struct{}
+	mu        sync.Mutex // membership, subscriptions and their outstanding requests; never database I/O
+	groups    map[key]*group
+	subs      int
+	closed    bool
+	done      chan struct{}
 }
 
 type group struct {
-	h            *Hub
-	key          key
-	ctx          context.Context
-	cancel       context.CancelFunc
-	subs         map[*Subscription]struct{}
-	pending      []*request // FIFO among cursors that need a database read
-	demand, hint chan struct{}
+	h                      *Hub
+	key                    key
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	subs                   map[*Subscription]struct{}
+	pending                []*request // FIFO among cursors that need a database read
+	demand, hint           chan struct{}
+	stateDemand, stateHint chan struct{}
 }
 
 type result struct {
@@ -68,12 +70,15 @@ type request struct {
 }
 
 type Subscription struct {
-	g       *group
-	after   int64
-	checked bool
-	pull    *request
-	done    chan struct{}
-	err     error
+	g         *group
+	after     int64
+	checked   bool
+	pull      *request
+	stateSync bool
+	statePull *statePull
+	seen      map[string]int64
+	done      chan struct{}
+	err       error
 }
 
 func New(read ReadPage) *Hub {
@@ -81,6 +86,16 @@ func New(read ReadPage) *Hub {
 		panic("nil authorized page reader")
 	}
 	return &Hub{read: read, slots: make(chan struct{}, maxReads), groups: make(map[key]*group), done: make(chan struct{})}
+}
+
+// NewWithState adds a state lane sharing content membership and the DB slot limit.
+func NewWithState(read ReadPage, state ReadState) *Hub {
+	if state == nil {
+		panic("nil authorized state reader")
+	}
+	h := New(read)
+	h.readState = state
+	return h
 }
 
 // Subscribe registers interest BEFORE the first high-water read. The caller
@@ -106,6 +121,10 @@ func (h *Hub) Subscribe(p auth.Principal, sid string, after int64) (*Subscriptio
 	if g == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		g = &group{h: h, key: k, ctx: ctx, cancel: cancel, subs: make(map[*Subscription]struct{}), demand: make(chan struct{}, 1), hint: make(chan struct{}, 1)}
+		if h.readState != nil {
+			g.stateHint = make(chan struct{}, 1)
+			g.stateDemand = make(chan struct{}, 1)
+		}
 		h.groups[k] = g
 		go g.run()
 	}
@@ -130,6 +149,7 @@ func (h *Hub) Wake(sid string) {
 	for k, g := range h.groups {
 		if k.sid == sid {
 			signal(g.hint)
+			signal(g.stateHint)
 		}
 	}
 }
@@ -141,6 +161,7 @@ func (h *Hub) WakeAll() {
 	defer h.mu.Unlock()
 	for _, g := range h.groups {
 		signal(g.hint)
+		signal(g.stateHint)
 	}
 }
 
@@ -242,13 +263,28 @@ func (h *Hub) Close() <-chan struct{} {
 	return h.done
 }
 
-func (g *group) finish(err error) {
-	h := g.h
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (g *group) stop(err error) {
+	g.h.mu.Lock()
+	defer g.h.mu.Unlock()
 	for s := range g.subs {
 		s.closeLocked(err)
 	}
+}
+
+// Keep the key registered until BOTH lanes have joined their reads.
+func (g *group) run() {
+	var done chan struct{}
+	if g.h.readState != nil {
+		done = make(chan struct{})
+		go func() { defer close(done); g.stop(g.watchState()) }()
+	}
+	g.stop(g.watchContent())
+	if done != nil {
+		<-done
+	}
+	h := g.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	delete(h.groups, g.key)
 	if h.closed && len(h.groups) == 0 {
 		close(h.done)

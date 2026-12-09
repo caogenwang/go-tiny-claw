@@ -9,6 +9,7 @@ import (
 
 	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/replay"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/run"
 	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/storage"
 )
@@ -38,6 +39,13 @@ func (f *historyFixture) HistoryPage(_ context.Context, p auth.Principal, sid st
 		f.during()
 	}
 	return replay.Page{NextSeq: "3", HighWaterSeq: "4", HasMore: true, Items: []replay.PublicEvent{}}, true, f.err
+}
+func (f *historyFixture) RunWindow(_ context.Context, _ auth.Principal, _ string, _ map[string]int64) ([]run.WindowRow, error) {
+	f.reads++
+	if f.during != nil {
+		f.during()
+	}
+	return []run.WindowRow{{ID: "r_fixture001", Version: 1}}, f.err
 }
 func TestHistoryHTTP(t *testing.T) {
 	p, cookie, csrf, do := runPlatform(t, nil)
@@ -120,6 +128,16 @@ func TestHistoryGrantBeforeReadAndDelivery(t *testing.T) {
 		page, _, err := p.history.streamPage(context.Background(), webOwner, f.j.ID, 0, 1)
 		if !errors.Is(err, workspace.ErrNotFound) || f.reads != wantReads || page.NextSeq != "" {
 			t.Fatal("unauthorized page reached replay hub", err, f.reads)
+		}
+		if grant {
+			if err := cat.SetReaders(c.ID, []auth.Principal{webOwner}); err != nil {
+				t.Fatal(err)
+			}
+			wantReads++
+		}
+		rows, err := p.history.streamState(context.Background(), webOwner, f.j.ID, nil)
+		if !errors.Is(err, workspace.ErrNotFound) || rows != nil || f.reads != wantReads {
+			t.Fatal("unauthorized state reached replay hub", err, f.reads)
 		}
 	}
 }

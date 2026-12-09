@@ -249,7 +249,7 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 	}
 	r.worker = worker
 	r.history = &historyReader{db: db, catalog: catalog, cursor: cursor, slots: make(chan struct{}, 2)}
-	r.replay = eventstream.New(r.history.streamPage)
+	r.replay = eventstream.NewWithState(r.history.streamPage, r.history.streamState)
 	r.replayListenerDone = make(chan struct{})
 	go func() {
 		defer close(r.replayListenerDone)

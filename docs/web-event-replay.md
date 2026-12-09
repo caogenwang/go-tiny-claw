@@ -1,6 +1,6 @@
 # 第 6 步：事件历史与实时重放
 
-**2026-12-08 进度：6A 分页历史已接通；6B 的共享内容追赶器已接入 PostgreSQL 事务通知，实时 SSE 尚未开放。** 实际入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。`GET /api/v1/sessions/{sid}/runs` 也已开放，供断线后刷新当前任务；语料列表、会话列表和 `/stream` 仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
+**2026-12-09 进度：分页历史和任务列表已接通；共享追赶器可独立读取内容和任务状态，实时 SSE 尚未开放。** 实际入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。`GET /api/v1/sessions/{sid}/runs` 也已开放，供断线后刷新当前任务；语料列表、会话列表和 `/stream` 仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
 
 ## 读一页时发生什么
 
@@ -30,7 +30,7 @@
 
 - **什么时候唤醒：**在写入事件、创建任务或更新任务版本的原事务内，由 [v3 触发器](../internal/platform/storage/migrations/003.sql)发送会话 ID。事务回滚不会交付通知，同事务的相同通知会合并。任务确认终态即使没有新增内容事件，也能唤醒停在 `session/end` 前的读者。通知没有正文、身份、凭证或可直接推进的游标，不能代替授权读取。
 - **断线怎么办：**每个 Web 实例的[监听器](../internal/platform/storage/replay_listener.go)从现有 12 个连接名额借用 1 个，不为每条浏览器连接建数据库监听，不持有事务。连接断开后丢弃该物理连接，按 250 毫秒至 5 秒退避重连；每次 `LISTEN` 成功均唤醒已有会话重新检查。断线期间仍能按原游标定时读库。关停等待监听器和共享读取实际退出，再关闭连接池。频道按 schema 区分，但不是权限边界。
-- **升级要求：**新二进制只接受 schema v3。既有 v2 应停旧实例后显式调用存储层 `DB.Migrate`，使用已有的专用 schema；普通 Web 启动只检查版本。不要单独执行带模板占位符的 SQL。迁移不重写历史事件，不新增 outbox。本次只在测试夹具创建的隔离 schema 验证，未迁移现有业务库。
+- **通知批次的升级要求：**该批二进制只接受 schema v3（本页后续的状态读取批次要求 v4）。既有 v2 应停旧实例后显式调用存储层 `DB.Migrate`，使用已有的专用 schema；普通 Web 启动只检查版本。不要单独执行带模板占位符的 SQL。迁移不重写历史事件，不新增 outbox。本次只在测试夹具创建的隔离 schema 验证，未迁移现有业务库。
 - **验证：**[真实 PG 专项](../internal/platform/storage/replay_listener_integration_test.go)核验回滚不通知、同事务通知合并、错误频道或无效载荷不唤醒、v2 存量会话升级后仍可读。仅让测试监听连接因空闲超时断开，保留数据库与写入者；在没有监听连接时提交的事件由定时读取补回，新连接恢复后又收到后续事务通知。[共享重放专项](../internal/platform/storage/eventstream_integration_test.go)已改走真实通知，确认终态才交付结束事件。以上四项 PG 测试及授权／收尾两项 Web 测试均在 `-race -count=3` 下通过。实际 Web 子进程回归、启用 PG 和进程用例的全量 `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...` 均通过。
 
 ## 断线后刷新任务列表
@@ -41,4 +41,12 @@
 - [HTTP 读取](../cmd/web/run_list.go)与历史页共享两个并发名额，读取前和发送前核对当前固定语料授权。[签名游标](../cmd/web/run_cursor.go)绑定身份、操作、会话、高水位、最后一项和首次过期时间；续页不续期。越权资源返回 404，有权资源使用错误游标返回 `400 invalid_cursor`，24 小时到期返回 `400 cursor_expired`。私有 `state/list-cursor.key` 与登录凭据独立，重启保留；既有文件不安全或长度不符时拒绝启动，不覆盖。
 - [真实 PG 测试](../internal/platform/storage/run_list_integration_test.go)覆盖同创建时间的分页、时钟落后时接收新任务、翻页期间排队取消、恢复阻断下 queued 仍可见，以及内容高水位不动。该测试与两项 HTTP／游标单测均在 `-race -count=3` 下通过。[实际 Web 子进程](../internal/platform/storage/output_process_test.go)验证重新登录后可跨重启续页，分页终态与单任务查询（含部分用量）逐字节一致，另一个用户不能读取，同一用户也不能跨会话复用游标。启用真实 PG、进程测试与回环模拟模型的全量 test/race 和 vet 通过；未调用真实供应商。
 
-**下一步：**连接时发 `run_sync`，有界读取活跃任务与最新终态，按任务 ID 和数字版本去重后发 `run_state`，两种帧都不带内容 `id`。列表可用不代表浏览器 SSE 已接通；在长连接身份／授权复验、连接配额、写入期限与慢 socket 验收前，`/stream` 保持 503。
+## 独立任务状态订阅（内部组件）
+
+- [订阅](../internal/platform/eventstream/state.go)的第一次状态读取只返回 `run_sync`，提示客户端分页刷新任务。后续 `run_state` 是公开 `Run`，每个订阅按任务 ID 和 int64 版本去重。两种帧均没有 SSE `id`，不改变内容游标。如果先前可见的任务已离开窗口，再提示刷新列表，不编造缺失的中间状态。
+- [数据库窗口](../internal/platform/storage/run_window.go)最多选 16 个活跃任务（优先正在执行或取消中的任务，其余按队列先后），另选按完成时间倒序的 8 个终态。未变版本只返回标识、复用同一身份和会话的已投影状态；新版本在同一只读事务按原区间核算用量。窗口大小限制任务数，不限制单个已变任务的区间长度。
+- 状态与内容共用组、订阅和 2 个读取名额；同组各连接共享状态读取，各自记已收到的版本。两条读取路径独立处理唤醒；没有待取状态的连接就不读状态库。不同身份不共享缓存，入缓存前复查 grant。关闭时等两个读取协程都退出。
+- **升级到 v4：**[迁移 004](../internal/platform/storage/migrations/004.sql)只增加队列和最近终态的两个部分索引，不建事件表或 outbox。既有 v2/v3 应停实例后显式执行 `DB.Migrate`，正常启动不迁移。仅在测试夹具的隔离 schema 验证两种升级路径，未改业务库。
+- **验证：**[状态组件](../internal/platform/eventstream/state_test.go)三项专项 `-race -count=20` 通过，覆盖重复唤醒、漏通知、数字版本 9→10、慢读者、错误快照和实际退出。[真实 PG](../internal/platform/storage/run_window_integration_test.go)验证取消只改对应任务版本、内容不前进、重订阅刷新、跨用户拒绝、窗口排序及未变版本不重扫用量。上述 PG 用例、撤权复查和两个显式升级用例均 `-race -count=3` 通过。启用 PG 与实际 Web 子进程回归的全量 `go test`、`go test -race`、`go vet` 通过；这不是浏览器 SSE 验收。
+
+**下一步：**接入 `/stream` HTTP 传输：响应开始前验证身份、授权和内容游标，首帧写 `run_sync`；逐连接复验身份／授权，落实配额、逐帧写入与 flush 期限，并用真实 socket 验收慢客户端和断线重连。在此之前 `/stream` 保持 503。

@@ -597,7 +597,7 @@
 - [x] [6B 共享内容追赶器（内部组件）](docs/web-event-replay.md#6b-共享内容追赶器)：分身份／会话共享已投影页，按各自游标补发，通知仅唤醒、定时补读；通过并发专项和真实 PostgreSQL 测试，未开放流接口
 - [ ] SSE 接入同一白名单，以 Event.Seq 重放，过滤事件用 checkpoint 推进游标
 - [x] [断线后刷新任务列表](docs/web-event-replay.md#断线后刷新任务列表)：签名分页 `listRuns` 已实测跨进程重启续页、取消可见且内容游标不动
-- [ ] run ID/version 独立快照，重连不承诺所有中间状态重放
+- [x] [独立任务状态订阅（内部组件）](docs/web-event-replay.md#独立任务状态订阅内部组件)：`run_sync` 提示刷新，`run_state` 按 run ID/version 去重，均不推进内容游标；已验真实 PG 的版本变化和重新订阅，尚非浏览器 SSE
 - [x] [数据库事务通知与断线补读](docs/web-event-replay.md#postgresql-事务通知与断线补读)：NOTIFY 仅唤醒，共享有界追赶器与定时补偿，无 outbox/统一投递序号；真实 PG 已验回滚不通知、监听断线期间补读及重连后恢复通知
 - [ ] 断线、通知遗漏、补发竞态、慢客户端与跨用户权限测试通过
 

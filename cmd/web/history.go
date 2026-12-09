@@ -17,6 +17,7 @@ import (
 
 type historyStore interface {
 	SessionAuthorization(context.Context, auth.Principal, string) (storage.AuthorizationSource, error)
+	RunWindow(context.Context, auth.Principal, string, map[string]int64) ([]run.WindowRow, error)
 	HistoryPage(context.Context, auth.Principal, string, int64, int) (replay.Page, bool, error)
 	ListRuns(context.Context, auth.Principal, string, *storage.RunPosition, int) ([]run.Snapshot, *storage.RunPosition, error)
 }
@@ -65,6 +66,21 @@ func (h *historyReader) streamPage(ctx context.Context, p auth.Principal, sid st
 		return replay.Page{}, false, err
 	}
 	return page, waiting, nil
+}
+
+func (h *historyReader) streamState(ctx context.Context, p auth.Principal, sid string, known map[string]int64) ([]run.WindowRow, error) {
+	source, err := h.source(ctx, p, sid)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := h.db.RunWindow(ctx, p, sid, known)
+	if err == nil {
+		err = h.grant(p, source)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // Called after identity, session ownership and query syntax checks. Keep page

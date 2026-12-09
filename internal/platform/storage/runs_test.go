@@ -50,8 +50,13 @@ func TestMigrationChecksumsRetainVersionOneAndRejectUnknown(t *testing.T) {
 	if !ok || two != hex.EncodeToString(sum[:]) {
 		t.Fatal("version 2 checksum changed")
 	}
-	if three, ok := migrationChecksum(3); !ok || three == two {
-		t.Fatal("version 3 lacks migration prefix")
+	three, ok := migrationChecksum(3)
+	sum = sha256.Sum256([]byte(migrationOne + "\n-- go-tiny-claw migration 2 --\n" + migrationTwo + "\n-- go-tiny-claw migration 3 --\n" + migrationThree))
+	if !ok || three != hex.EncodeToString(sum[:]) {
+		t.Fatal("version 3 checksum changed")
+	}
+	if four, ok := migrationChecksum(4); !ok || four == three {
+		t.Fatal("version 4 lacks migration prefix")
 	}
 	for _, version := range []int{-1, 0, currentSchemaVersion + 1} {
 		if _, ok := migrationChecksum(version); ok {

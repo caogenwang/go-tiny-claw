@@ -11,9 +11,7 @@ import (
 // One owner per active key. Only this goroutine holds the cache and parked
 // cursors. The latter expire on every poll or (coalesced) notification, even
 // when the wake arrives while the database snapshot is being read.
-func (g *group) run() {
-	err := ErrClosed
-	defer func() { g.finish(err) }()
+func (g *group) watchContent() error {
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	var cached interval
@@ -22,7 +20,7 @@ func (g *group) run() {
 	for g.ctx.Err() == nil {
 		select {
 		case <-g.ctx.Done():
-			return
+			return ErrClosed
 		case <-g.demand:
 		case <-tick.C:
 			parked = nil
@@ -42,8 +40,7 @@ func (g *group) run() {
 		}
 		v, readErr := g.read(after)
 		if readErr != nil && !errors.Is(readErr, replay.ErrCursorAhead) {
-			err = readErr
-			return
+			return readErr
 		}
 		g.answer(after, v, readErr)
 		// A coalesced demand may cover other cursors. Reconsider the FIFO
@@ -62,6 +59,7 @@ func (g *group) run() {
 			cached = v
 		}
 	}
+	return ErrClosed
 }
 
 func (g *group) read(after int64) (interval, error) {

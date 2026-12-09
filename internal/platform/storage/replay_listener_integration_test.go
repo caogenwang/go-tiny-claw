@@ -204,9 +204,16 @@ func TestPostgresReplayReconnectAndCatchUp(t *testing.T) {
 
 func TestPostgresUpgradeReplayFromTwo(t *testing.T) {
 	// Reconstruct v2 in a separate schema CREATED by this test. The runtime
-	// must refuse it until the operator explicitly runs the v3 migration.
+	// must refuse it until the operator explicitly runs the pending migrations.
+	testPostgresReplayUpgrade(t, 2)
+}
+
+func TestPostgresStateUpgradeFromThree(t *testing.T) { testPostgresReplayUpgrade(t, 3) }
+
+func testPostgresReplayUpgrade(t *testing.T, version int) {
+	t.Helper()
 	d := postgresFixture(t)
-	name := strings.Trim(d.schema, `"`) + "_v2"
+	name := strings.Trim(d.schema, `"`) + "_old"
 	old, err := New(d.pool, name, d.timeout)
 	if err != nil {
 		t.Fatal(err)
@@ -219,16 +226,21 @@ func TestPostgresUpgradeReplayFromTwo(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err = d.pool.Exec(`CREATE TABLE ` + old.schema + `.web_schema (singleton boolean PRIMARY KEY CHECK(singleton),version integer NOT NULL,checksum text NOT NULL);` + strings.ReplaceAll(migrationOne+"\n"+migrationTwo, "{{schema}}", old.schema)); err != nil {
+	ddl := migrationOne + "\n" + migrationTwo
+	if version == 3 {
+		ddl += "\n" + migrationThree
+	}
+	expand := strings.NewReplacer("{{schema}}", old.schema, "{{replay_channel}}", old.replayChannel())
+	if _, err = d.pool.Exec(`CREATE TABLE ` + old.schema + `.web_schema (singleton boolean PRIMARY KEY CHECK(singleton),version integer NOT NULL,checksum text NOT NULL);` + expand.Replace(ddl)); err != nil {
 		t.Fatal(err)
 	}
-	sum, _ := migrationChecksum(2)
-	if _, err = d.pool.Exec(`INSERT INTO `+old.schema+`.web_schema VALUES(true,2,$1)`, sum); err != nil {
+	sum, _ := migrationChecksum(version)
+	if _, err = d.pool.Exec(`INSERT INTO `+old.schema+`.web_schema VALUES(true,$1,$2)`, version, sum); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	if !errors.Is(old.CheckVersion(ctx), ErrMigration) {
-		t.Fatal("runtime adopted v2")
+		t.Fatal("runtime adopted old schema", version)
 	}
 	_, ws, _, _ := createPGSession(t, old)
 	if err = old.Migrate(ctx); err != nil {
@@ -239,6 +251,12 @@ func TestPostgresUpgradeReplayFromTwo(t *testing.T) {
 	}
 	if err = old.AuthorizeSession(ctx, pgOwner, ws.Journal.ID); err != nil {
 		t.Fatal("existing session lost", err)
+	}
+	for _, name := range []string{"web_runs_live_queue", "web_runs_latest_finished"} {
+		var exists bool
+		if err := d.pool.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, old.schema+"."+name).Scan(&exists); err != nil || !exists {
+			t.Fatal("state index missing after explicit upgrade", name, err)
+		}
 	}
 	if old.replayChannel() == d.replayChannel() {
 		t.Fatal("shared cross-schema channel")
