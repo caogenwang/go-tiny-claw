@@ -122,11 +122,11 @@ func TestRunCursorBindingAndKeyLifecycle(t *testing.T) {
 		p        auth.Principal
 		sid, tok string
 	}{{auth.Principal{TenantID: webOwner.TenantID, UserID: "another_user"}, sid, token}, {auth.Principal{TenantID: "another_tenant", UserID: webOwner.UserID}, sid, token}, {webOwner, "s_another001", token}, {webOwner, sid, token + "A"}} {
-		if _, err := k.decode(scope.p, scope.sid, scope.tok, now); !errors.Is(err, errInvalidRunCursor) {
+		if _, err := k.decode(scope.p, scope.sid, scope.tok, now); !errors.Is(err, errInvalidCursor) {
 			t.Fatal("scope/tamper not rejected")
 		}
 	}
-	if _, err := k.decode(webOwner, sid, token, time.Unix(c.Expires, 0)); !errors.Is(err, errExpiredRunCursor) {
+	if _, err := k.decode(webOwner, sid, token, time.Unix(c.Expires, 0)); !errors.Is(err, errExpiredCursor) {
 		t.Fatal("expiry boundary")
 	}
 	for _, name := range []string{"short", "perms", "symlink", "hardlink"} {

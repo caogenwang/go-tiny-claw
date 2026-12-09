@@ -18,8 +18,8 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/platform/storage"
 )
 
-var errInvalidRunCursor = errors.New("invalid run list cursor")
-var errExpiredRunCursor = errors.New("expired run list cursor")
+var errInvalidCursor = errors.New("invalid list cursor")
+var errExpiredCursor = errors.New("expired list cursor")
 
 type cursorKey [32]byte
 
@@ -81,41 +81,47 @@ type runCursor struct {
 
 // Claims contain no delimiter bytes. Scope is authenticated, not stored in the
 // URL; signatures are neither a login credential nor proof of current access.
-func (k cursorKey) tag(p auth.Principal, sid string, raw []byte) []byte {
+func (k cursorKey) tag(op string, p auth.Principal, sid string, raw []byte) []byte {
 	mac := hmac.New(sha256.New, k[:])
-	io.WriteString(mac, "listRuns:v1\x00"+p.TenantID+"\x00"+p.UserID+"\x00"+sid+"\x00")
+	io.WriteString(mac, op+"\x00"+p.TenantID+"\x00"+p.UserID+"\x00"+sid+"\x00")
 	mac.Write(raw)
 	return mac.Sum(nil)
 }
-func (k cursorKey) encode(p auth.Principal, sid string, c runCursor) (string, error) {
-	raw, err := json.Marshal(c)
+func (k cursorKey) seal(op string, p auth.Principal, sid string, v any) (string, error) {
+	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(append(raw, k.tag(p, sid, raw)...)), nil
+	return base64.RawURLEncoding.EncodeToString(append(raw, k.tag(op, p, sid, raw)...)), nil
 }
-func (k cursorKey) decode(p auth.Principal, sid, token string, now time.Time) (runCursor, error) {
-	var c runCursor
+func (k cursorKey) open(op string, p auth.Principal, sid, token string, v any) error {
 	if len(token) > 512 || strings.ContainsAny(token, "\r\n") {
-		return c, errInvalidRunCursor
+		return errInvalidCursor
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(token)
 	if err != nil || len(b) <= sha256.Size {
-		return c, errInvalidRunCursor
+		return errInvalidCursor
 	}
 	raw, tag := b[:len(b)-sha256.Size], b[len(b)-sha256.Size:]
-	if !hmac.Equal(tag, k.tag(p, sid, raw)) {
-		return c, errInvalidRunCursor
+	if !hmac.Equal(tag, k.tag(op, p, sid, raw)) || json.Unmarshal(raw, v) != nil {
+		return errInvalidCursor
 	}
-	if json.Unmarshal(raw, &c) != nil || !c.Valid() || c.Expires <= 0 {
-		return runCursor{}, errInvalidRunCursor
-	}
-	canonical, _ := json.Marshal(c)
+	canonical, _ := json.Marshal(v)
 	if !bytes.Equal(canonical, raw) {
-		return runCursor{}, errInvalidRunCursor
+		return errInvalidCursor
+	}
+	return nil
+}
+func (k cursorKey) encode(p auth.Principal, sid string, c runCursor) (string, error) {
+	return k.seal("listRuns:v1", p, sid, c)
+}
+func (k cursorKey) decode(p auth.Principal, sid, token string, now time.Time) (runCursor, error) {
+	var c runCursor
+	if k.open("listRuns:v1", p, sid, token, &c) != nil || !c.Valid() || c.Expires <= 0 {
+		return runCursor{}, errInvalidCursor
 	}
 	if c.Expires <= now.Unix() {
-		return runCursor{}, errExpiredRunCursor
+		return runCursor{}, errExpiredCursor
 	}
 	return c, nil
 }

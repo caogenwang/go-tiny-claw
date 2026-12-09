@@ -374,12 +374,12 @@ func TestOpenAIJoinsAsynchronousRequestBodyClose(t *testing.T) {
 }
 
 func TestOpenAIOutputLimitAndBackendDeadlineStopSummaryAndMain(t *testing.T) {
-	for _, mode := range []string{"length", "backend-deadline"} {
+	for _, mode := range []string{"length", "backend-deadline", "header-deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				if mode == "backend-deadline" {
+				if mode != "length" {
 					// Consume the request so HTTP/1 can observe peer cancellation.
 					_, _ = io.Copy(io.Discard, r.Body)
 					_ = r.Body.Close()
@@ -394,11 +394,15 @@ func TestOpenAIOutputLimitAndBackendDeadlineStopSummaryAndMain(t *testing.T) {
 				config.Timeout = 100 * time.Millisecond
 			}
 			b := newOpenAIFixture(t, config)
+			if mode == "header-deadline" {
+				// Make the transport report timeout while the call context is still live.
+				b.client.Transport.(*http.Transport).ResponseHeaderTimeout = 50 * time.Millisecond
+			}
 			main := &backendFixture{}
-			summary := fixtureSpec(b) // 10s outer deadline, 100ms backend deadline.
+			summary := fixtureSpec(b)
 			g := newGroupFixture(t, 100, 5, fixtureSpec(main), &summary)
 			want := ErrOutputLimit
-			if mode == "backend-deadline" {
+			if mode != "length" {
 				want = ErrCallTimeout
 			}
 			_, err := g.Summary().Generate(g.Context(), openAIMessagesFixture(), nil)

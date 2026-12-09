@@ -112,12 +112,17 @@ func (h *historyReader) serve(w http.ResponseWriter, r *http.Request, p auth.Pri
 }
 
 func (h *historyReader) sendPage(w http.ResponseWriter, r *http.Request, p auth.Principal, source workspace.Journal, page any, waiting bool) {
+	sendPage(w, r, page, waiting, func() error { return h.grant(p, source) })
+}
+
+// No DB transaction or grant lock crosses the bounded network write.
+func sendPage(w http.ResponseWriter, r *http.Request, page any, waiting bool, authorize func() error) {
 	raw, err := json.Marshal(page)
 	if err != nil {
 		writeAPIError(w, 500, "internal_error", "服务内部错误", err)
 		return
 	}
-	if err := h.grant(p, source); err != nil {
+	if err := authorize(); err != nil {
 		writeRunError(w, err)
 		return
 	}

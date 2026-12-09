@@ -133,6 +133,16 @@ func (b *OpenAIBackend) InputUpperBound(ctx context.Context, msgs []schema.Messa
 	return b.inputCeiling, nil
 }
 
+// A transport timer may fire before the call context publishes its deadline.
+// Preserve the hard stop, never the underlying URL, address or error text.
+func modelTransportError(err error) error {
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return errors.Join(ErrModelHTTP, ErrCallTimeout)
+	}
+	return ErrModelHTTP
+}
+
 // GenerateBounded performs one non-streaming HTTP/1 POST. No SDK client, retry
 // middleware, redirects, replayable body or alternate output parameter is used.
 // A caller's deadline can only be shortened; even standalone calls are finite.
@@ -192,7 +202,7 @@ func (b *OpenAIBackend) GenerateBounded(ctx context.Context, msgs []schema.Messa
 		}()
 	}
 	if err != nil {
-		return reply, ErrModelHTTP
+		return reply, modelTransportError(err)
 	} // Do not return URL/error text.
 	if resp == nil || resp.Body == nil {
 		return reply, ErrModelProtocol
@@ -207,7 +217,7 @@ func (b *OpenAIBackend) GenerateBounded(ctx context.Context, msgs []schema.Messa
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(b.responseBytes)+1))
 	if err != nil {
-		return reply, ErrModelHTTP
+		return reply, modelTransportError(err)
 	}
 	if len(data) > b.responseBytes {
 		return reply, ErrModelResponseSize

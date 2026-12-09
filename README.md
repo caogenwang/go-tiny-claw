@@ -33,15 +33,7 @@ bash scripts/docker-sandbox.sh run --workspace ./workspace -- \
 
 CLI 镜像预装 filesystem MCP server，可追加 `-mcp-server "mcp-server-filesystem /workspace"`。
 
-网页测试使用同一镜像：
-
-```bash
-bash scripts/docker-sandbox.sh web --workspace ./workspace -- \
-  -base-url http://host.docker.internal:1234/v1 \
-  -model qwen2.5-coder-7b-instruct -session docker_web_test
-```
-
-浏览器访问 `http://127.0.0.1:8787`，测试结束后用 `docker stop go-tiny-claw-web` 停止容器。Web 仍保留只读工具策略。完整配置、权限边界和测试见 [Docker 沙盒方案](docs/docker-sandbox.md)。
+当前 Web 工作台不再使用旧 Docker 共享聊天入口。按[Web 生命周期与本地配置](docs/web-runtime-lifecycle.md#配置)启动回环服务，再打开首页登录，可选择授权语料并创建私有会话。操作与浏览器验证见[第七步首批工作台](docs/web-workspace-ui.md)。CLI 镜像的配置、权限和测试见 [Docker 沙盒方案](docs/docker-sandbox.md)。
 
 ## 文档
 
@@ -51,9 +43,9 @@ bash scripts/docker-sandbox.sh web --workspace ./workspace -- \
 | [docs/00-design-constraints.md](docs/00-design-constraints.md) | 目标架构的验收标准：八条不变量、事件模型、三个注册点、迁移判据 |
 | [docs/01-delivery-plan.md](docs/01-delivery-plan.md) | 「可用」的五条验收、四个阶段的任务与进度 |
 | [docs/testing.md](docs/testing.md) | 四层测试（单元 / 本地模型 / 真实 API / 跑分）各自能证明什么 |
-| [docs/web-concurrency-plan.md](docs/web-concurrency-plan.md) | Web 七步单实例方案：步骤 1 契约已落盘待验证，功能待接入；多实例和任务沙盒另行评估 |
+| [docs/web-concurrency-plan.md](docs/web-concurrency-plan.md) | Web 七步单实例方案；当前进度见 [阶段清单](TODO.md)，多实例和任务沙盒另行评估 |
 | [docs/web-api-contract.md](docs/web-api-contract.md) | Web API、安全投影、幂等、run 用量、取消与中断重开语义（待验收） |
-| [docs/web-openapi.json](docs/web-openapi.json) | OpenAPI 3.1 权威字段/响应与 SSE 帧定义；案例及静态检查已编写，未运行 |
+| [docs/web-openapi.json](docs/web-openapi.json) | OpenAPI 3.1 权威字段、响应与 SSE 帧定义；各接口的开放状态见契约说明 |
 | [docs/web-concurrency-environment.md](docs/web-concurrency-environment.md) | 里程碑 A 环境准备：PostgreSQL、隔离目录、脱敏语料、测试身份、模型与网络（待准备/验收） |
 | [BASELINE.md](BASELINE.md) | 每个已知问题在哪个阶段修，以及已完成的验收记录 |
 

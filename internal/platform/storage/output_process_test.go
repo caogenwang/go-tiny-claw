@@ -125,6 +125,20 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	}
 	start := func() *outputProcess { return startOutputProcess(t, bin, config, base) }
 	app := start()
+	if chrome := os.Getenv("CLAW_WEB_BROWSER_BIN"); chrome != "" {
+		t.Run("browser_create_workspace", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "node", "testdata/workspace-browser.mjs", chrome, t.TempDir(), app.origin, filepath.Join(roots.State, "local-login.json"))
+			if out, err := cmd.CombinedOutput(); err != nil { // runner only emits fixed stage names, never page data
+				t.Fatalf("browser check: %v: %s", err, out)
+			}
+			var total, ownerCorpus, otherEmpty int
+			if err := d.pool.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE tenant_id=$1 AND user_id=$2 AND corpus_id=$4), count(*) FILTER (WHERE tenant_id=$1 AND user_id=$3 AND corpus_id='') FROM `+d.schema+`.web_sessions`, pgOwner.TenantID, pgOwner.UserID, other.UserID, "c_fixture001").Scan(&total, &ownerCorpus, &otherEmpty); err != nil || total != 2 || ownerCorpus != 1 || otherEmpty != 1 {
+				t.Fatalf("browser retry/reload or ownership mismatch: total=%d owner-corpus=%d other-empty=%d", total, ownerCorpus, otherEmpty)
+			}
+		})
+	}
 	app.login(t, roots.State, 0)
 	newSession := func() string {
 		sid := app.resourceID(t, "/api/v1/sessions", `{"corpus_id":"c_fixture001"}`, 201)

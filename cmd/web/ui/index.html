@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>go-tiny-claw · 私有会话</title><script src="/assets/workspace.js" defer></script></head>
+<body><main>
+<h1>私有会话工作台</h1>
+<p>选择已获授权的固定版本语料，或从空工作区开始。</p>
+<p id="notice" role="status" aria-live="polite">正在检查登录状态…</p>
+<section id="signin" hidden><h2>本地开发登录</h2>
+<form id="login-form"><label>开发登录令牌 <input id="token" type="password" autocomplete="off" required maxlength="43" minlength="43"></label> <button>登录</button></form>
+<p>仅限管理员配置的回环开发服务。不要使用模型密钥或把令牌放进网址。</p></section>
+<section id="workspace" hidden><h2>创建会话</h2>
+<form id="create-form"><label>语料快照 <select id="corpus" disabled><option value="">空工作区</option></select></label>
+<button id="create" disabled>创建私有会话</button></form>
+<button id="refresh" type="button">刷新语料</button> <button id="logout" type="button">退出登录</button>
+<p id="created" aria-live="polite"></p></section>
+<aside><h2>与旧版聊天的区别</h2><ul><li>运行中再次发送消息会排成下一项任务，不插入当前任务。</li><li>历史只展示公开内容，不展示思考正文、系统提示和原始工具参数或输出。</li><li>中断的任务不会自动重跑，应先核对结果，再明确选择是否另开会话。</li></ul><p>当前页面先开放登录、选择语料和创建会话；会话列表、任务操作及实时历史将在后续批次接入。</p></aside>
+<noscript>此工作台需要启用 JavaScript。未启用时不会提交任何请求。</noscript></main></body></html>

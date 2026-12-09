@@ -1,6 +1,8 @@
 # 第 6 步：事件历史与实时重放
 
-**2026-12-09 进度：分页历史、会话任务列表和实时 SSE 已接通。** 历史入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。`GET /api/v1/sessions/{sid}/runs` 也已开放，供断线后刷新当前任务；`GET /api/v1/sessions/{sid}/stream` 在同一连接上交付公开内容与状态。语料列表、会话列表仍为 503。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
+[第六步交付回顾：做了什么、为什么这样做、用户得到什么](web-event-replay-explained.md)。
+
+**2026-12-09 进度：分页历史、会话任务列表和实时 SSE 已接通。** 历史入口是 `GET /api/v1/sessions/{sid}/events`。例如 `?after_seq=0&limit=5` 最多扫描五条持久事件，不保证显示五项。登录者只能读取自己的会话；有语料时必须仍可使用该会话固定的快照。`GET /api/v1/sessions/{sid}/runs` 也已开放，供断线后刷新当前任务；`GET /api/v1/sessions/{sid}/stream` 在同一连接上交付公开内容与状态。第六步结束时，语料列表、会话列表仍为 503；语料列表随后在[第七步首批](web-workspace-ui.md)开放。接口字段沿用 [Web API 契约](web-api-contract.md)和 [OpenAPI](web-openapi.json)，没有新增数据库表、内核事件或第二份会话历史。
 
 ## 读一页时发生什么
 

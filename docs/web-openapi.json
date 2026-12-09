@@ -3,7 +3,7 @@
   "info": {
     "title": "go-tiny-claw Web API — milestone A",
     "version": "0.2.0",
-    "description": "单实例、只读工具、PostgreSQL。会话创建、任务提交/查询/取消、产物下载、会话任务列表、分页历史及会话 SSE 已接入 HTTP；语料列表和会话列表尚未开放。事务、恢复和安全语义见 web-api-contract.md。"
+    "description": "单实例、只读工具、PostgreSQL。授权语料列表、会话创建、任务提交/查询/取消、产物下载、会话任务列表、分页历史及会话 SSE 已接入 HTTP；本人会话列表尚未开放。事务、恢复和安全语义见 web-api-contract.md。"
   },
   "servers": [{"url": "/", "description": "同源部署；生产必须 HTTPS，本地测试可用 loopback HTTP"}],
   "security": [{"WebSession": []}],
@@ -34,6 +34,7 @@
     "/api/v1/corpora": {
       "get": {
         "operationId": "listCorpora", "summary": "分页列出当前身份获授权的不可变语料快照",
+        "description": "按 ID 升序，不超过首屏最高可见 ID。每页重新检查授权；单纯变更读者不使游标失效。更换目录成员、版本或内容摘要后，旧游标返回 400 invalid_cursor，须从首页重新读取。",
         "parameters": [{"$ref": "#/components/parameters/PageCursor"}, {"$ref": "#/components/parameters/PageLimit"}],
         "responses": {
           "200": {"description": "无授权语料时 items 为空，不返回内部目录", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CorpusPage"}}}},

@@ -1,10 +1,14 @@
 package session
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"sync"
 
 	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
@@ -42,8 +46,9 @@ type PublicCorpus struct {
 // Catalog pins each ID to a version AND an administrator-published content hash.
 // Grant updates may revoke access, but never change content under an existing ID.
 type Catalog struct {
-	mu      sync.RWMutex
-	entries map[string]Corpus
+	mu         sync.RWMutex
+	entries    map[string]Corpus
+	generation string // immutable signing scope; excludes mutable reader grants
 }
 
 func NewCatalog(corpora []Corpus) (*Catalog, error) {
@@ -66,8 +71,24 @@ func NewCatalog(corpora []Corpus) (*Catalog, error) {
 		item.Readers = append([]auth.Principal(nil), item.Readers...)
 		c.entries[item.ID] = item
 	}
+	// An edited registry after restart must not splice newly configured IDs
+	// into an old page. Only the signing context sees this digest, not users.
+	ids := make([]string, 0, len(c.entries))
+	for id := range c.entries {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	h := sha256.New()
+	for _, id := range ids {
+		v := c.entries[id]
+		// The version is a display string, not an ID: delimit it by byte length.
+		io.WriteString(h, id+"\x00"+v.SHA256+"\x00"+strconv.Itoa(len(v.Version))+":"+v.Version)
+	}
+	c.generation = hex.EncodeToString(h.Sum(nil))
 	return c, nil
 }
+
+func (c *Catalog) Generation() string { return c.generation }
 
 func (c *Catalog) Authorized(p auth.Principal, id string) (Corpus, error) {
 	if c == nil || !p.Valid() {

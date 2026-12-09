@@ -34,7 +34,7 @@ func (h *historyReader) serveRuns(w http.ResponseWriter, r *http.Request, p auth
 	expiry := now.Add(24 * time.Hour).Unix()
 	if q.Has("cursor") {
 		c, err := h.cursor.decode(p, sid, q.Get("cursor"), now)
-		if errors.Is(err, errExpiredRunCursor) {
+		if errors.Is(err, errExpiredCursor) {
 			writeAPIError(w, 400, "cursor_expired", "列表游标已过期，请重新读取首页", nil)
 			return
 		}

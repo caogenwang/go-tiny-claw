@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -47,13 +46,7 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer p.lifecycle.EndHTTP()
 	}
-	if r.URL.Path == "/" {
-		if !requireMethod(w, r, http.MethodGet) {
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		io.WriteString(w, "<!doctype html><html lang=\"zh\"><meta charset=\"utf-8\"><title>go-tiny-claw</title><h1>Web 多用户改造中</h1><p>旧共享聊天入口已关闭。数据库、持久任务、安全事件与新前端按后续步骤接入。</p></html>")
+	if servePlatformAsset(w, r) {
 		return
 	}
 	if r.URL.Path == "/auth/local/login" {
@@ -222,7 +215,11 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.history.serveRuns(w, r, identity.Principal, sid)
 		return
 	}
-	// The other lists remain gated until their durable readers are wired.
+	if paged && path[0] == "corpora" && p.history != nil && p.catalog != nil {
+		p.history.serveCorpora(w, r, identity.Principal, p.catalog)
+		return
+	}
+	// Session listing remains gated until its durable reader is wired.
 	if runOp == "create" && p.sessions != nil {
 		p.createSession(w, r, identity.Principal, body)
 		return
