@@ -8,7 +8,7 @@
 
 ### 当前接线状态（2026-12-09）
 
-创建会话、提交/查询/取消任务、下载输出、分页历史 `listEvents`、会话任务列表 `listRuns` 和会话事件流 `streamSession` 已接入实际 runtime。`listCorpora` 已开放；`GET /api/v1/sessions`（列出本人会话）仍返回 503。本地首页可选择语料并创建私有会话，但还不能查看历史任务。详见[工作台操作与验证](web-workspace-ui.md)及[步骤 6 重放记录](web-event-replay.md)。
+创建会话、提交/查询/取消任务、下载输出、分页历史 `listEvents`、会话任务列表 `listRuns` 和会话事件流 `streamSession` 已接入实际 runtime。`listCorpora` 和 `listSessions` 均已开放。本地首页可以创建、分页找回并选择本人当前有权访问的会话，但还不能查看历史任务。详见[工作台操作与验证](web-workspace-ui.md)及[步骤 6 重放记录](web-event-replay.md)。
 
 ### 早期接线记录（2026-12-07）
 
@@ -69,6 +69,8 @@ corpora、workspaces、state 使用分离目录。Web read 放行前额外拒绝
 普通列表为 keyset 分页，默认 50，最大 100。corpora 按 ID 稳定排序；sessions/runs 按 `(created_at,id)` 降序。签名游标绑定身份、操作、目标资源和首屏创建高水位，避免分页时新插入项挤入；状态是各页读取时的当前快照，不承诺所有页同一事务快照。游标有效期 24 小时，过期明确返回 400 cursor_expired。`next_cursor=null` 表示该次分页已扫描完，受授权过滤影响，空页仍可能有下一页。
 
 对 `listCorpora`，高水位是首屏最高可见 ID。每页返回时检查当前授权，不冻结读者集合。续页期间撤销的项不返回；新获授权的既有项只可能出现在尚未扫描且不超过高水位的区间。重启后目录 ID 集合及固定版本、内容摘要不变可续页，更换其中任一项则返回 `400 invalid_cursor`，调用方应重新读取首页。游标不是授权凭据。
+
+`GET /api/v1/sessions` 复用 Session DTO。读取先约束 `(tenant_id,user_id)`；非空语料必须匹配仍获授权的快照 ID、版本及摘要，再排序分页。因此页项和续页位置均来自本次可见结果。`recovery_required` 是当页数据库状态，不是创建时响应或自动重开的指令。
 
 所有源 seq、run version 通过 **十进制 int64 字符串**传递（最大 9223372036854775807），前端按 BigInt/十进制比较，不按字典序或 JavaScript Number 比较。拒绝负数、前导零、溢出和伪造范围；数字不是身份授权。
 

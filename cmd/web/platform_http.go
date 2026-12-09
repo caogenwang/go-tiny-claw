@@ -219,7 +219,10 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.history.serveCorpora(w, r, identity.Principal, p.catalog)
 		return
 	}
-	// Session listing remains gated until its durable reader is wired.
+	if paged && len(path) == 1 && path[0] == "sessions" && p.history != nil && p.history.db != nil && p.history.catalog != nil {
+		p.history.serveSessions(w, r, identity.Principal)
+		return
+	}
 	if runOp == "create" && p.sessions != nil {
 		p.createSession(w, r, identity.Principal, body)
 		return

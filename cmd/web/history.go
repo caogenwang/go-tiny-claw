@@ -16,6 +16,7 @@ import (
 )
 
 type historyStore interface {
+	ListSessions(context.Context, auth.Principal, []workspace.GrantedSnapshot, *storage.SessionPosition, int) ([]storage.SessionDTO, *storage.SessionPosition, error)
 	SessionAuthorization(context.Context, auth.Principal, string) (storage.AuthorizationSource, error)
 	RunWindow(context.Context, auth.Principal, string, map[string]int64) ([]run.WindowRow, error)
 	HistoryPage(context.Context, auth.Principal, string, int64, int) (replay.Page, bool, error)

@@ -1,11 +1,75 @@
 'use strict';
-// Session credentials, results and a pending creation key live only in this
-// page. Boot and refresh are read-only; a POST always requires a user action.
+// Session credentials, results and pending idempotency keys live only in this page.
+// Boot and refresh are read-only. A POST always requires a user action.
 const el = id => document.getElementById(id);
 let csrf = '', busy = false, listed = false, pending = null;
+let sessionPage = new Map(), currentPageCursor = null, nextSessions = null;
 
-function display(message) {
-  el('notice').textContent = message;
+let selectedSessionID = '', selectedSession = null;
+let workspaceGeneration = 0;
+let historyEvents = new Map(), historyAfterSeq = '0', historyHighWaterSeq = '0';
+let historyHasMore = false, historyLoading = false;
+let runsByID = new Map(), runsCursor = null, runsLoading = false;
+let eventSource = null, reconnectTimer = null, reconnectAttempt = 0;
+let streamStatus = '未连接', streamError = '';
+const pendingRuns = new Map();
+
+const sessionPattern = /^s_[A-Za-z0-9_-]{8,64}$/;
+const runPattern = /^r_[A-Za-z0-9_-]{8,64}$/;
+const seqPattern = /^(?:0|[1-9][0-9]*)$/;
+const publicTypes = new Set(['user/message', 'assistant/message', 'tool/result', 'assistant/error', 'turn/start', 'turn/end', 'session/end']);
+const runStatuses = new Set(['queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'canceled', 'interrupted']);
+
+function decimal(value, allowZero = true) {
+  if (typeof value !== 'string' || !seqPattern.test(value)) throw new Error('invalid decimal');
+  const number = BigInt(value);
+  if (!allowZero && number < 1n) throw new Error('invalid positive decimal');
+  return number;
+}
+function greaterDecimal(a, b) { return decimal(a) > decimal(b); }
+function currentPendingRun() { return selectedSessionID ? pendingRuns.get(selectedSessionID) : null; }
+function rememberSession(id) {
+  const hash = id ? `#session=${encodeURIComponent(id)}` : '';
+  if (location.hash !== hash) history.replaceState(null, '', `${location.pathname}${location.search}${hash}`);
+}
+function rememberedSession() {
+  const match = location.hash.match(/^#session=([^&]+)$/);
+  if (!match) return '';
+  try {
+    const id = decodeURIComponent(match[1]);
+    return sessionPattern.test(id) ? id : '';
+  } catch (_) { return ''; }
+}
+function closeStream() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  reconnectAttempt = 0;
+  streamStatus = '未连接';
+}
+function resetWorkspace() {
+  closeStream();
+  workspaceGeneration++;
+  selectedSessionID = '';
+  selectedSession = null;
+  historyEvents = new Map(); historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false; historyLoading = false;
+  runsByID = new Map(); runsCursor = null; runsLoading = false;
+  streamError = '';
+  pendingRuns.clear();
+  renderConversation();
+}
+function resetSessionPage() {
+  sessionPage.clear(); currentPageCursor = null; nextSessions = null;
+  el('sessions').replaceChildren(new Option('请选择已有会话', ''));
+  el('selection').textContent = '';
+}
+function display(message = '') {
+  el('notice').textContent = message || '';
   el('signin').hidden = !!csrf;
   el('workspace').hidden = !csrf;
   el('token').disabled = busy;
@@ -15,9 +79,14 @@ function display(message) {
   el('create').disabled = busy || !listed || !!pending?.blocked;
   el('create').textContent = pending?.blocked ? '请先核对创建结果' : pending ? '用原请求重试创建' : '创建私有会话';
   el('logout').disabled = busy;
+  el('first-sessions').disabled = busy;
+  el('next-sessions').disabled = busy || !nextSessions;
+  el('sessions').disabled = busy || !sessionPage.size;
+  renderConversation();
 }
-function clearSession() {
-  csrf = ''; pending = null; listed = false;
+function clearSession(clearRemembered = true) {
+  csrf = ''; pending = null; listed = false; resetSessionPage(); resetWorkspace();
+  if (clearRemembered) rememberSession('');
   el('created').textContent = ''; el('token').value = '';
   el('corpus').replaceChildren(new Option('空工作区', ''));
 }
@@ -27,9 +96,15 @@ async function api(path, method = 'GET', body, headers = {}) {
     body:body === undefined ? undefined : JSON.stringify(body)});
   if (!res.ok) {
     const envelope = await res.json().catch(() => ({}));
-    throw Object.assign(new Error('request failed'), {status:res.status, code:envelope.error?.code});
+    throw Object.assign(new Error('request failed'), {
+      status:res.status, code:envelope.error?.code, retryAfter:res.headers.get('Retry-After')
+    });
   }
-  return res.status === 204 ? null : res.json();
+  const value = res.status === 204 ? null : await res.json();
+  if (value && typeof value === 'object') {
+    try { Object.defineProperty(value, 'retryAfter', {value:res.headers.get('Retry-After')}); } catch (_) {}
+  }
+  return value;
 }
 async function listCorpora() {
   listed = false;
@@ -41,12 +116,11 @@ async function listCorpora() {
     const page = await api('/api/v1/corpora?' + q);
     if (!Array.isArray(page.items) || options.length + page.items.length > 100) throw new Error('invalid catalog');
     for (const item of page.items) {
-      if (!/^c_[A-Za-z0-9_-]{8,64}$/.test(item.id) || item.id <= previous) throw new Error('invalid order');
+      if (!/^c_[A-Za-z0-9_-]{8,64}$/.test(item.id) || item.id <= previous || typeof item.name !== 'string' || typeof item.version !== 'string') throw new Error('invalid order');
       previous = item.id; options.push(new Option(`${item.name} · ${item.version}`, item.id));
     }
     if (page.next_cursor === null) {
-      // A different tab may have switched the login during pagination.
-      if ((await api('/auth/session')).csrf_token !== csrf) throw Object.assign(new Error(),{status:401});
+      await verifyLogin();
       el('corpus').append(...options); listed = true;
       return options.length ? '请选择语料快照，或创建空工作区。' : '没有获授权的语料，仍可创建空工作区。';
     }
@@ -55,26 +129,345 @@ async function listCorpora() {
   }
   throw new Error('invalid catalog pagination');
 }
+async function readSessionPage(cursor = null) {
+  const q = new URLSearchParams({limit:'20'}); if (cursor) q.set('cursor', cursor);
+  const page = await api('/api/v1/sessions?' + q);
+  if (!Array.isArray(page.items) || page.items.length > 20 || !(page.next_cursor === null ||
+      (typeof page.next_cursor === 'string' && page.next_cursor.length && page.next_cursor.length <= 512 && page.next_cursor !== cursor))) throw new Error('invalid session page');
+  const entries = new Map(), options = [];
+  for (const s of page.items) {
+    if (!sessionPattern.test(s.id) || entries.has(s.id) || typeof s.recovery_required !== 'boolean') throw new Error('invalid session');
+    const source = s.corpus ? `${s.corpus.name} · ${s.corpus.version}` : '空工作区';
+    options.push(new Option(`${s.created_at} · ${source} · ${s.id}${s.recovery_required ? '（中断待处理）' : ''}`, s.id));
+    entries.set(s.id, s);
+  }
+  await verifyLogin();
+  sessionPage = entries; currentPageCursor = cursor; nextSessions = page.next_cursor;
+  if (selectedSessionID && !entries.has(selectedSessionID)) resetWorkspace();
+  else if (selectedSessionID) selectedSession = entries.get(selectedSessionID);
+  el('sessions').replaceChildren(new Option('请选择已有会话', ''), ...options);
+  el('selection').textContent = entries.size ? '请选择本页会话。' : nextSessions ? '本页无可见会话，可继续翻页。' : '当前没有可见会话。';
+  return '会话列表已更新。';
+}
+async function verifyLogin() {
+  if ((await api('/auth/session')).csrf_token !== csrf) throw Object.assign(new Error(), {status:401});
+}
+async function loadWorkspace() {
+  const notice = await listCorpora();
+  await readSessionPage();
+  const remembered = rememberedSession();
+  if (remembered && sessionPage.has(remembered)) await selectSession(remembered);
+  return notice;
+}
+function safeReason(reason) {
+  const labels = {
+    model_stopped:'模型正常结束', max_turns:'达到轮次上限', token_budget:'达到令牌上限',
+    duration_budget:'达到时长上限', budget:'达到预算上限', execution_error:'执行失败',
+    user_canceled:'用户请求停止', executor_lost:'执行器中断', persistence_unconfirmed:'持久化状态未确认'
+  };
+  return labels[reason] || '';
+}
+function formatTime(value) {
+  if (typeof value !== 'string') return '';
+  const date = new Date(value); return Number.isNaN(date.valueOf()) ? '' : date.toLocaleString();
+}
+function validateRun(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || !runPattern.test(snapshot.id) || snapshot.session_id !== selectedSessionID || typeof snapshot.status !== 'string' || !runStatuses.has(snapshot.status) || typeof snapshot.created_at !== 'string') throw new Error('invalid run');
+  decimal(snapshot.version, false);
+  return snapshot;
+}
+function mergeRun(snapshot) {
+  validateRun(snapshot);
+  const old = runsByID.get(snapshot.id);
+  if (!old || greaterDecimal(snapshot.version, old.version)) runsByID.set(snapshot.id, snapshot);
+}
+function renderRuns() {
+  const list = el('runs'); list.replaceChildren();
+  const rows = [...runsByID.values()].sort((a, b) => {
+    const time = String(b.created_at).localeCompare(String(a.created_at));
+    return time || b.id.localeCompare(a.id);
+  });
+  if (!rows.length) list.append(document.createTextNode('当前会话还没有任务。'));
+  for (const run of rows) {
+    const item = document.createElement('li');
+    const title = document.createElement('strong'); title.textContent = `${run.id} · ${run.status}`; item.append(title);
+    const details = document.createElement('p');
+    const pieces = [`创建于 ${formatTime(run.created_at)}`];
+    if (run.started_at) pieces.push(`开始于 ${formatTime(run.started_at)}`);
+    if (run.finished_at) pieces.push(`结束于 ${formatTime(run.finished_at)}`);
+    const reason = safeReason(run.reason); if (reason) pieces.push(reason);
+    if (run.recorded_usage?.completeness === 'partial') pieces.push('已记录本次用量');
+    details.textContent = pieces.join('；'); item.append(details);
+    if (run.status === 'queued' || run.status === 'running') {
+      const stop = document.createElement('button'); stop.type = 'button'; stop.dataset.cancelRun = run.id; stop.textContent = '停止任务'; item.append(stop);
+    } else if (run.status === 'cancel_requested') {
+      const waiting = document.createElement('span'); waiting.textContent = '停止请求已提交，等待最终状态。'; item.append(waiting);
+    }
+    list.append(item);
+  }
+  el('load-runs').disabled = busy || runsLoading || !runsCursor || !selectedSession;
+}
+async function loadRuns(generation, cursor = null) {
+  if (generation !== workspaceGeneration || !selectedSessionID || runsLoading) return;
+  runsLoading = true; renderConversation();
+  try {
+    const q = new URLSearchParams({limit:'100'}); if (cursor) q.set('cursor', cursor);
+    const page = await api(`/api/v1/sessions/${selectedSessionID}/runs?${q}`);
+    if (generation !== workspaceGeneration) return;
+    if (!Array.isArray(page.items) || page.items.length > 100 || !(page.next_cursor === null || typeof page.next_cursor === 'string')) throw new Error('invalid run page');
+    if (!cursor) runsByID.clear();
+    for (const snapshot of page.items) mergeRun(snapshot);
+    runsCursor = page.next_cursor;
+    streamError = '';
+  } finally {
+    if (generation === workspaceGeneration) { runsLoading = false; renderConversation(); }
+  }
+}
+function validatePublicEvent(event) {
+  if (!event || typeof event !== 'object' || typeof event.seq !== 'string' || !seqPattern.test(event.seq) || !publicTypes.has(event.type) || typeof event.data !== 'object' || event.data === null) throw new Error('invalid public event');
+  decimal(event.seq);
+  if (event.run_id !== '' && !runPattern.test(event.run_id)) throw new Error('invalid public event run');
+  if (event.type !== 'session/end' && !event.run_id) throw new Error('missing public event run');
+  return event;
+}
+function mergePublicEvent(event) {
+  validatePublicEvent(event);
+  if (!historyEvents.has(event.seq)) historyEvents.set(event.seq, event);
+  const current = historyAfterSeq;
+  if (greaterDecimal(event.seq, current)) historyAfterSeq = event.seq;
+  if (greaterDecimal(event.seq, historyHighWaterSeq)) historyHighWaterSeq = event.seq;
+}
+function publicMessage(event) {
+  const data = event.data || {};
+  switch (event.type) {
+    case 'user/message': return typeof data.content === 'string' && data.content ? `你：${data.content}` : null;
+    case 'assistant/message': {
+      const lines = [];
+      if (typeof data.content === 'string' && data.content) lines.push(`助手：${data.content}`);
+      if (Array.isArray(data.tool_calls)) {
+        for (const call of data.tool_calls) if (call && typeof call.name === 'string' && typeof call.status === 'string') lines.push(`工具调用：${call.name}（${call.status === 'requested' ? '已请求' : '已完成'}）`);
+      }
+      return lines.length ? lines.join('\n') : null;
+    }
+    case 'tool/result': {
+      if (typeof data.name !== 'string' || typeof data.status !== 'string') return null;
+      return data.status === 'failed' ? `工具 ${data.name} 执行失败` : `工具 ${data.name} 已完成`;
+    }
+    case 'assistant/error': return '助手：模型调用失败';
+    case 'turn/start': return typeof data.turn === 'number' ? `第 ${data.turn} 轮开始` : null;
+    case 'turn/end': return typeof data.turn === 'number' ? `第 ${data.turn} 轮结束` : null;
+    case 'session/end': {
+      const status = typeof data.status === 'string' ? safeReason(data.reason) || data.status : '';
+      return status ? `任务结束：${status}` : '任务结束';
+    }
+    default: return null;
+  }
+}
+function renderMessages() {
+  const list = el('messages'); list.replaceChildren();
+  const events = [...historyEvents.values()].sort((a, b) => decimal(a.seq) < decimal(b.seq) ? -1 : 1);
+  if (!events.length) list.append(document.createTextNode('当前会话还没有公开消息。'));
+  for (const event of events) {
+    const text = publicMessage(event); if (!text) continue;
+    const item = document.createElement('li'); item.dataset.seq = event.seq;
+    item.textContent = text; list.append(item);
+  }
+  el('load-history').disabled = busy || historyLoading || !historyHasMore || !selectedSession;
+}
+async function loadHistoryPage(generation, continueReading = false) {
+  if (generation !== workspaceGeneration || !selectedSessionID || historyLoading) return;
+  historyLoading = true; renderConversation();
+  try {
+    let attempts = 0;
+    do {
+      if (++attempts > 200) throw new Error('history pagination did not advance');
+      const after = historyAfterSeq;
+      const q = new URLSearchParams({after_seq:after, limit:'100'});
+      const page = await api(`/api/v1/sessions/${selectedSessionID}/events?${q}`);
+      if (generation !== workspaceGeneration) return;
+      if (!Array.isArray(page.items) || typeof page.next_seq !== 'string' || typeof page.high_water_seq !== 'string' || typeof page.has_more !== 'boolean') throw new Error('invalid history page');
+      decimal(page.next_seq); decimal(page.high_water_seq);
+      if (decimal(page.next_seq) < decimal(after) || decimal(page.high_water_seq) < decimal(page.next_seq)) throw new Error('history cursor moved backwards');
+      for (const event of page.items) mergePublicEvent(event);
+      historyAfterSeq = page.next_seq; historyHighWaterSeq = page.high_water_seq; historyHasMore = page.has_more;
+      renderMessages();
+      if (historyHasMore && page.next_seq === after) await new Promise(resolve => setTimeout(resolve, 1000));
+      if (!continueReading) break;
+    } while (historyHasMore);
+  } finally {
+    if (generation === workspaceGeneration) { historyLoading = false; renderConversation(); }
+  }
+}
+function mergeCheckpoint(nextSeq) {
+  decimal(nextSeq);
+  if (greaterDecimal(nextSeq, historyAfterSeq)) historyAfterSeq = nextSeq;
+  if (greaterDecimal(nextSeq, historyHighWaterSeq)) historyHighWaterSeq = nextSeq;
+}
+function eventIDSequence(id) {
+  if (typeof id !== 'string') throw new Error('missing event id');
+  const prefix = `${selectedSessionID}:`;
+  if (!id.startsWith(prefix)) throw new Error('event id belongs to another session');
+  const seq = id.slice(prefix.length); decimal(seq); return seq;
+}
+function handleContent(frame, generation) {
+  const seq = eventIDSequence(frame.lastEventId);
+  const event = JSON.parse(frame.data); validatePublicEvent(event);
+  if (event.seq !== seq) throw new Error('event id does not match content');
+  if (generation !== workspaceGeneration) return;
+  mergePublicEvent(event); mergeCheckpoint(seq); renderMessages(); renderConversation();
+}
+function handleRunState(frame, generation) {
+  const snapshot = JSON.parse(frame.data); if (generation !== workspaceGeneration) return;
+  mergeRun(snapshot); renderRuns();
+}
+function scheduleReconnect(generation) {
+  if (generation !== workspaceGeneration || reconnectTimer !== null || !selectedSessionID) return;
+  streamStatus = '重连中'; renderConversation();
+  const delay = Math.min(5000, 250 * (2 ** Math.min(reconnectAttempt++, 5)));
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; connectStream(generation); }, delay);
+}
+function handleStreamError(frame, generation) {
+  if (generation !== workspaceGeneration) return;
+  let code = 'service_unavailable', message = '实时流暂不可用，正在重连。';
+  try { const envelope = JSON.parse(frame.data); code = envelope.error?.code || code; message = envelope.error?.message || message; } catch (_) {}
+  if (code === 'unauthenticated') { clearSession(); display('登录已失效，请重新登录。'); return; }
+  if (code === 'not_found') { resetWorkspace(); streamError = message; display('当前会话已不可访问。'); return; }
+  streamError = message; closeStream(); scheduleReconnect(generation);
+}
+function connectStream(generation) {
+  if (generation !== workspaceGeneration || !selectedSessionID) return;
+  closeStream();
+  const q = new URLSearchParams({after_seq:historyAfterSeq});
+  const source = new EventSource(`/api/v1/sessions/${selectedSessionID}/stream?${q}`, {withCredentials:true});
+  eventSource = source; streamStatus = '连接中'; streamError = ''; renderConversation();
+  source.onopen = () => { if (generation === workspaceGeneration) { reconnectAttempt = 0; streamStatus = selectedSession?.recovery_required ? '已连接（会话中断）' : '已连接'; renderConversation(); } };
+  source.onerror = () => {
+    if (generation !== workspaceGeneration || eventSource !== source) return;
+    source.close(); eventSource = null; scheduleReconnect(generation);
+  };
+  source.addEventListener('run_sync', event => {
+    if (generation !== workspaceGeneration) return;
+    try { const data = JSON.parse(event.data); if (data.session_id !== selectedSessionID || data.refresh_runs !== true) throw new Error('invalid run sync'); loadRuns(generation); } catch (_) { streamError = '实时任务状态无效，正在重连。'; source.close(); scheduleReconnect(generation); }
+  });
+  source.addEventListener('run_state', event => {
+    try { handleRunState(event, generation); } catch (_) { streamError = '实时任务状态无效，正在重连。'; source.close(); scheduleReconnect(generation); }
+  });
+  source.addEventListener('content', event => {
+    try { handleContent(event, generation); } catch (_) { streamError = '实时历史格式无效，正在重连。'; source.close(); scheduleReconnect(generation); }
+  });
+  source.addEventListener('checkpoint', event => {
+    try {
+      const seq = eventIDSequence(event.lastEventId); const data = JSON.parse(event.data);
+      if (data.next_seq !== seq) throw new Error('checkpoint mismatch');
+      mergeCheckpoint(seq); renderMessages();
+    } catch (_) { streamError = '实时历史游标无效，正在重连。'; source.close(); scheduleReconnect(generation); }
+  });
+  source.addEventListener('stream_error', event => handleStreamError(event, generation));
+}
+async function selectSession(id) {
+  if (!id) { resetWorkspace(); rememberSession(''); return '请选择本页会话。'; }
+  if (!sessionPattern.test(id)) return '会话 ID 无效。';
+  await readSessionPage(currentPageCursor);
+  const selected = sessionPage.get(id);
+  if (!selected) { resetWorkspace(); rememberSession(''); return '会话已不在本页或不可见，请从列表重新选择。'; }
+  closeStream(); workspaceGeneration++;
+  selectedSessionID = id; selectedSession = selected; rememberSession(id);
+  historyEvents = new Map(); historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false;
+  runsByID = new Map(); runsCursor = null; streamError = ''; streamStatus = '加载中';
+  el('sessions').value = id;
+  el('selection').textContent = `当前会话：${selected.id}。${selected.recovery_required ? '该会话已中断，不会自动继续。' : ''}`;
+  const generation = workspaceGeneration;
+  renderConversation();
+  await Promise.all([loadHistoryPage(generation, true), loadRuns(generation)]);
+  if (generation !== workspaceGeneration) return '';
+  connectStream(generation);
+  return selected.recovery_required ? '会话已加载。该会话已中断，不能提交新任务。' : '会话已加载，可以提交任务。';
+}
+async function submitRun() {
+  if (!selectedSessionID || !selectedSession) return '请先选择会话。';
+  if (selectedSession.recovery_required) return '该会话已中断，不能提交新任务。';
+  const prompt = el('prompt').value;
+  let request = currentPendingRun();
+  if (!request) {
+    request = {sessionID:selectedSessionID, key:crypto.randomUUID(), body:{prompt}, since:Date.now(), blocked:false};
+    pendingRuns.set(selectedSessionID, request);
+  }
+  if (request.blocked || Date.now() - request.since >= 24 * 3600 * 1000) {
+    request.blocked = true; return '原幂等键已不能安全重试，请先核对任务列表。';
+  }
+  try {
+    const accepted = await api(`/api/v1/sessions/${request.sessionID}/runs`, 'POST', request.body, {'X-CSRF-Token':csrf, 'Idempotency-Key':request.key});
+    if (!accepted || !runPattern.test(accepted.id) || accepted.session_id !== request.sessionID || accepted.status !== 'queued') throw new Error('invalid accepted run');
+    mergeRun(accepted); pendingRuns.delete(request.sessionID); el('prompt').value = '';
+    await loadRuns(workspaceGeneration);
+    return '任务已持久接收，等待实时输出。';
+  } catch (error) {
+    if (error.status === 404 || error.code === 'recovery_required' || error.code === 'corpus_unavailable' || error.code === 'idempotency_conflict') {
+      request.blocked = true;
+      return error.code === 'recovery_required' ? '会话已中断，任务未提交。' : '任务未提交，请先核对会话或幂等键状态。';
+    }
+    throw error;
+  }
+}
+async function cancelRun(id) {
+  const run = runsByID.get(id);
+  if (!run || !['queued', 'running', 'cancel_requested'].includes(run.status)) return '任务已经结束。';
+  const snapshot = await api(`/api/v1/runs/${id}/cancel`, 'POST', {}, {'X-CSRF-Token':csrf});
+  mergeRun(snapshot); renderRuns();
+  return snapshot.status === 'cancel_requested' ? '停止请求已持久化，等待任务最终状态。' : '停止请求已持久化。';
+}
+function renderConversation() {
+  const active = !!selectedSession;
+  el('conversation').hidden = !active;
+  if (!active) return;
+  const source = selectedSession.corpus ? `${selectedSession.corpus.name} · ${selectedSession.corpus.version}` : '空工作区';
+  el('conversation-session').textContent = `${selectedSession.id} · ${source}${selectedSession.recovery_required ? ' · 中断待处理' : ''}`;
+  el('stream-status').textContent = streamStatus;
+  el('conversation-error').textContent = streamError;
+  renderMessages(); renderRuns();
+  const blocked = selectedSession.recovery_required;
+  el('prompt').disabled = busy || blocked;
+  el('submit-prompt').disabled = busy || blocked || !selectedSessionID;
+  const request = currentPendingRun();
+  el('pending-run').hidden = !request;
+  el('pending-run').textContent = request ? '上一次任务提交结果尚未确认。请核对任务列表后，再使用原请求重试。' : '';
+  el('retry-run').hidden = !request;
+  el('retry-run').disabled = busy || !!request?.blocked;
+}
 async function action(fn) {
   if (busy) return;
   busy = true; display('正在处理…'); let message;
   try { message = await fn(); }
   catch (e) {
     if (e.status === 401 || e.status === 403) { clearSession(); message = '请重新登录；不会自动重发之前的操作。'; }
-    else if (pending) { message = '创建结果尚未确认。请稍后用原请求重试，不要刷新后重新创建。'; }
-    else { message = '操作未完成，请检查服务或授权后重试。'; }
+    else if (currentPendingRun()) message = '任务提交结果尚未确认。请稍后用原请求重试，不要刷新后换键提交。';
+    else if (pending) message = '创建结果尚未确认。请稍后用原请求重试，不要刷新后重新创建。';
+    else message = '操作未完成，请检查服务或授权后重试。';
   } finally { busy = false; display(message); }
 }
+el('first-sessions').addEventListener('click', () => action(() => readSessionPage()));
+el('next-sessions').addEventListener('click', () => action(() => readSessionPage(nextSessions)));
+el('sessions').addEventListener('change', () => action(() => selectSession(el('sessions').value)));
+el('load-history').addEventListener('click', () => action(() => loadHistoryPage(workspaceGeneration, true).then(() => '历史已更新。')));
+el('load-runs').addEventListener('click', () => action(() => loadRuns(workspaceGeneration, runsCursor).then(() => '任务列表已更新。')));
+el('runs').addEventListener('click', event => {
+  const button = event.target.closest('button[data-cancel-run]');
+  if (button) action(() => cancelRun(button.dataset.cancelRun));
+});
+el('retry-run').addEventListener('click', () => action(() => submitRun()));
+el('prompt-form').addEventListener('submit', event => {
+  event.preventDefault(); action(submitRun);
+});
 el('login-form').addEventListener('submit', event => {
   event.preventDefault(); action(async () => {
     const token = el('token').value; el('token').value = '';
     csrf = (await api('/auth/local/login','POST',{login_token:token})).csrf_token;
-    return listCorpora();
+    return loadWorkspace();
   });
 });
 el('refresh').addEventListener('click', () => action(listCorpora));
 el('logout').addEventListener('click', () => action(async () => {
-  await api('/auth/logout','POST',{}, {'X-CSRF-Token':csrf}); clearSession(); return '已退出登录。';
+  closeStream(); await api('/auth/logout','POST',{}, {'X-CSRF-Token':csrf}); clearSession(); return '已退出登录。';
 }));
 el('create-form').addEventListener('submit', event => {
   event.preventDefault(); action(async () => {
@@ -98,13 +491,20 @@ el('create-form').addEventListener('submit', event => {
       }
       throw e;
     }
-    if (!/^s_[A-Za-z0-9_-]{8,64}$/.test(created.id)) throw new Error('invalid create response');
-    pending = null; el('created').textContent = `已创建私有会话：${created.id}`;
+    if (!created || !sessionPattern.test(created.id)) throw new Error('invalid create response');
+    pending = null;
+    try { await readSessionPage(); }
+    catch (e) {
+      if (e.status === 401 || e.status === 403) throw e;
+      el('created').textContent = ''; return '创建已成功，但未能更新列表，请刷新会话列表，不要重复创建。';
+    }
+    el('created').textContent = `已创建私有会话：${created.id}`;
     return '会话已创建，没有提交任何任务。';
   });
 });
 async function boot() {
-  clearSession(); await action(async () => { csrf = (await api('/auth/session')).csrf_token; return listCorpora(); });
+  clearSession(false); await action(async () => { csrf = (await api('/auth/session')).csrf_token; return loadWorkspace(); });
 }
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+window.addEventListener('pagehide', closeStream);
 boot();

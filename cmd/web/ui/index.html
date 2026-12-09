@@ -12,6 +12,30 @@
 <form id="create-form"><label>语料快照 <select id="corpus" disabled><option value="">空工作区</option></select></label>
 <button id="create" disabled>创建私有会话</button></form>
 <button id="refresh" type="button">刷新语料</button> <button id="logout" type="button">退出登录</button>
-<p id="created" aria-live="polite"></p></section>
-<aside><h2>与旧版聊天的区别</h2><ul><li>运行中再次发送消息会排成下一项任务，不插入当前任务。</li><li>历史只展示公开内容，不展示思考正文、系统提示和原始工具参数或输出。</li><li>中断的任务不会自动重跑，应先核对结果，再明确选择是否另开会话。</li></ul><p>当前页面先开放登录、选择语料和创建会话；会话列表、任务操作及实时历史将在后续批次接入。</p></aside>
+<p id="created" aria-live="polite"></p>
+<h2>我的会话</h2>
+<p>按创建时间从新到旧显示。刷新或重新登录后，可在这里找回会话；选择已有会话不会创建工作区或提交任务。</p>
+<label>本页会话 <select id="sessions" disabled><option value="">请选择已有会话</option></select></label>
+<button id="first-sessions" type="button">刷新会话列表（首页）</button> <button id="next-sessions" type="button" disabled>下一页</button>
+<p id="selection" aria-live="polite"></p>
+<section id="conversation" hidden>
+<h2>当前会话</h2>
+<p id="conversation-session"></p>
+<p>连接状态：<span id="stream-status">未连接</span></p>
+<p id="conversation-error" role="status" aria-live="polite"></p>
+<h3>公开历史</h3>
+<ol id="messages"></ol>
+<button id="load-history" type="button" disabled>继续读取历史</button>
+<h3>任务</h3>
+<ul id="runs"></ul>
+<button id="load-runs" type="button" disabled>读取更多任务</button>
+<form id="prompt-form">
+<label for="prompt">发送消息</label>
+<textarea id="prompt" rows="4" maxlength="16384" required></textarea>
+<button id="submit-prompt" type="submit" disabled>提交任务</button>
+</form>
+<p id="pending-run" hidden></p>
+<button id="retry-run" type="button" hidden>用原请求重试</button>
+</section></section>
+<aside><h2>与旧版聊天的区别</h2><ul><li>运行中再次发送消息会排成下一项任务，不插入当前任务。</li><li>历史只展示公开内容，不展示思考正文、系统提示和原始工具参数或输出。</li><li>中断的任务不会自动重跑，应先核对结果，再明确选择是否另开会话。</li></ul><p>当前页面可以创建、找回和使用自己的私有会话。任务列表、公开历史、实时输出和取消操作均通过当前会话的安全接口完成。</p></aside>
 <noscript>此工作台需要启用 JavaScript。未启用时不会提交任何请求。</noscript></main></body></html>

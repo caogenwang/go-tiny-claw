@@ -3,7 +3,7 @@
   "info": {
     "title": "go-tiny-claw Web API — milestone A",
     "version": "0.2.0",
-    "description": "单实例、只读工具、PostgreSQL。授权语料列表、会话创建、任务提交/查询/取消、产物下载、会话任务列表、分页历史及会话 SSE 已接入 HTTP；本人会话列表尚未开放。事务、恢复和安全语义见 web-api-contract.md。"
+    "description": "单实例、只读工具、PostgreSQL。授权语料列表、本人会话列表与会话创建、任务提交/查询/取消、产物下载、会话任务列表、分页历史及会话 SSE 已接入 HTTP。事务、恢复和安全语义见 web-api-contract.md。"
   },
   "servers": [{"url": "/", "description": "同源部署；生产必须 HTTPS，本地测试可用 loopback HTTP"}],
   "security": [{"WebSession": []}],
@@ -47,6 +47,7 @@
     "/api/v1/sessions": {
       "get": {
         "operationId": "listSessions", "summary": "分页列出自己的会话和恢复阻断状态",
+        "description": "按 (created_at,id) 降序；当前租户、用户和固定语料的当前授权均在分页前过滤。空工作区不需语料授权。每页反映读取时的恢复状态，不能用创建时的幂等响应代替。",
         "parameters": [{"$ref": "#/components/parameters/PageCursor"}, {"$ref": "#/components/parameters/PageLimit"}],
         "responses": {
           "200": {"description": "仅列出当前租户内当前用户的会话", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SessionPage"}}}},

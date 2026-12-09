@@ -219,7 +219,7 @@ func serveWebRuntime(ctx context.Context, addr string, cfg platformConfig, turns
 		history: r.history, streams: &sessionStreams{hub: r.replay},
 		workspaces: r.workspaces, catalog: r.catalog, owners: r.db, runs: r.runs, sessions: r.sessions, outputs: r.outputs}
 	server := newHTTPServer(addr, platform) // Never mount shared-chat handlers.
-	log.Printf("[Web] 生命周期启动：%s；旧共享路由关闭；首页可选择授权语料并创建私有会话；任务提交/查询/取消、会话任务列表、历史查询、会话 SSE 及输出附件取回开放；本人会话列表仍为 503", origin)
+	log.Printf("[Web] 生命周期启动：%s；旧共享路由关闭；首页可选择授权语料、创建和找回本人会话；任务提交/查询/取消、会话任务列表、历史查询、会话 SSE 及输出附件取回开放", origin)
 	log.Printf("[Web] 虚构身份凭证仅在私有 state/local-login.json；不要输出到聊天或仓库")
 	return r, runWebServer(ctx, server, listener, platform)
 }

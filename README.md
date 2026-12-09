@@ -33,7 +33,7 @@ bash scripts/docker-sandbox.sh run --workspace ./workspace -- \
 
 CLI 镜像预装 filesystem MCP server，可追加 `-mcp-server "mcp-server-filesystem /workspace"`。
 
-当前 Web 工作台不再使用旧 Docker 共享聊天入口。按[Web 生命周期与本地配置](docs/web-runtime-lifecycle.md#配置)启动回环服务，再打开首页登录，可选择授权语料并创建私有会话。操作与浏览器验证见[第七步首批工作台](docs/web-workspace-ui.md)。CLI 镜像的配置、权限和测试见 [Docker 沙盒方案](docs/docker-sandbox.md)。
+当前 Web 工作台不再使用旧 Docker 共享聊天入口。按[Web 生命周期与本地配置](docs/web-runtime-lifecycle.md#配置)启动回环服务，再打开首页登录，可选择授权语料、创建私有会话，或从「我的会话」找回已有工作区。操作与浏览器验证见[第七步工作台](docs/web-workspace-ui.md)。CLI 镜像的配置、权限和测试见 [Docker 沙盒方案](docs/docker-sandbox.md)。
 
 ## 文档
 

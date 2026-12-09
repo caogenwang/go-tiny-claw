@@ -17,7 +17,7 @@ import (
 
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 
-// SessionDTO is the createSession response ONLY. Internal workdir, journal,
+// SessionDTO is the public create/list shape. Internal workdir, journal,
 // executor identity and raw kernel events cannot enter this type.
 type SessionDTO struct {
 	ID               string                  `json:"id"`
@@ -202,7 +202,7 @@ func (d *DB) CompleteCreation(ctx context.Context, c *Creation, w *workspace.Wor
 	}
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
-	tx, err := d.pool.BeginTx(ctx, nil)
+	tx, err := d.pool.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,19 @@ func (d *DB) CompleteCreation(ctx context.Context, c *Creation, w *workspace.Wor
 		}
 		restart = &restartID
 	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	// Serialize only the brief DB acceptance for this owner, never the copy.
+	// Take the latest timestamp in a *subsequent* READ COMMITTED statement
+	// (after any lock wait). Even a backward clock must not splice a later
+	// commit into an already-issued session list cursor.
+	lock := "go-tiny-claw:session-order:" + d.schema + ":" + c.Owner.TenantID + ":" + c.Owner.UserID
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, lock); err != nil {
+		return nil, err
+	}
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT greatest(clock_timestamp(), (SELECT created_at + interval '1 microsecond' FROM `+d.schema+`.web_sessions WHERE tenant_id=$1 AND user_id=$2 ORDER BY created_at DESC,id DESC LIMIT 1))`, c.Owner.TenantID, c.Owner.UserID).Scan(&now); err != nil {
+		return nil, err
+	}
+	now = now.UTC()
 	response, err := json.Marshal(SessionDTO{ID: j.ID, CreatedAt: now, Corpus: corpus, RestartFromRunID: restart})
 	if err != nil {
 		return nil, err

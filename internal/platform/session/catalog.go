@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -136,18 +137,34 @@ func (c *Catalog) SetReaders(id string, readers []auth.Principal) error {
 	return nil
 }
 
-func (c *Catalog) List(p auth.Principal) []PublicCorpus {
-	items := []PublicCorpus{}
+// GrantedSnapshot is internal query input: the content hash may constrain a
+// database read but must never be returned in a public session or corpus DTO.
+type GrantedSnapshot struct {
+	PublicCorpus
+	SHA256 string `json:"-"`
+}
+
+func (c *Catalog) GrantedSnapshots(p auth.Principal) []GrantedSnapshot {
+	items := []GrantedSnapshot{}
 	if c == nil || !p.Valid() {
 		return items
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	for id := range c.entries {
-		if item, err := c.authorized(p, id); err == nil {
-			items = append(items, PublicCorpus{ID: item.ID, Name: item.Name, Version: item.Version})
+	for _, item := range c.entries {
+		if slices.Contains(item.Readers, p) {
+			items = append(items, GrantedSnapshot{PublicCorpus{ID: item.ID, Name: item.Name, Version: item.Version}, item.SHA256})
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return items
+}
+
+func (c *Catalog) List(p auth.Principal) []PublicCorpus {
+	grants := c.GrantedSnapshots(p)
+	items := make([]PublicCorpus, len(grants))
+	for i := range grants {
+		items[i] = grants[i].PublicCorpus
+	}
 	return items
 }
