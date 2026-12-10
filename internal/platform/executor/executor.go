@@ -434,7 +434,7 @@ func completionEvidence(runErr, controlErr, cause error, userCanceled, closed bo
 		e.BudgetReason = "token_budget"
 	case errors.Is(failure, run.ErrCallBudget):
 		e.BudgetReason = "budget" // Includes finite call-count exhaustion.
-	case errors.Is(failure, modelcall.ErrCallTimeout) || errors.Is(controlErr, context.DeadlineExceeded) || (runErr != nil && errors.Is(cause, errRunDeadline)):
+	case runErr != nil && errors.Is(cause, errRunDeadline):
 		e.BudgetReason = "duration_budget"
 	case errors.Is(runErr, engine.ErrBudgetExceeded):
 		if limit > 0 && total >= limit {

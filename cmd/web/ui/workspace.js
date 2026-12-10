@@ -162,7 +162,7 @@ async function loadWorkspace() {
 function safeReason(reason) {
   const labels = {
     model_stopped:'模型正常结束', max_turns:'达到轮次上限', token_budget:'达到令牌上限',
-    duration_budget:'达到时长上限', budget:'达到预算上限', execution_error:'执行失败',
+    duration_budget:'达到任务时长上限', budget:'达到预算上限', execution_error:'执行失败',
     user_canceled:'用户请求停止', executor_lost:'执行器中断', persistence_unconfirmed:'持久化状态未确认'
   };
   return labels[reason] || '';

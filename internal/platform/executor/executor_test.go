@@ -473,7 +473,7 @@ func TestExecutorPlatformBudgetMapsRealHarnessErrorWithoutRewriting(t *testing.T
 	for _, tc := range []struct {
 		err  error
 		want string
-	}{{modelcall.ErrOutputLimit, "token_budget"}, {modelcall.ErrCallTimeout, "duration_budget"}, {run.ErrCallBudget, "budget"}, {modelcall.ErrModelProtocol, "execution_error"}} {
+	}{{modelcall.ErrOutputLimit, "token_budget"}, {modelcall.ErrCallTimeout, "execution_error"}, {run.ErrCallBudget, "budget"}, {modelcall.ErrModelProtocol, "execution_error"}} {
 		t.Run(tc.want, func(t *testing.T) {
 			b := &backendFixture{attempt: func(context.Context, []schema.Message, []schema.ToolDefinition, int) (modelcall.Reply, error) {
 				return modelcall.Reply{ResourcesClosed: true}, tc.err
