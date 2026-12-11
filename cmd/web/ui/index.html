@@ -1,41 +1,164 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>go-tiny-claw · 私有会话</title><script src="/assets/workspace.js" defer></script></head>
-<body><main>
-<h1>私有会话工作台</h1>
-<p>选择已获授权的固定版本语料，或从空工作区开始。</p>
-<p id="notice" role="status" aria-live="polite">正在检查登录状态…</p>
-<section id="signin" hidden><h2>本地开发登录</h2>
-<form id="login-form"><label>开发登录令牌 <input id="token" type="password" autocomplete="off" required maxlength="43" minlength="43"></label> <button>登录</button></form>
-<p>仅限管理员配置的回环开发服务。不要使用模型密钥或把令牌放进网址。</p></section>
-<section id="workspace" hidden><h2>创建会话</h2>
-<form id="create-form"><label>语料快照 <select id="corpus" disabled><option value="">空工作区</option></select></label>
-<button id="create" disabled>创建私有会话</button></form>
-<button id="refresh" type="button">刷新语料</button> <button id="logout" type="button">退出登录</button>
-<p id="created" aria-live="polite"></p>
-<h2>我的会话</h2>
-<p>按创建时间从新到旧显示。刷新或重新登录后，可在这里找回会话；选择已有会话不会创建工作区或提交任务。</p>
-<label>本页会话 <select id="sessions" disabled><option value="">请选择已有会话</option></select></label>
-<button id="first-sessions" type="button">刷新会话列表（首页）</button> <button id="next-sessions" type="button" disabled>下一页</button>
-<p id="selection" aria-live="polite"></p>
-<section id="conversation" hidden>
-<h2>当前会话</h2>
-<p id="conversation-session"></p>
-<p>连接状态：<span id="stream-status">未连接</span></p>
-<p id="conversation-error" role="status" aria-live="polite"></p>
-<h3>公开历史</h3>
-<ol id="messages"></ol>
-<button id="load-history" type="button" disabled>继续读取历史</button>
-<h3>任务</h3>
-<ul id="runs"></ul>
-<button id="load-runs" type="button" disabled>读取更多任务</button>
-<form id="prompt-form">
-<label for="prompt">发送消息</label>
-<textarea id="prompt" rows="4" maxlength="16384" required></textarea>
-<button id="submit-prompt" type="submit" disabled>提交任务</button>
-</form>
-<p id="pending-run" hidden></p>
-<button id="retry-run" type="button" hidden>用原请求重试</button>
-</section></section>
-<aside><h2>与旧版聊天的区别</h2><ul><li>运行中再次发送消息会排成下一项任务，不插入当前任务。</li><li>历史只展示公开内容，不展示思考正文、系统提示和原始工具参数或输出。</li><li>中断的任务不会自动重跑，应先核对结果，再明确选择是否另开会话。</li></ul><p>当前页面可以创建、找回和使用自己的私有会话。任务列表、公开历史、实时输出和取消操作均通过当前会话的安全接口完成。</p></aside>
-<noscript>此工作台需要启用 JavaScript。未启用时不会提交任何请求。</noscript></main></body></html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Claw Workspace · 私有会话</title>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <script src="/assets/workspace.js" defer></script>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">C</div>
+      <div>
+        <p class="eyebrow">PRIVATE WORKSPACE</p>
+        <h1>私有会话工作台</h1>
+      </div>
+      <div class="topbar-status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>本地安全连接</span>
+      </div>
+    </header>
+
+    <p id="notice" class="notice" role="status" aria-live="polite">正在检查登录状态…</p>
+
+    <section id="signin" class="auth-card card" hidden>
+      <div class="card-kicker">WELCOME BACK</div>
+      <h2>登录你的工作区</h2>
+      <p class="muted">使用管理员为本地开发身份配置的登录令牌。</p>
+      <form id="login-form" class="stack-form">
+        <label for="token">开发登录令牌</label>
+        <div class="input-row">
+          <input id="token" type="password" autocomplete="off" required maxlength="43" minlength="43" placeholder="输入 43 位令牌">
+          <button class="button button-primary" type="submit">登录</button>
+        </div>
+      </form>
+      <p class="helper-text">令牌仅用于当前回环开发服务，不要使用模型密钥，也不要把令牌放进网址。</p>
+    </section>
+
+    <section id="workspace" hidden>
+      <div class="workspace-grid">
+        <aside class="sidebar">
+          <section class="card setup-card">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">START A SESSION</p>
+                <h2>创建会话</h2>
+              </div>
+              <span class="step-badge">01</span>
+            </div>
+            <p class="muted">选择授权语料，或从空工作区开始。</p>
+            <form id="create-form" class="stack-form">
+              <label for="corpus">语料快照</label>
+              <select id="corpus" disabled><option value="">空工作区</option></select>
+              <button id="create" class="button button-primary button-wide" type="submit" disabled>创建私有会话</button>
+            </form>
+            <p id="created" class="inline-feedback" aria-live="polite"></p>
+            <button id="refresh" class="button button-ghost button-wide" type="button">刷新语料</button>
+          </section>
+
+          <section class="card sessions-card">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">YOUR SESSIONS</p>
+                <h2>我的会话</h2>
+              </div>
+              <span class="step-badge">02</span>
+            </div>
+            <p class="muted">按创建时间从新到旧显示，选择会话不会提交任务。</p>
+            <label class="sr-only" for="sessions">本页会话</label>
+            <select id="sessions" disabled><option value="">请选择已有会话</option></select>
+            <div class="button-row">
+              <button id="first-sessions" class="button button-ghost" type="button">回到首页</button>
+              <button id="next-sessions" class="button button-ghost" type="button" disabled>下一页</button>
+            </div>
+            <p id="selection" class="inline-feedback" aria-live="polite"></p>
+          </section>
+
+          <button id="logout" class="button button-subtle" type="button">退出登录</button>
+        </aside>
+
+        <section id="conversation" class="conversation card" hidden>
+          <div class="conversation-header">
+            <div>
+              <p class="eyebrow">ACTIVE SESSION</p>
+              <h2>当前会话</h2>
+              <p id="conversation-session" class="session-meta"></p>
+            </div>
+            <div class="connection-pill">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="stream-status">未连接</span>
+            </div>
+          </div>
+          <p id="conversation-error" class="error-text" role="status" aria-live="polite"></p>
+
+          <section id="execution" class="execution-panel" aria-labelledby="execution-title">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">LIVE TRACE</p>
+                <h3 id="execution-title">执行过程</h3>
+              </div>
+              <span id="execution-status" class="execution-status" role="status" aria-live="polite">等待任务</span>
+            </div>
+            <p class="section-note">实时显示任务状态、轮次、思考正文和受控工具步骤。</p>
+            <ol id="execution-steps" class="execution-steps"></ol>
+          </section>
+
+          <section class="messages-panel" aria-labelledby="messages-title">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">CONVERSATION</p>
+                <h3 id="messages-title">公开历史</h3>
+              </div>
+              <span class="section-count" aria-hidden="true">↕</span>
+            </div>
+            <ol id="messages" class="messages-list"></ol>
+            <button id="load-history" class="button button-ghost button-wide" type="button" disabled>继续读取历史</button>
+          </section>
+
+          <section class="runs-panel" aria-labelledby="runs-title">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">RUNS</p>
+                <h3 id="runs-title">任务记录</h3>
+              </div>
+            </div>
+            <ul id="runs" class="runs-list"></ul>
+            <button id="load-runs" class="button button-ghost button-wide" type="button" disabled>读取更多任务</button>
+          </section>
+
+          <form id="prompt-form" class="prompt-composer">
+            <label for="prompt">发送消息</label>
+            <div class="composer-box">
+              <textarea id="prompt" rows="4" maxlength="16384" required placeholder="告诉模型你想完成什么…"></textarea>
+              <div class="composer-footer">
+                <span class="helper-text">Enter 提交 · Shift + Enter 换行</span>
+                <button id="submit-prompt" class="button button-primary" type="submit" disabled>提交任务</button>
+              </div>
+            </div>
+          </form>
+          <p id="pending-run" class="pending-notice" hidden></p>
+          <button id="retry-run" class="button button-warning button-wide" type="button" hidden>用原请求重试</button>
+        </section>
+      </div>
+
+      <aside class="guide card">
+        <div>
+          <p class="eyebrow">WORKSPACE NOTES</p>
+          <h2>关于这个工作区</h2>
+        </div>
+        <ul>
+          <li>运行中再次发送消息会排成下一项任务。</li>
+          <li>执行过程会显示思考正文、轮次和受控工具状态。</li>
+          <li>系统提示、工具参数、工具输出、宿主路径和内部错误不会展示。</li>
+          <li>中断任务不会自动重跑，请先核对结果再决定下一步。</li>
+        </ul>
+      </aside>
+    </section>
+
+    <noscript>此工作台需要启用 JavaScript。未启用时不会提交任何请求。</noscript>
+  </main>
+</body>
+</html>

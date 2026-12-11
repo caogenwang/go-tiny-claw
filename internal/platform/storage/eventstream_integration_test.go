@@ -113,8 +113,12 @@ func TestPostgresSharedReplay(t *testing.T) {
 			t.Fatal("expected one public turn event", got)
 		}
 		f := got.Frame(0)
-		if f.Event != "content" || f.Seq != seq-1 || strings.Contains(f.JSON, "PRIVATE") {
-			t.Fatal("hidden row or premature end", got)
+		if f.Event != "content" || f.Seq != 2 || !strings.Contains(f.JSON, "PRIVATE") || strings.Contains(f.JSON, "usage") {
+			t.Fatal("thinking projection mismatch", got)
+		}
+		got = next(s)
+		if got.Len() != 1 || got.Frame(0).Event != "content" || got.Frame(0).Seq != seq-1 {
+			t.Fatal("missing public turn event", got)
 		}
 	}
 	if _, err = d.FinalizeRun(ctx, permit, pgOwner, sid, claim.Binding, run.CompletionEvidence{ExecutorStopped: true, CloseConfirmed: true}); err != nil {

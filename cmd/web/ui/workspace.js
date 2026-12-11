@@ -228,6 +228,10 @@ function validatePublicEvent(event) {
   decimal(event.seq);
   if (event.run_id !== '' && !runPattern.test(event.run_id)) throw new Error('invalid public event run');
   if (event.type !== 'session/end' && !event.run_id) throw new Error('missing public event run');
+  if (event.type === 'assistant/message') {
+    if (!['thinking', 'action'].includes(event.data.phase) || typeof event.data.content !== 'string') throw new Error('invalid assistant event');
+    if (event.data.phase === 'thinking' && Object.prototype.hasOwnProperty.call(event.data, 'tool_calls')) throw new Error('invalid thinking event');
+  }
   return event;
 }
 function mergePublicEvent(event) {

@@ -113,12 +113,15 @@ func project(sid string, row Row) (data any, wait bool, err error) {
 		if !ok {
 			break
 		}
-		if phase != session.PhaseAction {
-			return nil, false, nil
-		}
 		content, ok := field[string](m, "content")
 		if !ok {
 			break
+		}
+		if phase == session.PhaseThinking {
+			return map[string]any{"phase": phase, "content": content}, false, nil
+		}
+		if phase != session.PhaseAction {
+			return nil, false, nil
 		}
 		calls := []toolCall{}
 		if _, exists := m["tool_calls"]; exists {

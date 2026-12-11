@@ -15,6 +15,9 @@ var platformIndex string
 //go:embed ui/workspace.js
 var workspaceJS string
 
+//go:embed ui/workspace.css
+var workspaceCSS string
+
 func servePlatformAsset(w http.ResponseWriter, r *http.Request) bool {
 	var body, media string
 	switch r.URL.Path {
@@ -22,6 +25,8 @@ func servePlatformAsset(w http.ResponseWriter, r *http.Request) bool {
 		body, media = platformIndex, "text/html; charset=utf-8"
 	case "/assets/workspace.js":
 		body, media = workspaceJS, "text/javascript; charset=utf-8"
+	case "/assets/workspace.css":
+		body, media = workspaceCSS, "text/css; charset=utf-8"
 	default:
 		return false
 	}
@@ -33,7 +38,7 @@ func servePlatformAsset(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	w.Header().Set("Content-Type", media)
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	io.WriteString(w, body)
 	return true

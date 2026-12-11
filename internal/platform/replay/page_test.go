@@ -33,7 +33,7 @@ func wire(t *testing.T, v any) string {
 func TestFilteredPrefixAndInt64Checkpoint(t *testing.T) {
 	rows := []Row{row(1, "session/start", `{"workdir":"secret"}`), row(2, "system/prompt", `{"content":"secret"}`), row(3, "assistant/message", `{"phase":"thinking","content":"secret"}`), row(4, "context/compacted", `{"summary":"secret"}`), row(5, "policy/decision", `{"reason":"secret"}`)}
 	p, w, e := Scan(sid, 0, 9, 5, rows)
-	if e != nil || w || wire(t, p) != `{"items":[],"next_seq":"5","high_water_seq":"9","has_more":true}` {
+	if e != nil || w || wire(t, p) != `{"items":[{"seq":"3","ts":"1970-01-01T00:00:01Z","run_id":"r_demo0001","type":"assistant/message","data":{"content":"secret","phase":"thinking"}}],"next_seq":"5","high_water_seq":"9","has_more":true}` {
 		t.Fatal(p, w, e)
 	}
 	p, w, e = Scan(sid, math.MaxInt64-1, math.MaxInt64, 500, []Row{row(math.MaxInt64, "future/private", `{}`)})
@@ -44,6 +44,7 @@ func TestFilteredPrefixAndInt64Checkpoint(t *testing.T) {
 func TestSafeFieldsOnly(t *testing.T) {
 	cases := []struct{ typ, raw, want string }{
 		{"user/message", `{"content":"你好","extra":"secret"}`, `{"content":"你好"}`},
+		{"assistant/message", `{"phase":"thinking","content":"thought","usage":{"private":"secret"}}`, `{"content":"thought","phase":"thinking"}`},
 		{"assistant/message", `{"phase":"action","content":"ok","usage":{"private":"secret"}}`, `{"content":"ok","tool_calls":[]}`},
 		{"assistant/message", `{"phase":"action","content":"","tool_calls":[{"id":"call1","name":"secret","arguments":{"path":"secret"}}]}`, `{"content":"","tool_calls":[{"call_id":"call1","name":"unknown","status":"requested"}]}`},
 		{"tool/result", `{"call_id":"call1","name":"read_file","is_error":false,"output":"secret","duration_ms":99}`, `{"call_id":"call1","error_kind":null,"name":"read_file","status":"succeeded"}`},
