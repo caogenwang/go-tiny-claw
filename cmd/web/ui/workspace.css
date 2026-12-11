@@ -103,14 +103,15 @@ textarea::placeholder, input::placeholder { color: var(--faint); }
 .execution-steps, .messages-list, .runs-list { margin: 0; padding: 0; list-style: none; }
 .execution-steps { display: grid; gap: 8px; }
 .execution-step { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 12px; background: #111a2caa; }
-.execution-step::before { content: ""; width: 8px; height: 8px; margin: 7px 0 0 4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px #7c8cff1c; }
+.execution-step::before { content: ""; grid-column: 1; grid-row: 1 / span 2; width: 8px; height: 8px; margin: 7px 0 0 4px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px #7c8cff1c; }
+.execution-step > .step-label, .execution-step > .step-detail { grid-column: 2; }
 .execution-step.thinking-step { border-color: #8064aa66; background: #29203d88; }
 .execution-step.thinking-step::before { background: var(--thinking); box-shadow: 0 0 0 4px #c9a7ff1c; }
 .execution-step.tool-step::before { background: var(--warning); box-shadow: 0 0 0 4px #f5c76b1c; }
 .execution-step.success-step::before { background: var(--success); box-shadow: 0 0 0 4px #4dd4a51c; }
 .execution-step.error-step::before { background: var(--danger); box-shadow: 0 0 0 4px #ff82911c; }
 .step-label { color: #cdd8eb; font-size: 12px; font-weight: 700; }
-.step-detail { min-width: 0; margin-top: 3px; color: var(--muted); white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; }
+.step-detail { min-width: 0; max-width: 100%; max-height: 22rem; margin-top: 3px; overflow: auto; color: var(--muted); white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; }
 .thinking-content { max-width: 100%; max-height: 22rem; overflow: auto; color: #d9c8f5; font-size: 13px; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; }
 .thinking-toggle { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: #d9c8f5; text-align: left; font-weight: 700; }
 .messages-list { display: grid; gap: 12px; min-width: 0; margin: 14px 0; }
