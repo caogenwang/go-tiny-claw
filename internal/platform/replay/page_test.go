@@ -45,8 +45,8 @@ func TestSafeFieldsOnly(t *testing.T) {
 	cases := []struct{ typ, raw, want string }{
 		{"user/message", `{"content":"你好","extra":"secret"}`, `{"content":"你好"}`},
 		{"assistant/message", `{"phase":"thinking","content":"thought","usage":{"private":"secret"}}`, `{"content":"thought","phase":"thinking"}`},
-		{"assistant/message", `{"phase":"action","content":"ok","usage":{"private":"secret"}}`, `{"content":"ok","tool_calls":[]}`},
-		{"assistant/message", `{"phase":"action","content":"","tool_calls":[{"id":"call1","name":"secret","arguments":{"path":"secret"}}]}`, `{"content":"","tool_calls":[{"call_id":"call1","name":"unknown","status":"requested"}]}`},
+		{"assistant/message", `{"phase":"action","content":"ok","usage":{"private":"secret"}}`, `{"content":"ok","phase":"action","tool_calls":[]}`},
+		{"assistant/message", `{"phase":"action","content":"","tool_calls":[{"id":"call1","name":"secret","arguments":{"path":"secret"}}]}`, `{"content":"","phase":"action","tool_calls":[{"call_id":"call1","name":"unknown","status":"requested"}]}`},
 		{"tool/result", `{"call_id":"call1","name":"read_file","is_error":false,"output":"secret","duration_ms":99}`, `{"call_id":"call1","error_kind":null,"name":"read_file","status":"succeeded"}`},
 		{"tool/result", `{"call_id":"call1","name":"glob","is_error":true,"error_kind":"denied","output":"secret"}`, `{"call_id":"call1","error_kind":"denied","name":"glob","status":"failed"}`},
 		{"assistant/error", `{"error_kind":"secret","error":"secret"}`, `{"error_kind":"internal","message":"模型调用失败"}`},

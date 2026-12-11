@@ -261,7 +261,8 @@
       "RunPage": {"type": "object", "additionalProperties": false, "required": ["items", "next_cursor"], "properties": {"items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/Run"}}, "next_cursor": {"$ref": "#/components/schemas/PageCursor"}}},
       "MessageData": {"type": "object", "additionalProperties": false, "required": ["content"], "properties": {"content": {"type": "string"}}},
       "ToolCall": {"type": "object", "additionalProperties": false, "required": ["call_id", "name", "status"], "properties": {"call_id": {"type": "string", "minLength": 1, "maxLength": 128}, "name": {"type": "string", "enum": ["read_file", "grep", "glob", "unknown"]}, "status": {"const": "requested"}}},
-      "ActionData": {"type": "object", "additionalProperties": false, "required": ["content", "tool_calls"], "properties": {"content": {"type": "string"}, "tool_calls": {"type": "array", "items": {"$ref": "#/components/schemas/ToolCall"}}}},
+      "ThinkingData": {"type": "object", "additionalProperties": false, "required": ["phase", "content"], "properties": {"phase": {"const": "thinking"}, "content": {"type": "string"}}},
+      "ActionData": {"type": "object", "additionalProperties": false, "required": ["phase", "content", "tool_calls"], "properties": {"phase": {"const": "action"}, "content": {"type": "string"}, "tool_calls": {"type": "array", "items": {"$ref": "#/components/schemas/ToolCall"}}}},
       "ToolResultData": {"type": "object", "additionalProperties": false, "required": ["call_id", "name", "status", "error_kind"], "properties": {
         "call_id": {"type": "string", "minLength": 1, "maxLength": 128}, "name": {"type": "string", "enum": ["read_file", "grep", "glob", "unknown"]}, "status": {"enum": ["succeeded", "failed"]}, "error_kind": {"oneOf": [{"$ref": "#/components/schemas/SafeErrorKind"}, {"type": "null"}]}
       }, "oneOf": [{"properties": {"status": {"const": "succeeded"}, "error_kind": {"type": "null"}}}, {"properties": {"status": {"const": "failed"}, "error_kind": {"$ref": "#/components/schemas/SafeErrorKind"}}}]},
@@ -278,13 +279,14 @@
         "seq": {"$ref": "#/components/schemas/PositiveSeq"}, "ts": {"$ref": "#/components/schemas/Time"}, "run_id": {"$ref": "#/components/schemas/RunID"}, "type": {"type": "string"}, "data": {"type": "object"}
       }, "oneOf": [
         {"properties": {"type": {"const": "user/message"}, "data": {"$ref": "#/components/schemas/MessageData"}}},
+        {"properties": {"type": {"const": "assistant/message"}, "data": {"$ref": "#/components/schemas/ThinkingData"}}},
         {"properties": {"type": {"const": "assistant/message"}, "data": {"$ref": "#/components/schemas/ActionData"}}},
         {"properties": {"type": {"const": "tool/result"}, "data": {"$ref": "#/components/schemas/ToolResultData"}}},
         {"properties": {"type": {"const": "assistant/error"}, "data": {"$ref": "#/components/schemas/AssistantErrorData"}}},
         {"properties": {"type": {"const": "turn/start"}, "data": {"$ref": "#/components/schemas/TurnStartData"}}},
         {"properties": {"type": {"const": "turn/end"}, "data": {"$ref": "#/components/schemas/TurnEndData"}}},
         {"properties": {"type": {"const": "session/end"}, "data": {"$ref": "#/components/schemas/RunEndData"}}}
-      ], "description": "类型/字段白名单；只有 action 回复公开，thinking 和系统/策略/压缩事件过滤。正文不是字符串脱敏保证。工具输出/原始 args/内部路径默认禁止"},
+      ], "description": "类型/字段白名单；当前用户已授权的私有会话可以公开 thinking 和 action 正文，系统/策略/压缩事件仍过滤。正文不是字符串脱敏保证。工具输出/原始 args/内部路径默认禁止"},
       "EventPage": {"type": "object", "additionalProperties": false, "required": ["items", "next_seq", "high_water_seq", "has_more"], "properties": {"items": {"type": "array", "maxItems": 500, "items": {"$ref": "#/components/schemas/PublicEvent"}}, "next_seq": {"$ref": "#/components/schemas/Seq"}, "high_water_seq": {"$ref": "#/components/schemas/Seq"}, "has_more": {"type": "boolean"}}},
       "Checkpoint": {"type": "object", "additionalProperties": false, "required": ["next_seq"], "properties": {"next_seq": {"$ref": "#/components/schemas/Seq"}}},
       "RunSync": {"type": "object", "additionalProperties": false, "required": ["session_id", "refresh_runs"], "properties": {"session_id": {"$ref": "#/components/schemas/SessionID"}, "refresh_runs": {"const": true}}},

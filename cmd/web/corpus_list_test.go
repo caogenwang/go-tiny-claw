@@ -127,10 +127,11 @@ func TestCorpusListPagesAndCurrentGrants(t *testing.T) {
 }
 func TestWorkspacePublicAssets(t *testing.T) {
 	p := &webPlatform{}
-	for _, route := range []string{"/", "/assets/workspace.js"} {
+	for _, route := range []string{"/", "/assets/workspace.js", "/assets/workspace.css"} {
 		w := httptest.NewRecorder()
 		p.ServeHTTP(w, httptest.NewRequest("GET", route, nil))
-		if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "form-action 'none'") || w.Header().Get("Cache-Control") != "no-store" {
+		csp := w.Header().Get("Content-Security-Policy")
+		if w.Code != 200 || !strings.Contains(csp, "form-action 'none'") || !strings.Contains(csp, "style-src 'self'") || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal(route)
 		}
 		for _, path := range []string{"localStorage", "sessionStorage", "innerHTML", "/api/message", "/api/session\"", "/api/stream"} {

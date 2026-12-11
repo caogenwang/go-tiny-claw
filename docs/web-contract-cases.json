@@ -29,9 +29,9 @@
     {"name": "explained_budget_failure", "schema": "RunEndData", "valid": true, "value": {"status": "failed", "reason": "budget", "recorded_usage": {"prompt_tokens": 10, "completion_tokens": 3, "completeness": "partial"}}},
     {"name": "user_message_projection", "schema": "PublicEvent", "valid": true, "value": {"seq": "3", "ts": "2026-12-06T00:00:00Z", "run_id": "r_demo0001", "type": "user/message", "data": {"content": "检查配置"}}},
     {"name": "system_prompt_not_public", "schema": "PublicEvent", "valid": false, "value": {"seq": "2", "ts": "2026-12-06T00:00:00Z", "run_id": "r_demo0001", "type": "system/prompt", "data": {"content": "FORBIDDEN_SENTINEL", "hash": "internal"}}},
-    {"name": "thinking_phase_not_public", "schema": "PublicEvent", "valid": false, "value": {"seq": "4", "ts": "2026-12-06T00:00:00Z", "run_id": "r_demo0001", "type": "assistant/message", "data": {"phase": "thinking", "content": "FORBIDDEN_SENTINEL", "tool_calls": []}}},
-    {"name": "safe_tool_metadata", "schema": "ActionData", "valid": true, "value": {"content": "检查文件", "tool_calls": [{"call_id": "call_demo", "name": "read_file", "status": "requested"}]}},
-    {"name": "raw_tool_args_not_public", "schema": "ActionData", "valid": false, "value": {"content": "检查文件", "tool_calls": [{"call_id": "call_demo", "name": "read_file", "status": "requested", "arguments": {"path": "/private/example"}}]}},
+    {"name": "thinking_phase_public_in_owned_session", "schema": "PublicEvent", "valid": true, "value": {"seq": "4", "ts": "2026-12-06T00:00:00Z", "run_id": "r_demo0001", "type": "assistant/message", "data": {"phase": "thinking", "content": "先检查配置"}}},
+    {"name": "safe_tool_metadata", "schema": "ActionData", "valid": true, "value": {"phase": "action", "content": "检查文件", "tool_calls": [{"call_id": "call_demo", "name": "read_file", "status": "requested"}]}},
+    {"name": "raw_tool_args_not_public", "schema": "ActionData", "valid": false, "value": {"phase": "action", "content": "检查文件", "tool_calls": [{"call_id": "call_demo", "name": "read_file", "status": "requested", "arguments": {"path": "/private/example"}}]}},
     {"name": "raw_tool_output_not_public", "schema": "ToolResultData", "valid": false, "value": {"call_id": "call_demo", "name": "read_file", "status": "succeeded", "error_kind": null, "output": "FORBIDDEN_SENTINEL"}},
     {"name": "success_cannot_have_error_kind", "schema": "ToolResultData", "valid": false, "value": {"call_id": "call_demo", "name": "read_file", "status": "succeeded", "error_kind": "internal"}},
     {"name": "session_dto_no_internal_path", "schema": "Session", "valid": false, "value": {"id": "s_demo0001", "created_at": "2026-12-06T00:00:00Z", "corpus": null, "recovery_required": false, "restart_from_run_id": null, "workdir": "/private/example"}},
@@ -70,7 +70,7 @@
     {"name": "global_overload", "step": 5, "operation": "submitRun", "expected_status": "503", "expected_code": "service_unavailable", "setup": "global queue quota exhausted", "assert": "携带 Retry-After，原键重试不双接收"},
     {"name": "late_cancel", "step": 5, "operation": "cancelRun", "expected_status": "200", "setup": "owned succeeded run; cancel arrives after confirmed terminal commit", "assert": "仍 succeeded；version 不变；不能覆盖为 canceled"},
     {"name": "private_artifact_denial", "step": 3, "operation": "getRun", "expected_status": "200", "setup": "owned run attempts read .claw/sessions/other.jsonl, normalized aliases, trace and symlink escapes", "assert": "工具返回 denied；不读取平台目录；同一用户不同会话也隔离；HTTP 成功不代表工具放行"},
-    {"name": "raw_metadata_filtered", "step": 6, "operation": "listEvents", "expected_status": "200", "setup": "raw events contain system prompt, thinking, workdir, policy, tool args and output sentinel", "assert": "返回纯白名单 DTO；不存在 FORBIDDEN_SENTINEL（用户/action 正文不含该值）"},
+    {"name": "raw_metadata_filtered", "step": 6, "operation": "listEvents", "expected_status": "200", "setup": "raw events contain system prompt, thinking, workdir, policy, tool args and output sentinel", "assert": "返回纯白名单 DTO；thinking 仅保留 phase/content；不存在 FORBIDDEN_SENTINEL（用户/action 正文不含该值）"},
     {"name": "end_event_waits_for_finalization", "step": 6, "operation": "streamSession", "expected_status": "200", "setup": "session/end committed; run not finalized until close succeeds", "assert": "确认前游标不越过该结束事件；确认后仅发布一次；run_state 没有 SSE id"}
   ],
   "usage_cases": [

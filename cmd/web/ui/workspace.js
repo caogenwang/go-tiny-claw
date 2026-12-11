@@ -246,6 +246,7 @@ function publicMessage(event) {
   switch (event.type) {
     case 'user/message': return typeof data.content === 'string' && data.content ? `你：${data.content}` : null;
     case 'assistant/message': {
+      if (data.phase === 'thinking') return typeof data.content === 'string' && data.content ? `思考：${data.content}` : null;
       const lines = [];
       if (typeof data.content === 'string' && data.content) lines.push(`助手：${data.content}`);
       if (Array.isArray(data.tool_calls)) {
@@ -267,17 +268,79 @@ function publicMessage(event) {
     default: return null;
   }
 }
+function appendText(parent, text, className = '') {
+  const node = document.createElement('div');
+  if (className) node.className = className;
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function thinkingMessage(event) {
+  const details = document.createElement('details'); details.className = 'message-item thinking-message';
+  details.dataset.seq = event.seq;
+  const summary = document.createElement('summary'); summary.textContent = '思考过程'; details.append(summary);
+  appendText(details, event.data.content, 'message-body');
+  return details;
+}
 function renderMessages() {
   const list = el('messages'); list.replaceChildren();
   const events = [...historyEvents.values()].sort((a, b) => decimal(a.seq) < decimal(b.seq) ? -1 : 1);
-  if (!events.length) list.append(document.createTextNode('当前会话还没有公开消息。'));
+  let rendered = 0;
   for (const event of events) {
-    const text = publicMessage(event); if (!text) continue;
-    const item = document.createElement('li'); item.dataset.seq = event.seq;
-    item.textContent = text; list.append(item);
+    let item;
+    if (event.type === 'assistant/message' && event.data.phase === 'thinking' && event.data.content) {
+      item = thinkingMessage(event);
+    } else {
+      const text = publicMessage(event); if (!text) continue;
+      item = document.createElement('li'); item.dataset.seq = event.seq;
+      item.className = event.type === 'user/message' ? 'message-item user-message' : event.type === 'assistant/message' ? 'message-item assistant-message' : event.type === 'tool/result' ? 'message-item tool-message' : 'message-item status-message';
+      item.textContent = text;
+    }
+    list.append(item); rendered++;
   }
+  if (!rendered) list.append(document.createTextNode('当前会话还没有公开消息。'));
   el('load-history').disabled = busy || historyLoading || !historyHasMore || !selectedSession;
 }
+function statusLabel(status, reason = '') {
+  const labels = {queued:'排队中', running:'执行中', cancel_requested:'停止中', succeeded:'已完成', failed:'执行失败', canceled:'已取消', interrupted:'已中断'};
+  return labels[status] || safeReason(reason) || '等待任务';
+}
+function latestRun() {
+  return [...runsByID.values()].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0] || null;
+}
+function appendExecutionStep(list, label, detail = '', kind = '') {
+  const item = document.createElement('li'); item.className = `execution-step ${kind}`;
+  appendText(item, label, 'step-label');
+  if (detail) appendText(item, detail, 'step-detail');
+  list.append(item);
+}
+function renderExecution() {
+  const panel = el('execution');
+  if (!panel) return;
+  panel.hidden = !selectedSession;
+  if (!selectedSession) return;
+  const list = el('execution-steps'); list.replaceChildren();
+  const run = latestRun();
+  const events = [...historyEvents.values()].sort((a, b) => decimal(a.seq) < decimal(b.seq) ? -1 : 1);
+  el('execution-status').textContent = run ? statusLabel(run.status, run.reason) : '等待任务';
+  if (!run && !events.length) {
+    appendExecutionStep(list, '等待提交任务', '输入 Prompt 后，模型执行过程会显示在这里。');
+    return;
+  }
+  if (run) appendExecutionStep(list, statusLabel(run.status, run.reason), run.status === 'running' ? '正在接收实时事件。' : '', run.status === 'failed' ? 'error-step' : run.status === 'succeeded' ? 'success-step' : '');
+  for (const event of events) {
+    const data = event.data || {};
+    if (event.type === 'assistant/message' && data.phase === 'thinking' && typeof data.content === 'string') appendExecutionStep(list, '模型思考', data.content, 'thinking-step');
+    else if (event.type === 'turn/start' && typeof data.turn === 'number') appendExecutionStep(list, `第 ${data.turn} 轮开始`, '模型处理中');
+    else if (event.type === 'assistant/message' && data.phase === 'action') {
+      if (typeof data.content === 'string' && data.content) appendExecutionStep(list, '助手已生成回复', data.content, 'success-step');
+      if (Array.isArray(data.tool_calls)) for (const call of data.tool_calls) if (call && typeof call.name === 'string') appendExecutionStep(list, `准备调用工具 ${call.name}`, '工具请求已记录', 'tool-step');
+    } else if (event.type === 'tool/result' && typeof data.name === 'string') appendExecutionStep(list, data.status === 'failed' ? `工具 ${data.name} 执行失败` : `工具 ${data.name} 已完成`, data.status === 'failed' ? '工具执行未成功' : '工具结果已记录', data.status === 'failed' ? 'error-step' : 'tool-step');
+    else if (event.type === 'turn/end' && typeof data.turn === 'number') appendExecutionStep(list, data.reason === 'continue' ? `第 ${data.turn} 轮继续` : `第 ${data.turn} 轮结束`);
+    else if (event.type === 'session/end') appendExecutionStep(list, '任务结束', safeReason(data.reason) || data.status || '', run?.status === 'failed' ? 'error-step' : 'success-step');
+  }
+}
+
 async function loadHistoryPage(generation, continueReading = false) {
   if (generation !== workspaceGeneration || !selectedSessionID || historyLoading) return;
   historyLoading = true; renderConversation();
@@ -294,7 +357,7 @@ async function loadHistoryPage(generation, continueReading = false) {
       if (decimal(page.next_seq) < decimal(after) || decimal(page.high_water_seq) < decimal(page.next_seq)) throw new Error('history cursor moved backwards');
       for (const event of page.items) mergePublicEvent(event);
       historyAfterSeq = page.next_seq; historyHighWaterSeq = page.high_water_seq; historyHasMore = page.has_more;
-      renderMessages();
+      renderMessages(); renderExecution();
       if (historyHasMore && page.next_seq === after) await new Promise(resolve => setTimeout(resolve, 1000));
       if (!continueReading) break;
     } while (historyHasMore);
@@ -318,11 +381,11 @@ function handleContent(frame, generation) {
   const event = JSON.parse(frame.data); validatePublicEvent(event);
   if (event.seq !== seq) throw new Error('event id does not match content');
   if (generation !== workspaceGeneration) return;
-  mergePublicEvent(event); mergeCheckpoint(seq); renderMessages(); renderConversation();
+  mergePublicEvent(event); mergeCheckpoint(seq); renderMessages(); renderExecution(); renderConversation();
 }
 function handleRunState(frame, generation) {
   const snapshot = JSON.parse(frame.data); if (generation !== workspaceGeneration) return;
-  mergeRun(snapshot); renderRuns();
+  mergeRun(snapshot); renderConversation();
 }
 function scheduleReconnect(generation) {
   if (generation !== workspaceGeneration || reconnectTimer !== null || !selectedSessionID) return;
@@ -363,7 +426,7 @@ function connectStream(generation) {
     try {
       const seq = eventIDSequence(event.lastEventId); const data = JSON.parse(event.data);
       if (data.next_seq !== seq) throw new Error('checkpoint mismatch');
-      mergeCheckpoint(seq); renderMessages();
+      mergeCheckpoint(seq); renderMessages(); renderExecution();
     } catch (_) { streamError = '实时历史游标无效，正在重连。'; source.close(); scheduleReconnect(generation); }
   });
   source.addEventListener('stream_error', event => handleStreamError(event, generation));
@@ -417,7 +480,7 @@ async function cancelRun(id) {
   const run = runsByID.get(id);
   if (!run || !['queued', 'running', 'cancel_requested'].includes(run.status)) return '任务已经结束。';
   const snapshot = await api(`/api/v1/runs/${id}/cancel`, 'POST', {}, {'X-CSRF-Token':csrf});
-  mergeRun(snapshot); renderRuns();
+  mergeRun(snapshot); renderConversation();
   return snapshot.status === 'cancel_requested' ? '停止请求已持久化，等待任务最终状态。' : '停止请求已持久化。';
 }
 function renderConversation() {
@@ -428,7 +491,7 @@ function renderConversation() {
   el('conversation-session').textContent = `${selectedSession.id} · ${source}${selectedSession.recovery_required ? ' · 中断待处理' : ''}`;
   el('stream-status').textContent = streamStatus;
   el('conversation-error').textContent = streamError;
-  renderMessages(); renderRuns();
+  renderMessages(); renderExecution(); renderRuns();
   const blocked = selectedSession.recovery_required;
   el('prompt').disabled = busy || blocked;
   el('submit-prompt').disabled = busy || blocked || !selectedSessionID;

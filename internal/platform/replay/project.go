@@ -139,7 +139,7 @@ func project(sid string, row Row) (data any, wait bool, err error) {
 				calls = append(calls, toolCall{callID(id), toolName(name), "requested"})
 			}
 		}
-		return map[string]any{"content": content, "tool_calls": calls}, false, nil
+		return map[string]any{"phase": phase, "content": content, "tool_calls": calls}, false, nil
 	case session.TypeToolResult:
 		id, idOK := field[string](m, "call_id")
 		name, nameOK := field[string](m, "name")

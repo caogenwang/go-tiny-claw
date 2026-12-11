@@ -76,17 +76,19 @@ async function checkConversation() {
     throw Error('conversation submit state '+state);
   }
   if (runPosts !== 1) throw Error('run submitted more than once');
-  await waitFor(`document.querySelector('#messages').textContent.includes('助手：finished') && document.querySelector('#runs').textContent.includes('succeeded')`);
+  await waitFor(`document.querySelector('#messages').textContent.includes('助手：finished') && document.querySelector('#messages').textContent.includes('思考过程') && document.querySelector('#execution').textContent.includes('模型思考') && document.querySelector('#execution').textContent.includes('工具 read_file 已完成') && document.querySelector('#runs').textContent.includes('succeeded')`);
   const runID = await evaluate(`document.querySelector('#runs strong')?.textContent.match(/r_[A-Za-z0-9_-]+/)?.[0]`);
   if (!/^r_[A-Za-z0-9_-]{8,64}$/.test(runID)) throw Error('missing completed run');
   stage='conversation refresh'; const start=await evaluate('performance.timeOrigin'); await cmd('Page.reload');
   try {
-    await waitFor(`performance.timeOrigin!==${start} && document.querySelector('#conversation')?.hidden===false && document.querySelector('#messages').textContent.includes('助手：finished') && document.querySelector('#runs').textContent.includes(${JSON.stringify(runID)})`, 160);
+    await waitFor(`performance.timeOrigin!==${start} && document.querySelector('#conversation')?.hidden===false && document.querySelector('#messages').textContent.includes('助手：finished') && document.querySelector('#messages').textContent.includes('先检查 fixture 文件，再给出结果。') && document.querySelector('#messages').textContent.includes('思考过程') && document.querySelector('#execution').textContent.includes('模型思考') && document.querySelector('#runs').textContent.includes(${JSON.stringify(runID)})`, 160);
   } catch {
     const state = await evaluate(`JSON.stringify({posts:${runPosts},time:performance.timeOrigin!==${start},workspace:document.querySelector('#workspace')?.hidden,conversation:document.querySelector('#conversation')?.hidden,selection:document.querySelector('#selection')?.textContent,status:document.querySelector('#stream-status')?.textContent,error:document.querySelector('#conversation-error')?.textContent,messages:document.querySelector('#messages')?.textContent,runs:document.querySelector('#runs')?.textContent})`);
     console.error('conversation refresh state '+state);
     throw Error('conversation refresh state '+state);
   }
+  const visible = await evaluate(`document.querySelector('#conversation')?.textContent || ''`);
+  if (visible.includes('sample.txt') || visible.includes('fixture output') || visible.includes('arguments')) throw Error('private tool details leaked');
   if (runPosts !== 1) throw Error('refresh resubmitted run');
 }
 async function checkCreate() {

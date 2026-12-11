@@ -98,7 +98,7 @@ Last-Event-ID 必须与请求 sid 一致；存在时优先于 after_seq，但两
 
 PublicEvent 仅含 seq、ts、run_id、type、data。原始 Event.Data 不得直接序列化；schema 中所有公开对象默认拒绝额外字段。只公开：用户正文、action 正文和受控工具调用元信息、工具结果状态/分类、受控 assistant/error、轮次进度与确认后的 session/end 投影。
 
-`session/start`、system/prompt、policy/decision、context/compacted、thinking 正文默认过滤。工具 name 从 Web 注册白名单映射（read_file/grep/glob）；未知名称展示 unknown，不透传不受控名字。工具调用仅 call_id/name/requested，requested 不表示已执行。tool/result 默认不展示 output、duration_ms、原始参数或内部错误文本；`artifact:<runID>/<name>` 引用本身不授予下载权限。
+`session/start`、system/prompt、policy/decision、context/compacted 过滤。当前用户已授权的私有会话可以投影 `assistant/message` 的 thinking 正文，字段严格限制为 phase/content，且不包含 usage 或工具调用。工具 name 从 Web 注册白名单映射（read_file/grep/glob）；未知名称展示 unknown，不透传不受控名字。工具调用仅 call_id/name/requested，requested 不表示已执行。tool/result 默认不展示 output、duration_ms、原始参数或内部错误文本；`artifact:<runID>/<name>` 引用本身不授予下载权限。
 
 **取回附件：** `GET /api/v1/runs/{rid}/artifacts/{name}`。名称仅限 `output_000001.txt` 至 `output_000032.txt`。每次按当前身份检查任务已领取且处于合法终态，再比对会话固定的语料版本、摘要与当前授权。仅返回已登记、封存且未过期的输出；无记录、未领取、未封存、过期或撤权返回 404，授权快照不匹配返回 409。已登记文件与磁盘证据不符不是普通 404，应停止接入并保留现场。
 

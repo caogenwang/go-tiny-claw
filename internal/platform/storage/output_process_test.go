@@ -89,8 +89,13 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if req.Messages[len(req.Messages)-1].Role == "tool" {
+		last := req.Messages[len(req.Messages)-1]
+		if last.Role == "tool" {
 			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"finished"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+			return
+		}
+		if last.Role == "user" {
+			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"先检查 fixture 文件，再给出结果。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
 			return
 		}
 		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"sample.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
@@ -108,6 +113,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := cfg["runtime"].(map[string]any)
+	runtime["thinking"] = true
 	model := runtime["model"].(map[string]any)
 	model["base_url"], model["bounds_verified"], model["name"] = mock.URL+"/v1", true, "fixture-model"
 	delete(model, "api_key_file")
@@ -227,7 +233,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			seenTool = true
 		}
 	}
-	if !seenTool || !bytes.Contains(page, []byte(`"finished"`)) || bytes.Contains(page, []byte("sample.txt")) || bytes.Contains(page, []byte("fixture output")) || bytes.Contains(page, []byte(`"arguments"`)) {
+	if !seenTool || !bytes.Contains(page, []byte(`"finished"`)) || !bytes.Contains(page, []byte(`"先检查 fixture 文件，再给出结果。"`)) || !bytes.Contains(page, []byte(`"phase":"thinking"`)) || bytes.Contains(page, []byte("sample.txt")) || bytes.Contains(page, []byte("fixture output")) || bytes.Contains(page, []byte(`"arguments"`)) {
 		t.Fatal("unsafe or incomplete history projection")
 	}
 	app.request(t, "GET", history+"?after_seq=9223372036854775807", "", 400)
