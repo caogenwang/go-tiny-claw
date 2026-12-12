@@ -241,32 +241,31 @@ function mergePublicEvent(event) {
   if (greaterDecimal(event.seq, current)) historyAfterSeq = event.seq;
   if (greaterDecimal(event.seq, historyHighWaterSeq)) historyHighWaterSeq = event.seq;
 }
-function publicMessage(event) {
+function chatMessage(event) {
   const data = event.data || {};
-  switch (event.type) {
-    case 'user/message': return typeof data.content === 'string' && data.content ? `你：${data.content}` : null;
-    case 'assistant/message': {
-      if (data.phase === 'thinking') return typeof data.content === 'string' && data.content ? `思考：${data.content}` : null;
-      const lines = [];
-      if (typeof data.content === 'string' && data.content) lines.push(`助手：${data.content}`);
-      if (Array.isArray(data.tool_calls)) {
-        for (const call of data.tool_calls) if (call && typeof call.name === 'string' && typeof call.status === 'string') lines.push(`工具调用：${call.name}（${call.status === 'requested' ? '已请求' : '已完成'}）`);
-      }
-      return lines.length ? lines.join('\n') : null;
-    }
-    case 'tool/result': {
-      if (typeof data.name !== 'string' || typeof data.status !== 'string') return null;
-      return data.status === 'failed' ? `工具 ${data.name} 执行失败` : `工具 ${data.name} 已完成`;
-    }
-    case 'assistant/error': return '助手：模型调用失败';
-    case 'turn/start': return typeof data.turn === 'number' ? `第 ${data.turn} 轮开始` : null;
-    case 'turn/end': return typeof data.turn === 'number' ? `第 ${data.turn} 轮结束` : null;
-    case 'session/end': {
-      const status = typeof data.status === 'string' ? safeReason(data.reason) || data.status : '';
-      return status ? `任务结束：${status}` : '任务结束';
-    }
-    default: return null;
+  let role, content, className;
+  if (event.type === 'user/message') {
+    role = '你';
+    content = data.content;
+    className = 'user-message';
+  } else if (event.type === 'assistant/message' && data.phase === 'action') {
+    role = '大模型';
+    content = data.content;
+    className = 'assistant-message';
+  } else if (event.type === 'assistant/error') {
+    role = '大模型';
+    content = '模型调用失败';
+    className = 'assistant-message error-message';
+  } else {
+    return null;
   }
+  if (typeof content !== 'string' || !content) return null;
+  const item = document.createElement('li');
+  item.className = `message-item chat-message ${className}`;
+  item.dataset.seq = event.seq;
+  appendText(item, role, 'message-heading');
+  appendText(item, content, 'message-body');
+  return item;
 }
 function appendText(parent, text, className = '') {
   const node = document.createElement('div');
@@ -275,27 +274,13 @@ function appendText(parent, text, className = '') {
   parent.append(node);
   return node;
 }
-function thinkingMessage(event) {
-  const details = document.createElement('details'); details.className = 'message-item thinking-message';
-  details.dataset.seq = event.seq;
-  const summary = document.createElement('summary'); summary.textContent = '思考过程'; details.append(summary);
-  appendText(details, event.data.content, 'message-body');
-  return details;
-}
 function renderMessages() {
   const list = el('messages'); list.replaceChildren();
   const events = [...historyEvents.values()].sort((a, b) => decimal(a.seq) < decimal(b.seq) ? -1 : 1);
   let rendered = 0;
   for (const event of events) {
-    let item;
-    if (event.type === 'assistant/message' && event.data.phase === 'thinking' && event.data.content) {
-      item = thinkingMessage(event);
-    } else {
-      const text = publicMessage(event); if (!text) continue;
-      item = document.createElement('li'); item.dataset.seq = event.seq;
-      item.className = event.type === 'user/message' ? 'message-item user-message' : event.type === 'assistant/message' ? 'message-item assistant-message' : event.type === 'tool/result' ? 'message-item tool-message' : 'message-item status-message';
-      item.textContent = text;
-    }
+    const item = chatMessage(event);
+    if (!item) continue;
     list.append(item); rendered++;
   }
   if (!rendered) list.append(document.createTextNode('当前会话还没有公开消息。'));
@@ -331,12 +316,12 @@ function renderExecution() {
   for (const event of events) {
     const data = event.data || {};
     if (event.type === 'assistant/message' && data.phase === 'thinking' && typeof data.content === 'string') appendExecutionStep(list, '模型思考', data.content, 'thinking-step');
-    else if (event.type === 'turn/start' && typeof data.turn === 'number') appendExecutionStep(list, `第 ${data.turn} 轮开始`, '模型处理中');
+    else if (event.type === 'turn/start' && typeof data.turn === 'number') appendExecutionStep(list, data.turn === 1 ? '开始处理' : '继续处理', '模型处理中');
     else if (event.type === 'assistant/message' && data.phase === 'action') {
       if (typeof data.content === 'string' && data.content) appendExecutionStep(list, '助手已生成回复', data.content, 'success-step');
       if (Array.isArray(data.tool_calls)) for (const call of data.tool_calls) if (call && typeof call.name === 'string') appendExecutionStep(list, `准备调用工具 ${call.name}`, '工具请求已记录', 'tool-step');
     } else if (event.type === 'tool/result' && typeof data.name === 'string') appendExecutionStep(list, data.status === 'failed' ? `工具 ${data.name} 执行失败` : `工具 ${data.name} 已完成`, data.status === 'failed' ? '工具执行未成功' : '工具结果已记录', data.status === 'failed' ? 'error-step' : 'tool-step');
-    else if (event.type === 'turn/end' && typeof data.turn === 'number') appendExecutionStep(list, data.reason === 'continue' ? `第 ${data.turn} 轮继续` : `第 ${data.turn} 轮结束`);
+    else if (event.type === 'turn/end' && typeof data.turn === 'number') appendExecutionStep(list, data.reason === 'continue' ? '继续处理' : '处理完成');
     else if (event.type === 'session/end') appendExecutionStep(list, '任务结束', safeReason(data.reason) || data.status || '', run?.status === 'failed' ? 'error-step' : 'success-step');
   }
 }

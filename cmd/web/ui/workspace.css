@@ -114,15 +114,13 @@ textarea::placeholder, input::placeholder { color: var(--faint); }
 .step-detail { min-width: 0; max-width: 100%; max-height: 22rem; margin-top: 3px; overflow: auto; color: var(--muted); white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; }
 .thinking-content { max-width: 100%; max-height: 22rem; overflow: auto; color: #d9c8f5; font-size: 13px; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; }
 .thinking-toggle { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: #d9c8f5; text-align: left; font-weight: 700; }
-.messages-list { display: grid; gap: 12px; min-width: 0; margin: 14px 0; }
-.message-item { min-width: 0; max-width: 100%; padding: 13px 15px; border: 1px solid var(--line-soft); border-radius: 14px; background: #111a2caa; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; writing-mode: horizontal-tb; }
-.message-item.user-message { border-color: #5066a866; background: #18265088; }
-.message-item.assistant-message { border-color: #34516a88; }
-.message-item.tool-message, .message-item.status-message { color: var(--muted); font-size: 12px; }
+.messages-list { display: grid; gap: 14px; min-width: 0; margin: 14px 0; }
+.message-item { min-width: 0; max-width: min(78%, 760px); padding: 11px 14px; border: 1px solid var(--line-soft); border-radius: 16px; background: #111a2caa; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; writing-mode: horizontal-tb; }
+.message-item.user-message { justify-self: end; border-color: #5066a866; border-bottom-right-radius: 5px; background: #182650dd; }
+.message-item.assistant-message { justify-self: start; border-color: #34516a88; border-bottom-left-radius: 5px; background: #111a2cdd; }
+.message-item.error-message { border-color: #8a5360; background: #321c2a; }
 .message-heading { display: block; margin-bottom: 5px; color: var(--accent-bright); font-size: 11px; font-weight: 800; letter-spacing: .06em; }
-.thinking-message { border-color: #8064aa66; background: #29203d88; }
-.thinking-message summary { cursor: pointer; color: var(--thinking); font-weight: 700; }
-.thinking-message .message-body { margin-top: 8px; color: #d9c8f5; }
+.message-body { min-width: 0; color: var(--text); }
 .runs-list { display: grid; gap: 8px; margin: 14px 0; }
 .runs-list > li { padding: 12px; border: 1px solid var(--line-soft); border-radius: 12px; background: #111a2caa; }
 .runs-list strong { color: #dce6f8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
