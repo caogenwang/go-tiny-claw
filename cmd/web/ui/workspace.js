@@ -473,11 +473,18 @@ async function deleteSession(id) {
   try {
     await api(`/api/v1/sessions/${id}`, 'DELETE', undefined, {'X-CSRF-Token':csrf});
     pendingRuns.delete(id);
+    sessionPage.delete(id);
     if (current) {
       resetWorkspace();
       rememberSession('');
     }
-    await readSessionPage(currentPageCursor);
+    renderSessionNav();
+    try {
+      await readSessionPage(currentPageCursor);
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) throw error;
+      return '会话已删除，但未能刷新列表，请刷新会话列表。';
+    }
     return '空工作区已删除。';
   } catch (error) {
     if (current && selectedSessionID === id) connectStream(workspaceGeneration);
@@ -544,7 +551,12 @@ async function cancelRun(id) {
 function renderConversation() {
   const active = !!selectedSession;
   el('conversation').hidden = !active;
-  if (!active) return;
+  if (!active) {
+    el('messages').replaceChildren();
+    el('execution-steps').replaceChildren();
+    el('runs').replaceChildren();
+    return;
+  }
   const source = selectedSession.corpus ? `${selectedSession.corpus.name} · ${selectedSession.corpus.version}` : '空工作区';
   el('conversation-session').textContent = `${selectedSession.id} · ${source}${selectedSession.recovery_required ? ' · 中断待处理' : ''}`;
   el('stream-status').textContent = streamStatus;

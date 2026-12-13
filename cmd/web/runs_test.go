@@ -166,6 +166,7 @@ func TestRunErrorsMapToContractWithoutLeakingCauses(t *testing.T) {
 	}{
 		{workspace.ErrNotFound, 404, "not_found", ""},
 		{storage.ErrRecoveryRequired, 409, "recovery_required", ""},
+		{storage.ErrDeletionInProgress, 409, "deletion_in_progress", ""},
 		{storage.ErrIdempotencyConflict, 409, "idempotency_conflict", ""},
 		{workspace.ErrCorpusUnavailable, 409, "corpus_unavailable", ""},
 		{storage.ErrQuota, 429, "quota_exceeded", "5"},

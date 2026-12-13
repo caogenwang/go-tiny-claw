@@ -152,6 +152,8 @@ func writeRunError(w http.ResponseWriter, err error) {
 		writeAPIError(w, 409, "recovery_required", "会话已中断，请确认后重开新会话", nil)
 	case errors.Is(err, storage.ErrIdempotencyConflict):
 		writeAPIError(w, 409, "idempotency_conflict", "幂等键已用于不同请求", nil)
+	case errors.Is(err, storage.ErrDeletionInProgress):
+		writeAPIError(w, 409, "deletion_in_progress", "会话删除仍在处理中，请稍后重试", nil)
 	case errors.Is(err, workspace.ErrCorpusUnavailable):
 		writeAPIError(w, 409, "corpus_unavailable", "会话的语料快照当前不可用", nil)
 	case errors.Is(err, storage.ErrQuota):

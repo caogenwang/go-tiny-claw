@@ -125,7 +125,7 @@ func TestWebOpenAPIStructure(t *testing.T) {
 		t.Fatal("all operations must inherit verified session authentication")
 	}
 	operations := contractOperations(t, root)
-	want := []string{"cancelRun", "createSession", "downloadRunOutput", "getRun", "listCorpora", "listEvents", "listRuns", "listSessions", "streamSession", "submitRun"}
+	want := []string{"cancelRun", "createSession", "deleteEmptySession", "downloadRunOutput", "getRun", "listCorpora", "listEvents", "listRuns", "listSessions", "streamSession", "submitRun"}
 	var got []string
 	for id, operation := range operations {
 		got = append(got, id)
@@ -138,12 +138,12 @@ func TestWebOpenAPIStructure(t *testing.T) {
 		if _, overrides := operation["security"]; overrides {
 			t.Errorf("%s must not override global authentication", id)
 		}
-		if id == "createSession" || id == "submitRun" || id == "cancelRun" {
+		if id == "createSession" || id == "submitRun" || id == "cancelRun" || id == "deleteEmptySession" {
 			parameters := contractArray(t, operation["parameters"])
 			if !hasContractParameter(t, root, parameters, "X-CSRF-Token") {
 				t.Errorf("%s missing required CSRF", id)
 			}
-			if id != "cancelRun" && !hasContractParameter(t, root, parameters, "Idempotency-Key") {
+			if (id == "createSession" || id == "submitRun") && !hasContractParameter(t, root, parameters, "Idempotency-Key") {
 				t.Errorf("%s missing idempotency key", id)
 			}
 		}
@@ -159,7 +159,7 @@ func contractOperations(t *testing.T, root map[string]any) map[string]map[string
 	operations := make(map[string]map[string]any)
 	for path, value := range contractObject(t, root["paths"]) {
 		item := contractObject(t, value)
-		for _, method := range []string{"get", "post"} {
+		for _, method := range []string{"get", "post", "delete"} {
 			if value, exists := item[method]; exists {
 				operation := contractObject(t, value)
 				id, ok := operation["operationId"].(string)

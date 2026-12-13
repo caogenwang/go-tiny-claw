@@ -74,6 +74,22 @@
         }
       }
     },
+    "/api/v1/sessions/{sid}": {
+      "parameters": [{"$ref": "#/components/parameters/SessionID"}],
+      "delete": {
+        "operationId": "deleteEmptySession", "summary": "删除当前用户严格为空的私有工作区",
+        "description": "仅允许当前认证主体删除自己的严格空工作区。服务端必须再次验证租户、用户、journal、语料字段、恢复状态、初始化事件和任务记录。请求不接受请求体、tenant_id 或 user_id 字段。删除使用持久化删除意图和文件系统/数据库两阶段收尾；收尾不确定时保留证据并返回 503。",
+        "parameters": [{"$ref": "#/components/parameters/CSRF"}],
+        "responses": {
+          "204": {"description": "工作区、删除意图、历史和相关任务接受记录已完成清理"},
+          "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/CSRFRejected"}, "404": {"$ref": "#/components/responses/NotFound"},
+          "405": {"$ref": "#/components/responses/MethodNotAllowed"}, "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimited"}, "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
     "/api/v1/sessions/{sid}/runs": {
       "parameters": [{"$ref": "#/components/parameters/SessionID"}],
       "get": {
@@ -182,7 +198,7 @@
     "parameters": {
       "SessionID": {"name": "sid", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/SessionID"}},
       "RunID": {"name": "rid", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/RunID"}},
-      "CSRF": {"name": "X-CSRF-Token", "in": "header", "required": true, "description": "与认证会话绑定的同步 token，由同源认证 bootstrap 提供；POST 同时校验 Origin。示例中不含真实 token。", "schema": {"type": "string", "minLength": 16, "maxLength": 256}},
+      "CSRF": {"name": "X-CSRF-Token", "in": "header", "required": true, "description": "与认证会话绑定的同步 token，由同源认证 bootstrap 提供；POST 和 DELETE 同时校验 Origin。示例中不含真实 token。", "schema": {"type": "string", "minLength": 16, "maxLength": 256}},
       "IdempotencyKey": {"name": "Idempotency-Key", "in": "header", "required": true, "description": "客户端生成的随机键；语义见 x-idempotency。不是凭证。", "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{16,128}$"}},
       "PageCursor": {"name": "cursor", "in": "query", "required": false, "description": "服务端签名的不透明 keyset 游标；绑定身份、操作、资源与首屏创建高水位。不得自行拼接；格式/范围/身份错误返回 400 invalid_cursor，过期返回 cursor_expired。", "schema": {"type": "string", "minLength": 1, "maxLength": 512}},
       "PageLimit": {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
@@ -200,7 +216,7 @@
       "CSRFRejected": {"description": "403 csrf_rejected；缺失/失效 CSRF 或 Origin 不匹配", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "NotFound": {"description": "404 not_found；不存在和无权访问返回相同受控提示", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}, "example": {"error": {"code": "not_found", "message": "资源不存在或不可访问", "request_id": "req_demo0001"}}}}},
       "MethodNotAllowed": {"description": "405 method_not_allowed；已鉴权请求不支持的方法", "headers": {"Allow": {"$ref": "#/components/headers/Allow"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
-      "Conflict": {"description": "409 recovery_required / idempotency_conflict / idempotency_in_progress / restart_not_interrupted / corpus_unavailable；重开不确定性未确认属于 400", "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}, "example": {"error": {"code": "recovery_required", "message": "会话已中断，请确认后重开新会话", "request_id": "req_demo0002"}}}}},
+      "Conflict": {"description": "409 recovery_required / idempotency_conflict / idempotency_in_progress / restart_not_interrupted / corpus_unavailable / session_busy / session_not_empty / deletion_in_progress；删除中的会话拒绝新任务，严格非空会话不能删除", "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}, "example": {"error": {"code": "recovery_required", "message": "会话已中断，请确认后重开新会话", "request_id": "req_demo0002"}}}}},
       "TooLarge": {"description": "413 request_too_large；所有 POST 请求体上限 65536 字节，拒绝压缩请求体", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "UnsupportedMediaType": {"description": "415 unsupported_media_type；有请求体必须 application/json 且 UTF-8，Content-Encoding 仅允许 identity", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "RateLimited": {"description": "429 quota_exceeded；用户/租户/SSE/磁盘额度不足，不持久接收任务", "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
@@ -290,7 +306,7 @@
       "EventPage": {"type": "object", "additionalProperties": false, "required": ["items", "next_seq", "high_water_seq", "has_more"], "properties": {"items": {"type": "array", "maxItems": 500, "items": {"$ref": "#/components/schemas/PublicEvent"}}, "next_seq": {"$ref": "#/components/schemas/Seq"}, "high_water_seq": {"$ref": "#/components/schemas/Seq"}, "has_more": {"type": "boolean"}}},
       "Checkpoint": {"type": "object", "additionalProperties": false, "required": ["next_seq"], "properties": {"next_seq": {"$ref": "#/components/schemas/Seq"}}},
       "RunSync": {"type": "object", "additionalProperties": false, "required": ["session_id", "refresh_runs"], "properties": {"session_id": {"$ref": "#/components/schemas/SessionID"}, "refresh_runs": {"const": true}}},
-      "ErrorCode": {"type": "string", "enum": ["invalid_request", "invalid_cursor", "cursor_out_of_range", "cursor_expired", "unauthenticated", "csrf_rejected", "not_found", "method_not_allowed", "recovery_required", "idempotency_conflict", "idempotency_in_progress", "restart_not_interrupted", "corpus_unavailable", "request_too_large", "unsupported_media_type", "quota_exceeded", "internal_error", "service_unavailable"]},
+      "ErrorCode": {"type": "string", "enum": ["invalid_request", "invalid_cursor", "cursor_out_of_range", "cursor_expired", "unauthenticated", "csrf_rejected", "not_found", "method_not_allowed", "recovery_required", "idempotency_conflict", "idempotency_in_progress", "deletion_in_progress", "session_busy", "session_not_empty", "restart_not_interrupted", "corpus_unavailable", "request_too_large", "unsupported_media_type", "quota_exceeded", "internal_error", "service_unavailable"]},
       "ErrorEnvelope": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"type": "object", "additionalProperties": false, "required": ["code", "message", "request_id"], "properties": {"code": {"$ref": "#/components/schemas/ErrorCode"}, "message": {"type": "string", "minLength": 1, "maxLength": 300}, "request_id": {"type": "string", "pattern": "^req_[A-Za-z0-9_-]{8,64}$"}}}}}
     }
   }

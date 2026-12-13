@@ -203,9 +203,10 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	paged := r.Method == http.MethodGet && (len(path) == 1 || sid != "" && path[2] == "runs")
-	stream := sid != "" && path[2] == "stream"
-	events := sid != "" && path[2] == "events"
+	sessionChild := len(path) == 3 && sid != ""
+	paged := r.Method == http.MethodGet && (len(path) == 1 || sessionChild && path[2] == "runs")
+	stream := sessionChild && path[2] == "stream"
+	events := sessionChild && path[2] == "events"
 	if !validatePlatformQuery(w, r, sid, stream, events, paged) {
 		return
 	}

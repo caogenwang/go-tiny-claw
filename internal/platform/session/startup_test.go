@@ -39,6 +39,196 @@ func TestWorkspaceStartupManagerBoundsAllStateEntries(t *testing.T) {
 	}
 }
 
+func TestRemoveCommittedUsesDiskJournalAndRemovesOnlyEmptyOwnedWorkspace(t *testing.T) {
+	for _, mode := range []string{"normal", "missing_container", "missing_journal", "unknown_file", "unknown_nested"} {
+		t.Run(mode, func(t *testing.T) {
+			roots := testRoots(t)
+			catalog, _ := NewCatalog(nil)
+			m, err := NewManager(roots, catalog, DefaultLimits())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Join()
+			w, err := m.Prepare(context.Background(), ownerA, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Confirm(w.Journal.ID); err != nil {
+				t.Fatal(err)
+			}
+			journalPath := filepath.Join(roots.State, m.journalName(w.Journal.ID))
+			container := m.container(w.Journal.ID)
+			switch mode {
+			case "missing_container":
+				if err := os.Remove(filepath.Join(container, "files")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(container, ".owner")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(container); err != nil {
+					t.Fatal(err)
+				}
+			case "missing_journal":
+				if err := os.Remove(journalPath); err != nil {
+					t.Fatal(err)
+				}
+			case "unknown_file":
+				if err := os.WriteFile(filepath.Join(container, "unexpected"), []byte("retain me"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "unknown_nested":
+				if err := os.WriteFile(filepath.Join(container, "files", "unexpected"), []byte("retain me"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = m.RemoveCommitted(context.Background(), w.Journal)
+			if mode == "unknown_file" || mode == "unknown_nested" {
+				if !errors.Is(err, ErrReconcile) {
+					t.Fatalf("unknown content accepted: %v", err)
+				}
+				if _, statErr := os.Lstat(container); statErr != nil {
+					t.Fatal("workspace with unknown content was removed")
+				}
+				if _, statErr := os.Lstat(journalPath); statErr != nil {
+					t.Fatal("journal evidence was removed")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, statErr := os.Lstat(container); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("workspace remains after removal: %v", statErr)
+			}
+			if _, statErr := os.Lstat(journalPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("journal remains after removal: %v", statErr)
+			}
+			if _, ok := m.journals[w.Journal.ID]; ok {
+				t.Fatal("removed workspace remains in cache")
+			}
+		})
+	}
+}
+
+func TestRemoveCommittedRejectsCachedDriftWhenArtifactsAreAlreadyGone(t *testing.T) {
+	roots := testRoots(t)
+	catalog, _ := NewCatalog(nil)
+	m, err := NewManager(roots, catalog, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Join()
+	w, err := m.Prepare(context.Background(), ownerA, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Confirm(w.Journal.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(roots.State, m.journalName(w.Journal.ID))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(m.container(w.Journal.ID), "files")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(m.container(w.Journal.ID), ".owner")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(m.container(w.Journal.ID)); err != nil {
+		t.Fatal(err)
+	}
+	requested := w.Journal
+	requested.Owner = ownerB
+	if err := m.RemoveCommitted(context.Background(), requested); !errors.Is(err, ErrReconcile) {
+		t.Fatalf("cached drift was accepted after both artifacts disappeared: %v", err)
+	}
+	if _, ok := m.journals[w.Journal.ID]; !ok {
+		t.Fatal("cached journal was discarded after uncertain request")
+	}
+}
+
+func TestRemoveCommittedRecoversAcrossManagerRestart(t *testing.T) {
+	roots := testRoots(t)
+	catalog, _ := NewCatalog(nil)
+	first, err := NewManager(roots, catalog, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := first.Prepare(context.Background(), ownerA, "")
+	if err != nil {
+		first.Join()
+		t.Fatal(err)
+	}
+	if err := first.Confirm(w.Journal.ID); err != nil {
+		first.Join()
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(roots.State, first.journalName(w.Journal.ID))
+	if err := os.Remove(journalPath); err != nil {
+		first.Join()
+		t.Fatal(err)
+	}
+	if err := first.Join(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := NewManager(roots, catalog, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Join()
+	if err := second.RemoveCommitted(context.Background(), w.Journal); err != nil {
+		t.Fatalf("restart did not recover journal-before-container crash window: %v", err)
+	}
+	if _, err := os.Lstat(second.container(w.Journal.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspace remains after restart recovery: %v", err)
+	}
+}
+
+func TestRemoveCommittedRejectsDiskJournalDrift(t *testing.T) {
+	roots := testRoots(t)
+	catalog, _ := NewCatalog(nil)
+	m, err := NewManager(roots, catalog, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Join()
+	w, err := m.Prepare(context.Background(), ownerA, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Confirm(w.Journal.ID); err != nil {
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(roots.State, m.journalName(w.Journal.ID))
+	var disk Journal
+	raw, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatal(err)
+	}
+	disk.Token = "drifted-token-that-is-not-authorized-by-cache"
+	drifted, err := json.Marshal(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, drifted, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveCommitted(context.Background(), w.Journal); !errors.Is(err, ErrReconcile) {
+		t.Fatalf("disk journal drift accepted: %v", err)
+	}
+	if _, err := os.Lstat(m.container(w.Journal.ID)); err != nil {
+		t.Fatal("workspace evidence was removed after journal drift")
+	}
+	if _, err := os.Lstat(journalPath); err != nil {
+		t.Fatal("drifted journal evidence was removed")
+	}
+}
+
 func TestWorkspaceStartupConfirmsOnlyCompleteCommittedInventory(t *testing.T) {
 	roots := testRoots(t)
 	catalog, _ := NewCatalog(nil)

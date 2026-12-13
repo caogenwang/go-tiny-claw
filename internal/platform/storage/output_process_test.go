@@ -152,6 +152,14 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 				t.Fatalf("browser conversation: %v: %s", err, out)
 			}
 		})
+		t.Run("browser_delete_workspace", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "node", "testdata/workspace-browser.mjs", chrome, t.TempDir(), app.origin, filepath.Join(roots.State, "local-login.json"), "delete")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("browser delete: %v: %s", err, out)
+			}
+		})
 		t.Run("browser_session_pages", func(t *testing.T) {
 			// Seed this subtest independently of the browser-create scenario.
 			app.login(t, roots.State, 0)

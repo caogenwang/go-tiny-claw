@@ -215,6 +215,9 @@ func (p *webPlatform) deleteEmptySession(w http.ResponseWriter, r *http.Request,
 
 func writeDeleteError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errCreationRetained), errors.Is(err, workspace.ErrReconcile):
+		w.Header().Set("Retry-After", "1")
+		writeAPIError(w, http.StatusServiceUnavailable, "service_unavailable", "删除状态尚未确认，请稍后重试", err)
 	case errors.Is(err, workspace.ErrNotFound):
 		writeAPIError(w, http.StatusNotFound, "not_found", "资源不存在或不可访问", nil)
 	case errors.Is(err, storage.ErrSessionBusy):
@@ -223,9 +226,6 @@ func writeDeleteError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusConflict, "session_not_empty", "只有未使用的空工作区可以删除", nil)
 	case errors.Is(err, storage.ErrDeletionInProgress):
 		writeAPIError(w, http.StatusConflict, "deletion_in_progress", "会话删除仍在处理中，请稍后重试", nil)
-	case errors.Is(err, errCreationRetained), errors.Is(err, workspace.ErrReconcile):
-		w.Header().Set("Retry-After", "1")
-		writeAPIError(w, http.StatusServiceUnavailable, "service_unavailable", "删除状态尚未确认，请稍后重试", err)
 	default:
 		w.Header().Set("Retry-After", "1")
 		writeAPIError(w, http.StatusServiceUnavailable, "service_unavailable", "删除操作暂不可用，请稍后重试", err)

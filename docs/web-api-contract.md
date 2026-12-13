@@ -22,7 +22,7 @@
 
 所有 v1 API 都需可信身份 `(tenant_id, user_id)`。同源认证适配器签发不透明 `claw_web_session` Cookie（HttpOnly、SameSite=Strict，生产 Secure），身份和有效期由服务端验证，不能相信 `X-User-ID` / `X-Tenant-ID` 等自报头。认证 bootstrap 同时向页面提供绑定会话的 CSRF token；外部认证/登录过程不属于 Agent API，步骤 3 必须接入，不允许为了跑通而默认为管理员。
 
-每个 POST 校验 `Origin` 和 `X-CSRF-Token`，包括取消；不开放跨域 CORS。缺失/失效身份返回 401；认证后的资源越权与不存在同为 404。CSRF/Origin 失败返回 403，不能用 403 表示资源 ownership。SSE 只用同源 Cookie，不在 URL 放长期 token。生产必须 HTTPS；开发身份只在显式本地模式中允许且不能开启远端监听。
+每个 POST 和 DELETE 均校验 `Origin` 和 `X-CSRF-Token`，包括取消；不开放跨域 CORS。缺失/失效身份返回 401；认证后的资源越权与不存在同为 404。CSRF/Origin 失败返回 403，不能用 403 表示资源 ownership。SSE 只用同源 Cookie，不在 URL 放长期 token。生产必须 HTTPS；开发身份只在显式本地模式中允许且不能开启远端监听。
 
 授权先于资源读取、幂等响应重放和订阅。列表只列本人/本租户的资源；同一用户的不同会话工作区也相互隔离。错误固定为 `{error:{code,message,request_id}}`，内部路径、SQL、Provider 原始错误、栈和凭证仅留在受控服务端日志，通过 request_id 关联。
 
@@ -35,6 +35,14 @@
 创建工作区使用服务端随机 ID，实体复制，无共享硬链接或符号链接；复制入口拒绝源快照中的平台会话/trace、环境凭证文件与未审核内容，限制文件数、大小和总磁盘额度。只有本次管理器新建的目录可在失败时清理，不删除已有用户目录。创建成功必须同时具备已登记的私有工作区、来源版本、初始化 `session/start` 与幂等成功结果，再返回 201。文件系统与数据库不能单事务提交：使用持久创建记录/本次所有权标记完成补偿，步骤 3/4 必须验证崩溃窗口，不能声称跨介质原子事务。
 
 corpora、workspaces、state 使用分离目录。Web read 放行前额外拒绝规范化后的 `.claw/sessions`、`.claw/traces` 及子路径，覆盖 `./`、`..`、别名、分量边界、符号链接和跨会话；数据库替代 JSONL 后也保留规则。目录隔离不等于 OS 强沙盒，CLI 策略不随之收紧。
+
+### 删除从未使用的空工作区
+
+`DELETE /api/v1/sessions/{sid}` 使用同源登录 Cookie 和 `X-CSRF-Token`，请求体必须为空。租户、用户取自服务端认证主体。跨用户、跨租户和不存在的会话均返回 `404 not_found`。
+
+数据库按 `web_queue_guard → web_sessions` 的顺序加锁，与任务接收串行。活动任务返回 `409 session_busy`。有语料来源、恢复阻断、终态任务或额外事件的会话返回 `409 session_not_empty`。只有三个语料字段均为空、无需恢复、从未有过任务、且 `head_seq=1` 与唯一的 `session/start` 初始化事件一致时，才能持久化删除意图。意图生效后，新任务和并发删除返回 `409 deletion_in_progress`。
+
+服务端核对本地工作区所有权和空目录，清理文件系统，再用数据库事务移除初始化事件、创建记录、删除意图和会话。两阶段均确认后返回 `204` 空响应。收尾失败返回 `503 service_unavailable`，保留已有证据并停止接入。启动时在普通工作区盘点前处理未完成的删除。响应丢失时先刷新本人会话列表。
 
 ### 明确重开
 

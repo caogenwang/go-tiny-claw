@@ -12,15 +12,20 @@ const child = spawn(chrome, ['--headless', '--remote-debugging-pipe', `--user-da
   '--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync',
   '--disable-extensions','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','about:blank'], {stdio:['ignore','ignore','ignore','pipe','pipe']});
 const exited = once(child, 'exit');
-let buffer = '', serial = 0, sessionId, stage = 'start', creates = 0, runPosts = 0;
+let buffer = '', serial = 0, sessionId, stage = 'start', creates = 0, runPosts = 0, deletePosts = 0;
 const pending = new Map();
 child.stdio[4].setEncoding('utf8').on('data', chunk => {
   buffer += chunk; let i;
   while ((i = buffer.indexOf('\0')) >= 0) {
     const m = JSON.parse(buffer.slice(0, i)); buffer = buffer.slice(i+1);
-    if (m.method === 'Network.requestWillBeSent' && m.params.request.method === 'POST') {
-      if (m.params.request.url === origin+'/api/v1/sessions') creates++;
-      if (/\/api\/v1\/sessions\/s_[A-Za-z0-9_-]+\/runs$/.test(new URL(m.params.request.url).pathname)) runPosts++;
+    if (m.method === 'Network.requestWillBeSent') {
+      const request = m.params.request;
+      const pathname = new URL(request.url).pathname;
+      if (request.method === 'POST') {
+        if (request.url === origin+'/api/v1/sessions') creates++;
+        if (/\/api\/v1\/sessions\/s_[A-Za-z0-9_-]+\/runs$/.test(pathname)) runPosts++;
+      }
+      if (request.method === 'DELETE' && /\/api\/v1\/sessions\/s_[A-Za-z0-9_-]+$/.test(pathname)) deletePosts++;
     }
     const waiter = pending.get(m.id); if (!waiter) continue;
     pending.delete(m.id); clearTimeout(waiter.timer);
@@ -91,6 +96,49 @@ async function checkConversation() {
   if (visible.includes('sample.txt') || visible.includes('fixture output') || visible.includes('arguments')) throw Error('private tool details leaked');
   if (runPosts !== 1) throw Error('refresh resubmitted run');
 }
+async function createEmptySession() {
+  await evaluate(`document.querySelector('#corpus').value='';document.querySelector('#create-form').requestSubmit()`);
+  await waitFor(`document.querySelector('#created').textContent.includes('s_')`);
+  return await evaluate(`document.querySelector('#created').textContent.match(/s_[A-Za-z0-9_-]+/)?.[0]`);
+}
+async function selectSession(id) {
+  const value = JSON.stringify(id);
+  await evaluate(`document.querySelector('button[data-session-id='+${JSON.stringify(value)}+']')?.click()`);
+  await waitFor(`document.querySelector('#selection').textContent.includes(${value}) && document.querySelector('#conversation')?.hidden===false`);
+}
+async function deleteSession(id) {
+  const value = JSON.stringify(id);
+  await waitFor(`document.querySelector('button[data-delete-session-id='+${JSON.stringify(value)}+']')?.disabled===false`);
+  await evaluate(`document.querySelector('button[data-delete-session-id='+${value}+']').click()`);
+}
+async function checkDelete() {
+  stage='delete login'; await signIn(0);
+  await evaluate(`window.confirm=()=>true;window.__closedStreams=0;const Native=window.EventSource;window.EventSource=function(...args){const source=new Native(...args);const close=source.close.bind(source);source.close=()=>{window.__closedStreams++;return close()};return source};window.EventSource.prototype=Native.prototype`);
+  stage='delete selected empty workspace'; const first=await createEmptySession(); await selectSession(first);
+  await waitFor(`document.querySelector('#stream-status').textContent.includes('连接') || document.querySelector('#stream-status').textContent.includes('已连接')`);
+  await evaluate(`document.querySelector('#messages').textContent='过期消息';document.querySelector('#execution-steps').textContent='过期执行状态'`);
+  stage='delete success'; await deleteSession(first);
+  await waitFor(`!document.querySelector('button[data-delete-session-id='+${JSON.stringify(first)}+']') && document.querySelector('#notice').textContent.includes('空工作区已删除')`);
+  if (!await evaluate(`location.hash==='' && document.querySelector('#messages').textContent==='' && document.querySelector('#execution-steps').textContent==='' && window.__closedStreams>0`)) throw Error('delete did not clear hash, stream, or messages');
+  if (deletePosts!==1) throw Error('successful delete was repeated');
+
+  stage='delete list refresh failure'; const refreshFailure=await createEmptySession();
+  await evaluate(`{const real=window.fetch.bind(window);let failList=false;window.__failSessionList=()=>{failList=true};window.fetch=async(...args)=>{if(failList && typeof args[0]==='string' && args[0].startsWith('/api/v1/sessions?')){failList=false;return new Response('{}',{status:503})}return real(...args)}}`);
+  await evaluate('window.__failSessionList()'); await deleteSession(refreshFailure);
+  await waitFor(`document.querySelector('#notice').textContent.includes('已删除，但未能刷新列表')`);
+  if (!await evaluate(`!document.querySelector('button[data-session-id='+${JSON.stringify(refreshFailure)}+']') && document.querySelector('#notice').textContent.includes('未能刷新列表')`)) throw Error('list refresh failure was not distinct');
+  if (deletePosts!==2) throw Error('refresh-failed delete was repeated');
+
+  stage='delete failure retains workspace'; const failed=await createEmptySession(); await selectSession(failed);
+  await evaluate(`{const real=window.fetch.bind(window);let once=true;window.fetch=async(...args)=>{if(once && args[1]?.method==='DELETE'){once=false;return new Response(JSON.stringify({error:{code:'session_busy'}}),{status:409,headers:{'Content-Type':'application/json'}})}return real(...args)}}`);
+  await evaluate(`{const button=document.querySelector('button[data-delete-session-id='+${JSON.stringify(failed)}+']');button.click();button.click()}`);
+  await waitFor(`document.querySelector('#notice').textContent.includes('会话仍有运行中的任务')`);
+  if (!await evaluate(`document.querySelector('button[data-session-id='+${JSON.stringify(failed)}+']')!==null && document.querySelector('#notice').textContent.includes('会话仍有运行中的任务')`)) throw Error('delete failure did not retain workspace');
+  if (deletePosts!==3) throw Error('delete failure caused duplicate POST');
+  stage='delete retained workspace cleanup'; await deleteSession(failed);
+  await waitFor(`!document.querySelector('button[data-session-id='+${JSON.stringify(failed)}+']') && document.querySelector('#notice').textContent.includes('空工作区已删除')`);
+  if (deletePosts!==4) throw Error('cleanup delete was repeated');
+}
 async function checkCreate() {
   stage='login and catalog'; await signIn(0);
   if (!await evaluate(`document.querySelector('#corpus').options.length===2 && document.querySelector('#corpus').options[1].value==='c_fixture001'`)) throw Error();
@@ -125,6 +173,7 @@ try {
   await cmd('Page.enable'); await cmd('Network.enable'); await cmd('Page.navigate',{url:origin+'/'});
   if (scenario === 'pages') await checkSessionPages();
   else if (scenario === 'conversation') await checkConversation();
+  else if (scenario === 'delete') await checkDelete();
   else await checkCreate();
 } catch {
   console.error('workspace browser check failed at: '+stage);process.exitCode=1;

@@ -9,9 +9,9 @@
 1. 仅接受显式 `-local-dev-auth` 与回环 IP；生产认证适配仍缺失，生产模式拒绝启动。
 2. 读取私有平台配置，必须有 `runtime`。signal/service context 与 HTTP 请求 context 分离。
 3. 取得同一持久本机 permit；配置中的 deployment/machine/state 必须长期固定。不能通过换目录或机器标识绕过旧执行归属。
-4. 应用从私有连接文件打开有界 PostgreSQL pool；只 CheckVersion，不自动迁移、创建 schema/角色或重启数据库。当前含状态读取器的二进制要求 schema v4；已有 v2/v3 需先停旧实例并显式迁移。v3 接入事务通知，v4 为队列和最近终态增加索引，见[任务状态订阅与升级](web-event-replay.md#独立任务状态订阅内部组件)。
+4. 应用从私有连接文件打开有界 PostgreSQL pool；只 CheckVersion，不自动迁移、创建 schema/角色或重启数据库。当前二进制要求 schema v5。升级时先停止旧实例并显式迁移。v5 增加空会话的持久化删除意图。v3 接入事务通知，v4 为队列和最近终态增加索引，见[任务状态订阅与升级](web-event-replay.md#独立任务状态订阅内部组件)。
 5. StartInstance 核对旧机器/锁身份，原子中断已知旧代次；未知归属拒绝。
-6. 构造 Manager；在已登记代次的 permit 下读取有限、完整、同一 DB 快照的会话来源清单，核对 owner/固定 model/seq=1。未接受创建占位直接拒绝，不按年龄接管。
+6. 构造 Manager 并先处理持久化的空会话删除意图。核实归属和工作区证据，完成文件清理及数据库收尾，遇到不一致即停止启动。随后在已登记代次的 permit 下读取有限、完整、同一 DB 快照的会话来源清单，核对 owner/固定 model/seq=1。未接受创建占位直接拒绝，不按年龄接管。
 7. VerifyStartup 对照全部 journal/marker/files 与 DB 清单；拒绝未知目录、缺少 DB 的 journal、未知临时 journal 和来源/路径不匹配。全部证据匹配后才 Confirm 已提交但未确认的工作区。**不调用递归删除 Reconcile，不自动清理占位。**
 8. 打开 TraceAllocator（首次为管理员已准备的空、私有、独立根）。在启动 Worker 前，对已封存且到达保留期限的记录逐个核对数据库终态、owner/session/run 和旧执行绑定；当前 permit 必须与 DB 部署登记一致。只通过 `Prune` 删除已登记的文件和空目录，证据不符则停止启动。随后才构造固定有界 Backend/CallSlots、WithArtifacts Authorizer、PostgresRepository、Executor、Worker。
 9. 最后才初始化本地登录并创建监听；owners 查询使用真实 DB。2026-12-08 起 submitRun/getRun/cancelRun 接到 `durableRuns`，createSession 接到 `durableSessions`（见[中央记录](web-durable-runs.md)）。步骤 6 接通历史、会话任务列表和会话 SSE。步骤 7 首页已可列出授权语料、创建和找回本人会话；会话列表复用已有 owner 分页索引，无新迁移。停接入时关闭共享追赶器以唤醒所有取数请求；等 HTTP handler、共享读者与数据库监听者实际退出后才关闭池。
