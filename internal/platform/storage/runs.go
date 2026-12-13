@@ -149,6 +149,13 @@ func (d *DB) AcceptRun(ctx context.Context, permit *scheduler.Permit, p auth.Pri
 		if err != nil {
 			return err
 		}
+		var deleting bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+d.schema+`.web_session_deletions WHERE session_id=$1 AND tenant_id=$2 AND user_id=$3)`, sid, p.TenantID, p.UserID).Scan(&deleting); err != nil {
+			return err
+		}
+		if deleting {
+			return ErrDeletionInProgress
+		}
 		fingerprint := RunFingerprint(prompt)
 		var stored []byte
 		var expired bool

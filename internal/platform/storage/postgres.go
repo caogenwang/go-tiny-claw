@@ -37,7 +37,10 @@ var migrationThree string
 //go:embed migrations/004.sql
 var migrationFour string
 
-const currentSchemaVersion = 4
+//go:embed migrations/005.sql
+var migrationFive string
+
+const currentSchemaVersion = 5
 
 // Version 1 retains its original checksum. Later checksums cover the complete
 // immutable migration prefix, so altering an older migration is rejected too.
@@ -54,6 +57,9 @@ func migrationChecksum(version int) (string, bool) {
 	}
 	if version >= 4 {
 		source += "\n-- go-tiny-claw migration 4 --\n" + migrationFour
+	}
+	if version >= 5 {
+		source += "\n-- go-tiny-claw migration 5 --\n" + migrationFive
 	}
 	sum := sha256.Sum256([]byte(source))
 	return hex.EncodeToString(sum[:]), true
@@ -122,7 +128,7 @@ func (d *DB) Migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	migrations := []string{migrationOne, migrationTwo, migrationThree, migrationFour}
+	migrations := []string{migrationOne, migrationTwo, migrationThree, migrationFour, migrationFive}
 	expand := strings.NewReplacer("{{schema}}", d.schema, "{{replay_channel}}", d.replayChannel())
 	for next := version + 1; next <= currentSchemaVersion; next++ {
 		if _, err = tx.ExecContext(ctx, expand.Replace(migrations[next-1])); err != nil {

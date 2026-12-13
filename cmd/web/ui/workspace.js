@@ -13,6 +13,7 @@ let runsByID = new Map(), runsCursor = null, runsLoading = false;
 let eventSource = null, reconnectTimer = null, reconnectAttempt = 0;
 let streamStatus = '未连接', streamError = '';
 const pendingRuns = new Map();
+const deletingSessions = new Set();
 
 const sessionPattern = /^s_[A-Za-z0-9_-]{8,64}$/;
 const runPattern = /^r_[A-Za-z0-9_-]{8,64}$/;
@@ -63,10 +64,47 @@ function resetWorkspace() {
   pendingRuns.clear();
   renderConversation();
 }
+function renderSessionNav() {
+  const list = el('session-nav-list');
+  if (!list) return;
+  list.replaceChildren();
+  for (const session of sessionPage.values()) {
+    const item = document.createElement('li');
+    item.className = 'session-item';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'session-row';
+    button.dataset.sessionId = session.id;
+    button.setAttribute('aria-current', session.id === selectedSessionID ? 'page' : 'false');
+    const source = session.corpus ? `${session.corpus.name} · ${session.corpus.version}` : '空工作区';
+    appendText(button, source, 'session-row-title');
+    appendText(button, session.id, 'session-row-meta');
+    if (session.recovery_required) appendText(button, '中断待处理', 'session-row-status');
+    item.append(button);
+    if (!session.corpus) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'session-delete';
+      remove.dataset.deleteSessionId = session.id;
+      remove.setAttribute('aria-label', `删除空工作区 ${session.id}`);
+      remove.disabled = deletingSessions.has(session.id);
+      remove.textContent = remove.disabled ? '删除中' : '删除';
+      item.append(remove);
+    }
+    list.append(item);
+  }
+  if (!sessionPage.size) {
+    const empty = document.createElement('li');
+    empty.className = 'session-nav-empty';
+    empty.textContent = '当前没有可见会话';
+    list.append(empty);
+  }
+}
 function resetSessionPage() {
   sessionPage.clear(); currentPageCursor = null; nextSessions = null;
   el('sessions').replaceChildren(new Option('请选择已有会话', ''));
   el('selection').textContent = '';
+  renderSessionNav();
 }
 function display(message = '') {
   el('notice').textContent = message || '';
@@ -146,6 +184,7 @@ async function readSessionPage(cursor = null) {
   if (selectedSessionID && !entries.has(selectedSessionID)) resetWorkspace();
   else if (selectedSessionID) selectedSession = entries.get(selectedSessionID);
   el('sessions').replaceChildren(new Option('请选择已有会话', ''), ...options);
+  renderSessionNav();
   el('selection').textContent = entries.size ? '请选择本页会话。' : nextSessions ? '本页无可见会话，可继续翻页。' : '当前没有可见会话。';
   return '会话列表已更新。';
 }
@@ -416,6 +455,39 @@ function connectStream(generation) {
   });
   source.addEventListener('stream_error', event => handleStreamError(event, generation));
 }
+function deleteErrorMessage(error) {
+  if (error.status === 404 || error.code === 'not_found') return '会话已不存在或不可访问。';
+  if (error.status === 409 && error.code === 'session_busy') return '会话仍有运行中的任务，暂时无法删除。';
+  if (error.status === 409 && error.code === 'session_not_empty') return '只有从未使用的空工作区可以删除。';
+  if (error.status === 503 || error.code === 'service_unavailable') return '删除状态尚未确认，请稍后重试。';
+  return '删除未完成，会话仍保留在列表中。';
+}
+async function deleteSession(id) {
+  const session = sessionPage.get(id);
+  if (!session || session.corpus !== null) return '只有空工作区可以删除。';
+  if (!window.confirm(`确定删除空工作区 ${id} 吗？此操作不可撤销。`)) return '已取消删除。';
+  const current = id === selectedSessionID;
+  deletingSessions.add(id);
+  if (current) closeStream();
+  renderSessionNav();
+  try {
+    await api(`/api/v1/sessions/${id}`, 'DELETE', undefined, {'X-CSRF-Token':csrf});
+    pendingRuns.delete(id);
+    if (current) {
+      resetWorkspace();
+      rememberSession('');
+    }
+    await readSessionPage(currentPageCursor);
+    return '空工作区已删除。';
+  } catch (error) {
+    if (current && selectedSessionID === id) connectStream(workspaceGeneration);
+    if (error.status === 401 || error.status === 403) throw error;
+    return deleteErrorMessage(error);
+  } finally {
+    deletingSessions.delete(id);
+    renderSessionNav();
+  }
+}
 async function selectSession(id) {
   if (!id) { resetWorkspace(); rememberSession(''); return '请选择本页会话。'; }
   if (!sessionPattern.test(id)) return '会话 ID 无效。';
@@ -427,6 +499,7 @@ async function selectSession(id) {
   historyEvents = new Map(); historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false;
   runsByID = new Map(); runsCursor = null; streamError = ''; streamStatus = '加载中';
   el('sessions').value = id;
+  renderSessionNav();
   el('selection').textContent = `当前会话：${selected.id}。${selected.recovery_required ? '该会话已中断，不会自动继续。' : ''}`;
   const generation = workspaceGeneration;
   renderConversation();
@@ -500,6 +573,17 @@ async function action(fn) {
 el('first-sessions').addEventListener('click', () => action(() => readSessionPage()));
 el('next-sessions').addEventListener('click', () => action(() => readSessionPage(nextSessions)));
 el('sessions').addEventListener('change', () => action(() => selectSession(el('sessions').value)));
+el('session-nav-list').addEventListener('click', event => {
+  const remove = event.target.closest('button[data-delete-session-id]');
+  if (remove) {
+    event.preventDefault();
+    event.stopPropagation();
+    action(() => deleteSession(remove.dataset.deleteSessionId));
+    return;
+  }
+  const button = event.target.closest('button[data-session-id]');
+  if (button) action(() => selectSession(button.dataset.sessionId));
+});
 el('load-history').addEventListener('click', () => action(() => loadHistoryPage(workspaceGeneration, true).then(() => '历史已更新。')));
 el('load-runs').addEventListener('click', () => action(() => loadRuns(workspaceGeneration, runsCursor).then(() => '任务列表已更新。')));
 el('runs').addEventListener('click', event => {

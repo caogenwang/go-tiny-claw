@@ -33,6 +33,11 @@ type fixtureCreationStore struct {
 	begins, completes  int
 	releases           int
 	releasedWith       *workspace.Journal
+	deletionJournal    workspace.Journal
+	prepareDeleteErr   error
+	finalizeDeleteErr  error
+	prepareDeletes     int
+	finalizeDeletes    int
 	fingerprint        [32]byte
 	completedRestartID string
 	completedCorpus    *workspace.PublicCorpus
@@ -72,6 +77,14 @@ func (s *fixtureCreationStore) ReleaseCreation(_ context.Context, _ *storage.Cre
 	s.releases++
 	s.releasedWith = j
 	return s.releaseCommitted, s.releaseErr
+}
+func (s *fixtureCreationStore) PrepareSessionDeletion(context.Context, auth.Principal, string) (workspace.Journal, error) {
+	s.prepareDeletes++
+	return s.deletionJournal, s.prepareDeleteErr
+}
+func (s *fixtureCreationStore) FinalizeSessionDeletion(context.Context, auth.Principal, string) error {
+	s.finalizeDeletes++
+	return s.finalizeDeleteErr
 }
 
 type creationFixture struct {
@@ -127,6 +140,46 @@ func (f *creationFixture) workspaceEntries(t *testing.T) (dirs, journals int) {
 		}
 	}
 	return len(entries), journals
+}
+
+func TestDeleteEmptySessionCommitsFilesystemAndDatabase(t *testing.T) {
+	f := newCreationFixture(t)
+	raw, err := f.svc.Create(context.Background(), webOwner, "", "", "fixture_key_123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created storage.SessionDTO
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+	f.store.deletionJournal = *f.store.bound
+	if err := f.svc.DeleteEmpty(context.Background(), webOwner, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if f.store.prepareDeletes != 1 || f.store.finalizeDeletes != 1 || f.faults != 0 {
+		t.Fatalf("delete calls prepare=%d finalize=%d faults=%d", f.store.prepareDeletes, f.store.finalizeDeletes, f.faults)
+	}
+	if dirs, journals := f.workspaceEntries(t); dirs != 0 || journals != 0 {
+		t.Fatalf("workspace evidence remains dirs=%d journals=%d", dirs, journals)
+	}
+}
+
+func TestDeleteEmptySessionRetainsUncertainFilesystemEvidence(t *testing.T) {
+	f := newCreationFixture(t)
+	if _, err := f.svc.Create(context.Background(), webOwner, "", "", "fixture_key_123456789"); err != nil {
+		t.Fatal(err)
+	}
+	f.store.deletionJournal = *f.store.bound
+	changed := f.store.deletionJournal
+	changed.Token = strings.Repeat("x", 43)
+	f.store.deletionJournal = changed
+	err := f.svc.DeleteEmpty(context.Background(), webOwner, f.store.bound.ID)
+	if !errors.Is(err, errCreationRetained) || f.faults != 1 || f.store.finalizeDeletes != 0 {
+		t.Fatal("uncertain deletion was not retained")
+	}
+	if dirs, journals := f.workspaceEntries(t); dirs != 1 || journals != 1 {
+		t.Fatal("uncertain deletion removed filesystem evidence")
+	}
 }
 
 func TestCreateSessionCommitsThenConfirmsWorkspace(t *testing.T) {

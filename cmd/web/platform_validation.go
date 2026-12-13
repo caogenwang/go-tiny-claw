@@ -23,6 +23,15 @@ type platformBody struct {
 // not smuggle host paths/identities into the next adapter or bypass HTTP limits.
 func validatePlatformBody(w http.ResponseWriter, r *http.Request, sid, rid string) (platformBody, bool) {
 	var out platformBody
+	if r.Method == http.MethodDelete {
+		if r.Body != nil && r.Body != http.NoBody {
+			if r.ContentLength != 0 {
+				writeAPIError(w, http.StatusBadRequest, "invalid_request", "删除请求不能包含请求体", nil)
+				return out, false
+			}
+		}
+		return out, true
+	}
 	if r.Method != http.MethodPost {
 		return out, true
 	}

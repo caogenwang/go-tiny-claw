@@ -68,7 +68,7 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 401, "unauthenticated", "请先登录", nil)
 		return
 	}
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost || r.Method == http.MethodDelete {
 		if err := p.auth.CheckMutation(r, identity); err != nil {
 			writeAPIError(w, 403, "csrf_rejected", "请求来源或会话校验失败", nil)
 			return
@@ -113,6 +113,12 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET, POST")
 			writeAPIError(w, 405, "method_not_allowed", "请求方法不支持", nil)
+			return
+		}
+	case len(path) == 2 && path[0] == "sessions":
+		sid, method, runOp = path[1], http.MethodDelete, "delete"
+		if !workspace.ValidSessionID(sid) {
+			writeAPIError(w, 400, "invalid_request", "会话 ID 无效", nil)
 			return
 		}
 	case len(path) == 3 && path[0] == "sessions" && (path[2] == "events" || path[2] == "stream" || path[2] == "runs"):
@@ -227,7 +233,11 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.createSession(w, r, identity.Principal, body)
 		return
 	}
-	if runOp != "" && runOp != "create" && p.runs != nil {
+	if runOp == "delete" && p.sessions != nil {
+		p.deleteEmptySession(w, r, identity.Principal, sid)
+		return
+	}
+	if runOp != "" && runOp != "create" && runOp != "delete" && p.runs != nil {
 		switch runOp {
 		case "submit":
 			p.submitRun(w, r, identity.Principal, sid, body)

@@ -22,6 +22,7 @@ var errCreationRetained = errors.New("session creation evidence retained")
 // run ownership. nil keeps the 503 gate.
 type sessionService interface {
 	Create(ctx context.Context, p auth.Principal, corpusID, restartID, key string) ([]byte, error)
+	DeleteEmpty(ctx context.Context, p auth.Principal, sid string) error
 }
 
 // creationStore is the subset of *storage.DB used by durableSessions.
@@ -32,6 +33,8 @@ type creationStore interface {
 	BindCreation(context.Context, *storage.Creation, workspace.Journal) error
 	CompleteCreation(context.Context, *storage.Creation, *workspace.Workspace, string, *workspace.PublicCorpus, string) ([]byte, error)
 	ReleaseCreation(context.Context, *storage.Creation, *workspace.Journal) ([]byte, error)
+	PrepareSessionDeletion(context.Context, auth.Principal, string) (workspace.Journal, error)
+	FinalizeSessionDeletion(context.Context, auth.Principal, string) error
 }
 
 // creationWorkspaces is the subset of *workspace.Manager used here.
@@ -39,6 +42,7 @@ type creationWorkspaces interface {
 	Prepare(context.Context, auth.Principal, string) (*workspace.Workspace, error)
 	Confirm(string) error
 	ReleaseUncommitted(context.Context, workspace.Journal) error
+	RemoveCommitted(context.Context, workspace.Journal) error
 }
 
 // durableSessions coordinates the filesystem workspace and the PostgreSQL
@@ -67,6 +71,26 @@ func permitCheck(p *scheduler.Permit) func(context.Context) error {
 	return func(ctx context.Context) error {
 		return p.Use(ctx, func(scheduler.Identity) error { return nil })
 	}
+}
+
+func (s *durableSessions) DeleteEmpty(ctx context.Context, p auth.Principal, sid string) error {
+	j, err := s.db.PrepareSessionDeletion(ctx, p, sid)
+	if err != nil {
+		return err
+	}
+	if err := s.workspaces.RemoveCommitted(context.WithoutCancel(ctx), j); err != nil {
+		if s.fault != nil {
+			s.fault()
+		}
+		return errors.Join(errCreationRetained, err)
+	}
+	if err := s.db.FinalizeSessionDeletion(context.WithoutCancel(ctx), p, sid); err != nil {
+		if s.fault != nil {
+			s.fault()
+		}
+		return errors.Join(errCreationRetained, err)
+	}
+	return nil
 }
 
 func (s *durableSessions) Create(ctx context.Context, p auth.Principal, corpusID, restartID, key string) ([]byte, error) {
@@ -179,6 +203,33 @@ func (p *webPlatform) createSession(w http.ResponseWriter, r *http.Request, prin
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusCreated)
 	w.Write(response)
+}
+
+func (p *webPlatform) deleteEmptySession(w http.ResponseWriter, r *http.Request, principal auth.Principal, sid string) {
+	if err := p.sessions.DeleteEmpty(r.Context(), principal, sid); err != nil {
+		writeDeleteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeDeleteError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, workspace.ErrNotFound):
+		writeAPIError(w, http.StatusNotFound, "not_found", "资源不存在或不可访问", nil)
+	case errors.Is(err, storage.ErrSessionBusy):
+		writeAPIError(w, http.StatusConflict, "session_busy", "会话仍有运行中的任务，无法删除", nil)
+	case errors.Is(err, storage.ErrSessionNotEmpty):
+		writeAPIError(w, http.StatusConflict, "session_not_empty", "只有未使用的空工作区可以删除", nil)
+	case errors.Is(err, storage.ErrDeletionInProgress):
+		writeAPIError(w, http.StatusConflict, "deletion_in_progress", "会话删除仍在处理中，请稍后重试", nil)
+	case errors.Is(err, errCreationRetained), errors.Is(err, workspace.ErrReconcile):
+		w.Header().Set("Retry-After", "1")
+		writeAPIError(w, http.StatusServiceUnavailable, "service_unavailable", "删除状态尚未确认，请稍后重试", err)
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeAPIError(w, http.StatusServiceUnavailable, "service_unavailable", "删除操作暂不可用，请稍后重试", err)
+	}
 }
 
 func writeCreateError(w http.ResponseWriter, err error) {

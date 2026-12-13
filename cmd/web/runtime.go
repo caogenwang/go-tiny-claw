@@ -184,6 +184,23 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		return r, err
 	}
 	r.manager, r.workspaces = manager, manager
+	if err := webStartupOperation(serviceCtx, func(op context.Context) error {
+		pending, err := db.PendingSessionDeletions(op)
+		if err != nil {
+			return err
+		}
+		for _, deletion := range pending {
+			if err := manager.RemoveCommitted(op, deletion); err != nil {
+				return err
+			}
+			if err := db.FinalizeSessionDeletion(op, deletion.Owner, deletion.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return r, err
+	}
 	sources, err := db.StartupWorkspaces(serviceCtx, permit, workspace.DefaultLimits().MaxWorkspaces)
 	if err != nil {
 		return r, err

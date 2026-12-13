@@ -77,6 +77,84 @@ func (m *Manager) ReleaseUncommitted(ctx context.Context, j Journal) error {
 	return nil
 }
 
+// RemoveCommitted removes one database-authorized Ready workspace. The database
+// deletion intent stores the pre-Confirm journal, so Ready is deliberately
+// ignored when comparing the filesystem journal. Missing both local artifacts is
+// treated as already cleaned, which lets startup finish a prior interrupted DB
+// finalization safely.
+func (m *Manager) RemoveCommitted(ctx context.Context, requested Journal) error {
+	if m == nil || ctx == nil || !ValidSessionID(requested.ID) || !requested.Owner.Valid() || requested.Manager != m.managerID || len(requested.Token) != 43 {
+		return ErrReconcile
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped.Load() {
+		return ErrBusy
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cached, ok := m.journals[requested.ID]
+	journalPath := filepath.Join(m.roots.State, m.journalName(requested.ID))
+	container := m.container(requested.ID)
+	journalMissing := directoryMissing(journalPath)
+	containerMissing := directoryMissing(container)
+	if journalMissing && containerMissing {
+		delete(m.journals, requested.ID)
+		return nil
+	}
+	if !ok || journalMissing || containerMissing {
+		return ErrReconcile
+	}
+	compareRequested, compareCached := requested, cached
+	compareRequested.Ready, compareCached.Ready = false, false
+	if compareRequested != compareCached || cached.Manager != m.managerID {
+		return ErrReconcile
+	}
+	if err := m.checkMarker(cached); err != nil {
+		return err
+	}
+	entries, err := traceEntries(container, 2)
+	if err != nil || len(entries) != 2 {
+		return ErrReconcile
+	}
+	var filesFound bool
+	for _, entry := range entries {
+		switch entry.Name() {
+		case ".owner":
+		case "files":
+			filesFound = true
+			info, err := entry.Info()
+			if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
+				return ErrReconcile
+			}
+			children, err := traceEntries(filepath.Join(container, "files"), 0)
+			if err != nil || len(children) != 0 {
+				return ErrReconcile
+			}
+		default:
+			return ErrReconcile
+		}
+	}
+	if !filesFound {
+		return ErrReconcile
+	}
+	if err := os.RemoveAll(container); err != nil {
+		return errors.Join(err, ErrReconcile)
+	}
+	if err := syncDirectory(m.roots.Workspaces); err != nil {
+		return errors.Join(err, ErrReconcile)
+	}
+	if err := os.Remove(journalPath); err != nil {
+		return errors.Join(err, ErrReconcile)
+	}
+	if err := syncDirectory(m.roots.State); err != nil {
+		return errors.Join(err, ErrReconcile)
+	}
+	delete(m.journals, requested.ID)
+	return nil
+}
+
 // VerifyStartup runs ONLY under the outer single-instance permit, before workers
 // or requests. expected is a complete, committed DB inventory, not a callback
 // that treats a query failure as absence. It never deletes or adopts a directory.
