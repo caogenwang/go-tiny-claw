@@ -92,3 +92,4 @@
 ## 7. 交付记录
 
 - 计划基线：从 `96f5223` 开始，按以上步骤递增交付，计划本身单独提交。
+- 第 1 步：[运行契约](skills-architecture.md)、[Manifest v1](skills-manifest.md)、[信任与授权](skills-security.md)。仅定义目标及兼容边界，未改变运行代码。
