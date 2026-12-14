@@ -338,6 +338,7 @@ func (e *AgentEngine) runTurn(
 				tr.OnThought(ctx, thinkResp.Content)
 			}
 			// 思考消息已经进了日志，行动请求必须带上它——重新派生即可。
+			derive.RequestAction = true
 			if contextHistory, err = sess.Messages(derive); err != nil {
 				return false, err
 			}
@@ -363,12 +364,15 @@ func (e *AgentEngine) runTurn(
 			streamed = true
 		}
 	}
-	if actionResp == nil {
+	if !streamed {
 		var genErr error
 		actionResp, genErr = e.provider.Generate(ctx, contextHistory, availableTools)
 		if genErr != nil {
 			return false, e.failTurn(ctx, sess, turn, session.PhaseAction, genErr)
 		}
+	}
+	if actionResp == nil || (strings.TrimSpace(actionResp.Content) == "" && len(actionResp.ToolCalls) == 0) {
+		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, errors.New("模型未返回最终答复或工具调用"))
 	}
 	actionResp.Usage, err = mergeUsage(actionResp.Usage, thinkingUsage)
 	if err != nil {

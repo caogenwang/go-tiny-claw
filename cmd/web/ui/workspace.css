@@ -371,6 +371,7 @@ textarea::placeholder, input::placeholder { color: var(--faint); }
 
 .messages-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   min-width: 0;
   margin: auto 0 14px;
@@ -425,25 +426,20 @@ textarea::placeholder, input::placeholder { color: var(--faint); }
   pointer-events: none;
 }
 
-.execution-panel,
 .runs-panel {
   margin-top: 8px;
   border: 1px solid var(--line-soft);
   border-radius: 13px;
   background: #111a2cdd;
 }
-.execution-panel[open] { border-color: #8064aa66; }
 .runs-panel[open] { border-color: #52618a; }
-.execution-panel > summary,
 .runs-panel > summary {
   min-height: 44px;
   padding: 10px 13px;
   cursor: pointer;
   list-style: none;
 }
-.execution-panel > summary::-webkit-details-marker,
 .runs-panel > summary::-webkit-details-marker { display: none; }
-.execution-panel > summary::after,
 .runs-panel > summary::after {
   margin-left: 8px;
   color: var(--faint);
@@ -451,61 +447,22 @@ textarea::placeholder, input::placeholder { color: var(--faint); }
   font-size: 16px;
   line-height: 1;
 }
-.execution-panel[open] > summary::after,
 .runs-panel[open] > summary::after { transform: rotate(180deg); }
-.trace-summary { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.trace-icon { color: var(--thinking); font-size: 15px; }
-.execution-status { padding: 4px 9px; border: 1px solid #52618a; border-radius: 999px; color: var(--accent-bright); font-size: 11px; white-space: nowrap; }
-.execution-panel > .section-note { padding: 0 13px; }
-
-.execution-steps,
 .runs-list {
   margin: 0;
   padding: 0 13px 13px;
   list-style: none;
 }
-.execution-steps { display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
-.execution-step {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
-  gap: 10px;
-  padding: 9px 10px;
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  background: #111a2caa;
-}
-.execution-step::before {
-  grid-column: 1;
-  grid-row: 1 / span 2;
-  width: 8px;
-  height: 8px;
-  margin: 7px 0 0 4px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 4px #7c8cff1c;
-  content: "";
-}
-.execution-step > .step-label,
-.execution-step > .step-detail { grid-column: 2; }
-.execution-step.thinking-step { border-color: #8064aa66; background: #29203d88; }
-.execution-step.thinking-step::before { background: var(--thinking); box-shadow: 0 0 0 4px #c9a7ff1c; }
-.execution-step.tool-step::before { background: var(--warning); box-shadow: 0 0 0 4px #f5c76b1c; }
-.execution-step.success-step::before { background: var(--success); box-shadow: 0 0 0 4px #4dd4a51c; }
-.execution-step.error-step::before { background: var(--danger); box-shadow: 0 0 0 4px #ff82911c; }
-.step-label { color: #cdd8eb; font-size: 12px; font-weight: 700; }
-.step-detail {
-  min-width: 0;
-  max-width: 100%;
-  max-height: 16rem;
-  margin-top: 3px;
-  overflow: auto;
-  color: var(--muted);
-  white-space: pre-wrap;
-  word-break: normal;
-  overflow-wrap: break-word;
-}
-.thinking-content { max-width: 100%; max-height: 18rem; overflow: auto; color: #d9c8f5; font-size: 13px; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; }
-.thinking-toggle { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: #d9c8f5; text-align: left; font-weight: 700; }
+.thought { min-width: 0; max-width: min(100%, 760px); padding-left: 12px; border-left: 2px solid #8064aa88; }
+.thinking-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--muted); }
+.thinking-toggle::-webkit-details-marker { display: none; }
+.thinking-toggle::before { content: '›'; font-size: 18px; line-height: 1.4; color: var(--thinking); }
+.thought[open] .thinking-toggle::before { transform: rotate(90deg); }
+.thinking-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thought[open] .thinking-preview { display: none; }
+.thought[open] .thinking-toggle::after { content: '收起思考'; }
+.thinking-content { padding: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); font-size: 13px; }
+.streaming .message-body::after { content: ''; display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: text-bottom; background: var(--accent-bright); }
 
 .runs-list { display: grid; gap: 7px; max-height: 220px; overflow-y: auto; }
 .runs-list > li { padding: 10px; border: 1px solid var(--line-soft); border-radius: 10px; background: #111a2caa; }

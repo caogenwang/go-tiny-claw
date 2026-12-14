@@ -533,10 +533,10 @@ func TestWebContractHTTPAcceptanceInputs(t *testing.T) {
 func TestWebContractSSEFrames(t *testing.T) {
 	root := loadContractJSON(t, "web-openapi.json")
 	frames := contractObject(t, root["x-sse-frames"])
-	if len(frames) != 5 {
+	if len(frames) != 6 {
 		t.Fatal("SSE frame set changed; update replay cases")
 	}
-	for _, name := range []string{"run_state", "run_sync", "stream_error"} {
+	for _, name := range []string{"run_state", "run_sync", "reply_delta", "stream_error"} {
 		if contractObject(t, frames[name])["id"] != nil {
 			t.Errorf("%s must not advance content Last-Event-ID", name)
 		}

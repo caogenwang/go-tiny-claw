@@ -22,7 +22,11 @@ type openAIRequest struct {
 	MaxCompletionTokens int             `json:"max_completion_tokens"`
 	N                   int             `json:"n"`
 	Stream              bool            `json:"stream"`
+	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
 	Store               bool            `json:"store"`
+}
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 type openAIMessage struct {
 	Role       string       `json:"role"`
@@ -63,11 +67,14 @@ func (w *boundedJSONBuffer) Write(p []byte) (int, error) {
 	return w.Buffer.Write(p)
 }
 
-func (b *OpenAIBackend) requestBody(msgs []schema.Message, tools []schema.ToolDefinition, output int) ([]byte, error) {
+func (b *OpenAIBackend) requestBody(msgs []schema.Message, tools []schema.ToolDefinition, output int, stream bool) ([]byte, error) {
 	if len(msgs) == 0 || len(msgs) > 4096 || len(tools) > 128 {
 		return nil, run.ErrCallBound
 	}
-	request := openAIRequest{Model: b.model, MaxCompletionTokens: output, N: 1}
+	request := openAIRequest{Model: b.model, MaxCompletionTokens: output, N: 1, Stream: stream}
+	if stream {
+		request.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
 	remaining := b.requestBytes // Bound aggregate source bytes before JSON allocation.
 	for _, msg := range msgs {
 		if !utf8.ValidString(msg.Content) || len(msg.Content) > remaining || len(msg.ToolCalls) > 128 {
@@ -162,7 +169,7 @@ func uniqueJSONObject(data []byte) bool { return uniqueJSONDocument(data, false)
 // despite not being duplicate JSON keys. JSON Schema property names in requests
 // remain case-sensitive and are not subject to this response-only rule.
 var responseWireKeys = map[string]bool{
-	"choices": true, "index": true, "finish_reason": true, "message": true,
+	"delta": true, "error": true, "choices": true, "index": true, "finish_reason": true, "message": true,
 	"role": true, "content": true, "tool_calls": true, "id": true, "type": true,
 	"function": true, "name": true, "arguments": true, "usage": true,
 	"prompt_tokens": true, "completion_tokens": true,
@@ -230,21 +237,26 @@ func decodeOpenAIReply(data []byte) (*schema.Message, bool, error) {
 		return nil, false, ErrModelProtocol
 	}
 	var response struct {
-		Choices []struct {
-			Index        *int   `json:"index"`
-			FinishReason string `json:"finish_reason"`
-			Message      struct {
-				Role      string       `json:"role"`
-				Content   *string      `json:"content"`
-				ToolCalls []openAICall `json:"tool_calls"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage json.RawMessage `json:"usage"`
+		Choices []replyChoice   `json:"choices"`
+		Usage   json.RawMessage `json:"usage"`
 	}
 	if json.Unmarshal(data, &response) != nil || len(response.Choices) != 1 {
 		return nil, false, ErrModelProtocol
 	}
-	choice := response.Choices[0]
+	return validateReply(response.Choices[0], response.Usage)
+}
+
+type replyChoice struct {
+	Index        *int   `json:"index"`
+	FinishReason string `json:"finish_reason"`
+	Message      struct {
+		Role      string       `json:"role"`
+		Content   *string      `json:"content"`
+		ToolCalls []openAICall `json:"tool_calls"`
+	} `json:"message"`
+}
+
+func validateReply(choice replyChoice, rawUsage json.RawMessage) (*schema.Message, bool, error) {
 	if choice.Index == nil || *choice.Index != 0 || choice.Message.Role != "assistant" || len(choice.Message.ToolCalls) > 128 {
 		return nil, false, ErrModelProtocol
 	}
@@ -267,12 +279,12 @@ func decodeOpenAIReply(data []byte) (*schema.Message, bool, error) {
 		msg.ToolCalls = append(msg.ToolCalls, schema.ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: args})
 	}
 	complete := false
-	if len(response.Usage) != 0 && !bytes.Equal(response.Usage, []byte("null")) {
+	if len(rawUsage) != 0 && !bytes.Equal(rawUsage, []byte("null")) {
 		var usage struct {
 			Prompt     *int `json:"prompt_tokens"`
 			Completion *int `json:"completion_tokens"`
 		}
-		if json.Unmarshal(response.Usage, &usage) != nil {
+		if json.Unmarshal(rawUsage, &usage) != nil {
 			return msg, false, errors.Join(ErrModelProtocol, run.ErrCallUsage)
 		}
 		if usage.Prompt != nil || usage.Completion != nil {

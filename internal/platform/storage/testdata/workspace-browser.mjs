@@ -70,6 +70,7 @@ async function checkConversation() {
   await waitFor(`document.querySelector('#created').textContent.includes('s_')`);
   const sid = await evaluate(`document.querySelector('#created').textContent.match(/s_[A-Za-z0-9_-]+/)?.[0]`);
   if (!/^s_[A-Za-z0-9_-]{8,64}$/.test(sid)) throw Error('missing conversation session');
+  await evaluate(`window.__connections=0;window.EventSource=class extends EventSource {constructor(...args){super(...args);window.__connections++;window.__source=this}};void 0`);
   stage='conversation select'; await evaluate(`{const s=document.querySelector('#sessions');s.value=${JSON.stringify(sid)};s.dispatchEvent(new Event('change'));}`);
   await waitFor(`document.querySelector('#conversation')?.hidden===false && document.querySelector('#submit-prompt').disabled===false`);
   stage='conversation submit'; await evaluate(`document.querySelector('#prompt').value='read fixture';document.querySelector('#submit-prompt').click()`);
@@ -81,12 +82,27 @@ async function checkConversation() {
     throw Error('conversation submit state '+state);
   }
   if (runPosts !== 1) throw Error('run submitted more than once');
-  await waitFor(`document.querySelector('#messages').textContent.includes('你') && document.querySelector('#messages').textContent.includes('read fixture') && document.querySelector('#messages').textContent.includes('大模型') && document.querySelector('#messages').textContent.includes('finished') && !document.querySelector('#messages').textContent.includes('第 1 轮') && !document.querySelector('#messages').textContent.includes('思考过程') && document.querySelector('#execution').textContent.includes('模型思考') && document.querySelector('#execution').textContent.includes('工具 read_file 已完成') && document.querySelector('#runs').textContent.includes('succeeded')`);
+  stage='conversation partial reply';
+  await waitFor(`document.querySelector('#messages .streaming .message-body')?.textContent==='fin' && document.querySelector('#runs').textContent.includes('running') && document.querySelector('#messages .thought')`, 180);
+  const collapsed = `!document.querySelector('#execution') && document.querySelector('#messages .thought')?.open===false && document.querySelector('#messages .thinking-preview')?.innerText==='思考末行' && !document.querySelector('#messages').innerText.includes('先检查 fixture')`;
+  if (!await evaluate(collapsed)) throw Error('unexpected collapsed thought');
+  stage='expand thought while streaming';
+  await evaluate(`document.querySelector('.thinking-toggle').click()`);
+  await waitFor(`document.querySelector('.thought').open && document.querySelector('#messages').innerText.includes('先检查 fixture')`);
+  stage='reconnect while streaming';
+  await evaluate(`window.__initial=window.__connections;window.__source.dispatchEvent(new Event('error'))`);
+  await waitFor(`window.__connections>window.__initial && document.querySelector('.streaming .message-body')?.textContent==='fin'`, 60);
+  const complete = `document.querySelectorAll('#messages .assistant-message').length===1 && document.querySelector('#messages .assistant-message .message-body')?.textContent==='finished' && !document.querySelector('#messages .streaming') && document.querySelector('#messages').innerText.includes('read fixture') && !document.querySelector('#messages').innerText.includes('第 1 轮') && document.querySelector('#runs').textContent.includes('工具 read_file 已完成') && document.querySelector('#runs').textContent.includes('succeeded')`;
+  stage='final reply replaces preview';
+  await waitFor(complete, 180);
+  if (!await evaluate(`document.querySelector('.thought').open`)) throw Error('thought collapsed during streaming');
+  await evaluate(`document.querySelector('.thinking-toggle').click()`);
+  await waitFor(collapsed);
   const runID = await evaluate(`document.querySelector('#runs strong')?.textContent.match(/r_[A-Za-z0-9_-]+/)?.[0]`);
   if (!/^r_[A-Za-z0-9_-]{8,64}$/.test(runID)) throw Error('missing completed run');
   stage='conversation refresh'; const start=await evaluate('performance.timeOrigin'); await cmd('Page.reload');
   try {
-    await waitFor(`performance.timeOrigin!==${start} && document.querySelector('#conversation')?.hidden===false && document.querySelector('#messages').textContent.includes('你') && document.querySelector('#messages').textContent.includes('read fixture') && document.querySelector('#messages').textContent.includes('大模型') && document.querySelector('#messages').textContent.includes('先检查 fixture 文件，再给出结果。') && !document.querySelector('#messages').textContent.includes('第 1 轮') && !document.querySelector('#messages').textContent.includes('思考过程') && document.querySelector('#execution').textContent.includes('模型思考') && document.querySelector('#runs').textContent.includes(${JSON.stringify(runID)})`, 160);
+    await waitFor(`performance.timeOrigin!==${start} && document.querySelector('#conversation')?.hidden===false && ${complete} && ${collapsed} && document.querySelector('#runs').textContent.includes(${JSON.stringify(runID)})`, 160);
   } catch {
     const state = await evaluate(`JSON.stringify({posts:${runPosts},time:performance.timeOrigin!==${start},workspace:document.querySelector('#workspace')?.hidden,conversation:document.querySelector('#conversation')?.hidden,selection:document.querySelector('#selection')?.textContent,status:document.querySelector('#stream-status')?.textContent,error:document.querySelector('#conversation-error')?.textContent,messages:document.querySelector('#messages')?.textContent,runs:document.querySelector('#runs')?.textContent})`);
     console.error('conversation refresh state '+state);
@@ -97,8 +113,9 @@ async function checkConversation() {
   if (runPosts !== 1) throw Error('refresh resubmitted run');
 }
 async function createEmptySession() {
+  const previous = await evaluate(`document.querySelector('#created').textContent`);
   await evaluate(`document.querySelector('#corpus').value='';document.querySelector('#create-form').requestSubmit()`);
-  await waitFor(`document.querySelector('#created').textContent.includes('s_')`);
+  await waitFor(`document.querySelector('#created').textContent!==${JSON.stringify(previous)} && document.querySelector('#created').textContent.includes('s_') && !document.querySelector('#create').disabled`);
   return await evaluate(`document.querySelector('#created').textContent.match(/s_[A-Za-z0-9_-]+/)?.[0]`);
 }
 async function selectSession(id) {
@@ -113,13 +130,13 @@ async function deleteSession(id) {
 }
 async function checkDelete() {
   stage='delete login'; await signIn(0);
-  await evaluate(`window.confirm=()=>true;window.__closedStreams=0;const Native=window.EventSource;window.EventSource=function(...args){const source=new Native(...args);const close=source.close.bind(source);source.close=()=>{window.__closedStreams++;return close()};return source};window.EventSource.prototype=Native.prototype`);
+  await evaluate(`window.confirm=()=>true;window.__closedStreams=0;const Native=window.EventSource;window.EventSource=function(...args){const source=new Native(...args);const close=source.close.bind(source);source.close=()=>{window.__closedStreams++;return close()};return source};window.EventSource.prototype=Native.prototype;void 0`);
   stage='delete selected empty workspace'; const first=await createEmptySession(); await selectSession(first);
   await waitFor(`document.querySelector('#stream-status').textContent.includes('连接') || document.querySelector('#stream-status').textContent.includes('已连接')`);
-  await evaluate(`document.querySelector('#messages').textContent='过期消息';document.querySelector('#execution-steps').textContent='过期执行状态'`);
+  await evaluate(`document.querySelector('#messages').textContent='过期消息'`);
   stage='delete success'; await deleteSession(first);
   await waitFor(`!document.querySelector('button[data-delete-session-id='+${JSON.stringify(first)}+']') && document.querySelector('#notice').textContent.includes('空工作区已删除')`);
-  if (!await evaluate(`location.hash==='' && document.querySelector('#messages').textContent==='' && document.querySelector('#execution-steps').textContent==='' && window.__closedStreams>0`)) throw Error('delete did not clear hash, stream, or messages');
+  if (!await evaluate(`location.hash==='' && document.querySelector('#messages').textContent==='' && !document.querySelector('#execution') && window.__closedStreams>0`)) throw Error('delete did not clear hash, stream, or messages');
   if (deletePosts!==1) throw Error('successful delete was repeated');
 
   stage='delete list refresh failure'; const refreshFailure=await createEmptySession();
@@ -130,14 +147,14 @@ async function checkDelete() {
   if (deletePosts!==2) throw Error('refresh-failed delete was repeated');
 
   stage='delete failure retains workspace'; const failed=await createEmptySession(); await selectSession(failed);
-  await evaluate(`{const real=window.fetch.bind(window);let once=true;window.fetch=async(...args)=>{if(once && args[1]?.method==='DELETE'){once=false;return new Response(JSON.stringify({error:{code:'session_busy'}}),{status:409,headers:{'Content-Type':'application/json'}})}return real(...args)}}`);
+  await evaluate(`{const real=window.fetch.bind(window);window.__blockedDeletes=0;window.fetch=async(...args)=>{if(args[1]?.method==='DELETE' && ++window.__blockedDeletes===1){return new Response(JSON.stringify({error:{code:'session_busy'}}),{status:409,headers:{'Content-Type':'application/json'}})}return real(...args)}}`);
   await evaluate(`{const button=document.querySelector('button[data-delete-session-id='+${JSON.stringify(failed)}+']');button.click();button.click()}`);
   await waitFor(`document.querySelector('#notice').textContent.includes('会话仍有运行中的任务')`);
   if (!await evaluate(`document.querySelector('button[data-session-id='+${JSON.stringify(failed)}+']')!==null && document.querySelector('#notice').textContent.includes('会话仍有运行中的任务')`)) throw Error('delete failure did not retain workspace');
-  if (deletePosts!==3) throw Error('delete failure caused duplicate POST');
+  if (deletePosts!==2 || await evaluate('window.__blockedDeletes')!==1) throw Error('duplicate DELETE during failure');
   stage='delete retained workspace cleanup'; await deleteSession(failed);
   await waitFor(`!document.querySelector('button[data-session-id='+${JSON.stringify(failed)}+']') && document.querySelector('#notice').textContent.includes('空工作区已删除')`);
-  if (deletePosts!==4) throw Error('cleanup delete was repeated');
+  if (deletePosts!==3 || await evaluate('window.__blockedDeletes')!==2) throw Error('cleanup delete was repeated');
 }
 async function checkCreate() {
   stage='login and catalog'; await signIn(0);

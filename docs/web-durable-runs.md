@@ -269,7 +269,7 @@ CLAW_WEB_PROCESS_TEST=1 CLAW_POSTGRES_TEST_DSN_FILE="$HOME/$id/test-connection.d
 
 已加载 API discovery 指导；Orbit 查询、官方参考 WebFetch 与 SDK 搜索命令因自动安全评估服务不可用未执行，没有在线发现/集成结果。只读复用本机固定 openai-go/v3 v3.30.0 的生成契约：ChatCompletionNewParams.max_completion_tokens 包含可见与 reasoning 输出，max_tokens 已弃用；n 必须固定 1，finish_reason=length 表示达到请求输出限制。该契约不是所有兼容端点或模型的支持证明。
 
-- 非流式 POST，明确 max_completion_tokens/n=1/stream=false/store=false。不做 max_tokens 自动回退、不自动重试或跟随重定向；请求体不可重放，HTTP/1 独立连接关闭复用及 HTTP/2，避免底层隐藏模型请求重试；不关闭 TLS/证书验证或继承环境代理。
+- Web 行动阶段使用 `stream=true` 和 `stream_options.include_usage=true`，保留调用槽位直到流关闭。思考和摘要使用 `stream=false`。两种请求均设置 max_completion_tokens/n=1/store=false。不做 max_tokens 自动回退、不自动重试或跟随重定向；请求体不可重放，HTTP/1 独立连接关闭复用及 HTTP/2，避免底层隐藏模型请求重试；不关闭 TLS/证书验证或继承环境代理。
 - 输入上界采用管理员核验的固定端点+模型硬输入 ceiling，覆盖消息、工具与协议开销；构造必须显式确认边界已核验。不是 tokenizer、字符近似或本地截断；未核验拒绝，错误管理员声明不能靠代码自行补成真实边界。预留整个 ceiling 的代价是可能较保守地拒绝预算不足请求。
 - 请求/响应字节、消息/工具数量和调用时间有限；关闭每个实际响应体，包括失败/过大/非法 JSON/重定向。Close 错误明确返回资源未确认，控制层不放槽。usage 只有两个计数均存在且合法时才完整，明确 0 保留语义；重复字段/尾随 JSON/未知结束证据拒绝。length 中止整次 run，不让摘要降级继续绕过输出闸。
 - 后端 HTTP 错误仅保留安全状态与分类，不透传 URL、正文、头或凭证。只编写本地 mock socket/TLS/关闭错误测试，不运行真实模型，不读取真实密钥，不改既有内核 Provider/CLI；真实端点能力、账单、PG、worker 与 HTTP 成功路由仍需独立验收。
@@ -277,7 +277,7 @@ CLAW_WEB_PROCESS_TEST=1 CLAW_POSTGRES_TEST_DSN_FILE="$HOME/$id/test-connection.d
 已新增 `modelcall/openai.go`、`openai_wire.go`、`openai_test.go`，并增量修改 `provider.go`/`provider_test.go`；以下实现已通过用户本地 Go 回归，实际供应商能力仍须另验：
 
 - `NewOpenAIBackend` 只接受可信部署配置及显式硬边界核验声明；主/摘要共用 Group 后再直接注入 harness。HTTP/1 新连接、不可重放请求、禁用 HTTP/2/重定向/代理/自动压缩；保留证书验证，可注入复制后的可信 CA 池，不新增依赖。
-- 序列化已有派生历史及工具定义，不构造新的 schema 消息序列；工具结果保留 tool role/call ID。请求明确设置 max_completion_tokens、n=1、stream=false、store=false；聚合源字节与最终 JSON 字节有界，不能静默丢弃未知角色或非法工具 schema。
+- 序列化已有派生历史及工具定义，不构造新的 schema 消息序列；工具结果保留 tool role/call ID。请求明确设置 max_completion_tokens、n=1、stream、store=false；聚合源字节与最终 JSON 字节有界，不能静默丢弃未知角色或非法工具 schema。
 - 成功、状态失败、过大、非法/重复/尾随 JSON 均关闭实际响应体；同时等待 net/http 允许异步执行的请求体 Close 确认，才返回资源证据。Close 错误不返回底层错误原文，资源未确认时不退款、不放槽并停止全局新接入。取消、返回或响应体 Close 本身均不等于请求体 Close 已完成；等待不通过 goroutine 超时逃逸。
 - 两个 usage 字段均存在且可解析为整数才完整，零值保留；部分计数不退款且不对外宣称完整。负数/超界由共享账本检查，超大/非整数计数返回硬用量错误。除重复键外，也拒绝 Go JSON 解码的大小写字段别名覆盖，避免用量证据被改写。
 - length 优先返回 ErrOutputLimit，即使工具参数已被截断，也不交付部分消息或丢掉输出闸；控制层新增 typed 硬错误识别，后端自己的更早 deadline、协议/响应体边界、输入/调用/用量闸也停止整个 Group，不被摘要 best-effort 降级绕过。普通网络/HTTP 上游错误仍保留预留，不暗中重试；每次独立尝试都需新额度。

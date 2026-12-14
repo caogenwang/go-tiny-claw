@@ -84,7 +84,7 @@ func TestOpenAISocketRequestCapAndDerivedHistory(t *testing.T) {
 	if requests.Load() != 1 || g.budget.State().ChargedTokens != 0 || g.budget.State().Calls != 1 || g.slots.State().Active != 0 {
 		t.Fatal("hidden attempt/refund/closure mismatch")
 	}
-	body, err := b.requestBody(msgs, tools, 5)
+	body, err := b.requestBody(msgs, tools, 5, false)
 	if err != nil || !strings.Contains(string(body), `"stream":false`) || !strings.Contains(string(body), `"store":false`) || strings.Contains(string(body), `"max_tokens"`) || strings.Contains(string(body), `"usage"`) {
 		t.Fatal("wire flags or history metadata leakage", err)
 	}

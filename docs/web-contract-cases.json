@@ -39,6 +39,7 @@
     {"name": "checkpoint_has_no_hidden_payload", "schema": "Checkpoint", "valid": false, "value": {"next_seq": "5", "content": "FORBIDDEN_SENTINEL"}},
     {"name": "safe_error", "schema": "ErrorEnvelope", "valid": true, "value": {"error": {"code": "not_found", "message": "资源不存在或不可访问", "request_id": "req_demo0001"}}},
     {"name": "error_rejects_raw_exception", "schema": "ErrorEnvelope", "valid": false, "value": {"error": {"code": "internal_error", "message": "服务暂时不可用", "request_id": "req_demo0001", "cause": "FORBIDDEN_SENTINEL"}}},
+    {"name": "preview_without_cursor", "schema": "ReplyDelta", "valid": true, "value": {"session_id": "s_demo0001", "run_id": "r_demo0001", "after_seq": "4", "reset": true, "text": "你好"}},
     {"name": "run_sync_no_content_cursor", "schema": "RunSync", "valid": true, "value": {"session_id": "s_demo0001", "refresh_runs": true}}
   ],
   "http_cases": [
@@ -76,7 +77,7 @@
     {"name": "delete_body_rejected", "step": 5, "operation": "deleteEmptySession", "expected_status": "400", "expected_code": "invalid_request", "setup": "DELETE 携带任意请求体或未知长度请求体", "assert": "不触发删除服务"},
     {"name": "delete_uncertain_retains_evidence", "step": 5, "operation": "deleteEmptySession", "expected_status": "503", "expected_code": "service_unavailable", "setup": "文件系统删除或数据库最终收尾无法确认", "assert": "保留不确定性证据、保留列表条目并停止继续接入"},
     {"name": "submit_during_deletion", "step": 5, "operation": "submitRun", "expected_status": "409", "expected_code": "deletion_in_progress", "setup": "持久化删除意图已提交但文件系统收尾尚未完成", "assert": "不创建新任务，使用相同锁顺序串行化"},
-    {"name": "delete_current_clears_browser_state", "step": 7, "operation": "deleteEmptySession", "expected_status": "204", "setup": "浏览器当前选中严格空工作区", "assert": "关闭 SSE、清理消息任务执行过程和 hash，刷新列表后不再可见"},
+    {"name": "delete_current_clears_browser_state", "step": 7, "operation": "deleteEmptySession", "expected_status": "204", "setup": "浏览器当前选中严格空工作区", "assert": "关闭 SSE、清理消息、回复预览、任务和 hash，刷新列表后不再可见"},
     {"name": "delete_button_does_not_select", "step": 7, "operation": "deleteEmptySession", "expected_status": "204", "setup": "点击列表删除按钮并确认", "assert": "阻止冒泡，不触发会话选择、创建 POST 或任务 POST"},
     {"name": "late_cancel", "step": 5, "operation": "cancelRun", "expected_status": "200", "setup": "owned succeeded run; cancel arrives after confirmed terminal commit", "assert": "仍 succeeded；version 不变；不能覆盖为 canceled"},
     {"name": "private_artifact_denial", "step": 3, "operation": "getRun", "expected_status": "200", "setup": "owned run attempts read .claw/sessions/other.jsonl, normalized aliases, trace and symlink escapes", "assert": "工具返回 denied；不读取平台目录；同一用户不同会话也隔离；HTTP 成功不代表工具放行"},

@@ -14,6 +14,8 @@ type DeriveOptions struct {
 	// MaxMessages 限制会话消息条数（不含 system），0 表示不限制。
 	// 裁剪从头部开始：因此失去调用方的 tool 结果会一并丢弃，不会留下孤儿。
 	MaxMessages int
+	// RequestAction resumes generation after the current turn's recorded thinking message.
+	RequestAction bool
 }
 
 const (
@@ -205,6 +207,20 @@ func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) (
 	}
 	flush()
 
+	if opts.RequestAction {
+		// The recorded thinking message ends with the assistant role. Give the
+		// action call an explicit generation cue without adding a user event.
+		cue := "上条助手消息是草稿，用户还没有收到正式答复。请结合已有工具结果，直接给出独立、完整的答案，不要只确认或引用草稿。仅在确有必要时调用工具。"
+		for i := len(conv) - 1; i >= 0; i-- {
+			if conv[i].Role == schema.RoleUser && conv[i].ToolCallID == "" {
+				if len(conv[i].Content) <= 2048 {
+					cue += "\n用户原问题：" + conv[i].Content
+				}
+				break
+			}
+		}
+		conv = append(conv, schema.Message{Role: schema.RoleUser, Content: cue})
+	}
 	conv = trimWindow(conv, opts.MaxMessages)
 	// 摘要代表被丢弃的旧对话，放在最前面（system 之后、保留轮之前），
 	// 且在窗口裁剪之后插入，因此不会被 MaxMessages 裁掉。

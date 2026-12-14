@@ -42,6 +42,7 @@ type webRuntime struct {
 	workspaces          *workspace.Manager
 	catalog             *workspace.Catalog
 	history             *historyReader
+	previews            replyPreviews
 	replay              *eventstream.Hub
 	replayListenerDone  chan struct{}
 	watchDone           chan struct{}
@@ -253,7 +254,9 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 	if err != nil {
 		return r, err
 	}
-	e, err := executor.New(repo, authorize, slots, c.executorConfig(backend, turns, tokens, duration))
+	execConfig := c.executorConfig(backend, turns, tokens, duration)
+	execConfig.Preview = r.previews.publish
+	e, err := executor.New(repo, authorize, slots, execConfig)
 	if err != nil {
 		return r, err
 	}

@@ -93,6 +93,7 @@ corpora、workspaces、state 使用分离目录。Web read 放行前额外拒绝
 | content | PublicEvent | `{session_id}:{seq}`；与历史共用投影 |
 | checkpoint | `{next_seq}` | `{session_id}:{next_seq}`；推进被过滤事件的扫描位置，不携带正文 |
 | run_state | Run | 不写 id；客户端按 run ID/version 取较新快照 |
+| reply_delta | `{session_id,run_id,after_seq,reset,text}` | 无 id。按本次模型调用前的持久序号、会话和任务区分预览。首次或重连时 `reset=true` 替换成当前全文，后续追加文本。超过此序号的持久事件优先，取消或失败时丢弃预览。 |
 | run_sync | `{session_id,refresh_runs:true}` | 不写 id；连接/重连时分页 GET runs，恢复全部当前状态 |
 | stream_error | ErrorEnvelope | 不写 id；响应开始后的安全错误，随后断开 |
 

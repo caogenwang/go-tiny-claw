@@ -7,11 +7,14 @@ let sessionPage = new Map(), currentPageCursor = null, nextSessions = null;
 
 let selectedSessionID = '', selectedSession = null;
 let workspaceGeneration = 0;
-let historyEvents = new Map(), historyAfterSeq = '0', historyHighWaterSeq = '0';
+let historyAfterSeq = '0', historyHighWaterSeq = '0';
 let historyHasMore = false, historyLoading = false;
 let runsByID = new Map(), runsCursor = null, runsLoading = false;
 let eventSource = null, reconnectTimer = null, reconnectAttempt = 0;
 let streamStatus = '未连接', streamError = '';
+let preview = null;
+const queuedMessages = [];
+const toolStates = new Map();
 const pendingRuns = new Map();
 const deletingSessions = new Set();
 
@@ -58,8 +61,10 @@ function resetWorkspace() {
   workspaceGeneration++;
   selectedSessionID = '';
   selectedSession = null;
-  historyEvents = new Map(); historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false; historyLoading = false;
-  runsByID = new Map(); runsCursor = null; runsLoading = false;
+  preview = null; queuedMessages.length = 0; toolStates.clear(); el('messages').replaceChildren();
+  historyLoading = false; runsLoading = false;
+  historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false;
+  runsByID = new Map(); runsCursor = null;
   streamError = '';
   pendingRuns.clear();
   renderConversation();
@@ -218,7 +223,9 @@ function validateRun(snapshot) {
 function mergeRun(snapshot) {
   validateRun(snapshot);
   const old = runsByID.get(snapshot.id);
-  if (!old || greaterDecimal(snapshot.version, old.version)) runsByID.set(snapshot.id, snapshot);
+  if (old && !greaterDecimal(snapshot.version, old.version)) return;
+  runsByID.set(snapshot.id, snapshot);
+  if (preview?.runID === snapshot.id && snapshot.status !== 'running' && snapshot.status !== 'queued') clearPreview();
 }
 function renderRuns() {
   const list = el('runs'); list.replaceChildren();
@@ -237,6 +244,7 @@ function renderRuns() {
     const reason = safeReason(run.reason); if (reason) pieces.push(reason);
     if (run.recorded_usage?.completeness === 'partial') pieces.push('已记录本次用量');
     details.textContent = pieces.join('；'); item.append(details);
+    for (const label of toolStates.get(run.id)?.values() || []) appendText(item, label, 'section-note');
     if (run.status === 'queued' || run.status === 'running') {
       const stop = document.createElement('button'); stop.type = 'button'; stop.dataset.cancelRun = run.id; stop.textContent = '停止任务'; item.append(stop);
     } else if (run.status === 'cancel_requested') {
@@ -275,14 +283,37 @@ function validatePublicEvent(event) {
 }
 function mergePublicEvent(event) {
   validatePublicEvent(event);
-  if (!historyEvents.has(event.seq)) historyEvents.set(event.seq, event);
-  const current = historyAfterSeq;
-  if (greaterDecimal(event.seq, current)) historyAfterSeq = event.seq;
+  if (!greaterDecimal(event.seq, historyAfterSeq)) return;
+  queuedMessages.push(event);
+  if (preview && greaterDecimal(event.seq, preview.after)) clearPreview();
+  const data = event.data;
+  if (event.type === 'tool/result' || data.tool_calls?.length) {
+    if (!toolStates.has(event.run_id)) toolStates.set(event.run_id, new Map());
+    const states = toolStates.get(event.run_id);
+    if (event.type === 'tool/result') states.set(data.call_id, `工具 ${data.name} ${data.status === 'failed' ? '执行失败' : '已完成'}`);
+    else for (const call of data.tool_calls) states.set(call.call_id, `准备调用工具 ${call.name}`);
+  }
+  historyAfterSeq = event.seq;
   if (greaterDecimal(event.seq, historyHighWaterSeq)) historyHighWaterSeq = event.seq;
 }
 function chatMessage(event) {
   const data = event.data || {};
   let role, content, className;
+  if (event.type === 'assistant/message' && data.phase === 'thinking') {
+    const text = data.content.trimEnd();
+    if (!text) return null;
+    const item = document.createElement('li');
+    item.dataset.seq = event.seq;
+    const details = document.createElement('details'); details.className = 'thought';
+    const summary = document.createElement('summary'); summary.className = 'thinking-toggle';
+    summary.setAttribute('aria-label', '展开或收起思考');
+    const last = document.createElement('span'); last.className = 'thinking-preview';
+    last.textContent = text.slice(Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1).trim();
+    summary.append(last); details.append(summary);
+    appendText(details, data.content, 'thinking-content');
+    item.append(details);
+    return item;
+  }
   if (event.type === 'user/message') {
     role = '你';
     content = data.content;
@@ -291,6 +322,12 @@ function chatMessage(event) {
     role = '大模型';
     content = data.content;
     className = 'assistant-message';
+    if (!content.trim()) {
+      if (data.tool_calls?.length) return null;
+      role = '系统提示';
+      content = '这次任务没有生成最终答复。';
+      className = 'error-message';
+    }
   } else if (event.type === 'assistant/error') {
     role = '大模型';
     content = '模型调用失败';
@@ -313,56 +350,50 @@ function appendText(parent, text, className = '') {
   parent.append(node);
   return node;
 }
+function updateChat(change) {
+  const panel = document.querySelector('.messages-panel');
+  const follow = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 48;
+  change(el('messages'));
+  if (follow) panel.scrollTop = panel.scrollHeight;
+}
+function clearPreview() {
+  preview?.item.remove(); preview = null;
+}
+function handleDelta(frame) {
+  const {session_id, run_id, after_seq, reset, text} = JSON.parse(frame.data);
+  if (session_id !== selectedSessionID || !runPattern.test(run_id) || typeof reset !== 'boolean' || typeof text !== 'string' || !text) throw new Error('invalid reply delta');
+  const status = runsByID.get(run_id)?.status;
+  if ((status && !['running', 'queued'].includes(status)) || greaterDecimal(historyAfterSeq, after_seq)) return;
+  if (!reset && (preview?.runID !== run_id || preview.after !== after_seq)) throw new Error('missing reply prefix');
+  updateChat(list => {
+    if (reset) {
+      clearPreview();
+      const item = document.createElement('li');
+      item.className = 'message-item chat-message assistant-message streaming';
+      appendText(item, '大模型', 'message-heading');
+      const body = appendText(item, '', 'message-body');
+      const node = document.createTextNode(''); body.append(node);
+      preview = {runID:run_id, after:after_seq, item, node};
+      if (!list.childElementCount) list.replaceChildren();
+      list.append(item);
+    }
+    preview.node.appendData(text);
+  });
+}
 function renderMessages() {
-  const list = el('messages'); list.replaceChildren();
-  const events = [...historyEvents.values()].sort((a, b) => decimal(a.seq) < decimal(b.seq) ? -1 : 1);
-  let rendered = 0;
-  for (const event of events) {
-    const item = chatMessage(event);
-    if (!item) continue;
-    list.append(item); rendered++;
-  }
-  if (!rendered) list.append(document.createTextNode('当前会话还没有公开消息。'));
+  // History pages and persisted SSE frames arrive in ascending sequence order.
+  // Keep existing details nodes, including their focus and open state.
+  updateChat(list => {
+    for (const event of queuedMessages) {
+      const item = chatMessage(event);
+      if (!item) continue;
+      if (!list.childElementCount) list.replaceChildren();
+      list.insertBefore(item, preview?.item || null);
+    }
+    queuedMessages.length = 0;
+    if (!list.childNodes.length) list.textContent = '当前会话还没有公开消息。';
+  });
   el('load-history').disabled = busy || historyLoading || !historyHasMore || !selectedSession;
-}
-function statusLabel(status, reason = '') {
-  const labels = {queued:'排队中', running:'执行中', cancel_requested:'停止中', succeeded:'已完成', failed:'执行失败', canceled:'已取消', interrupted:'已中断'};
-  return labels[status] || safeReason(reason) || '等待任务';
-}
-function latestRun() {
-  return [...runsByID.values()].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0] || null;
-}
-function appendExecutionStep(list, label, detail = '', kind = '') {
-  const item = document.createElement('li'); item.className = `execution-step ${kind}`;
-  appendText(item, label, 'step-label');
-  if (detail) appendText(item, detail, 'step-detail');
-  list.append(item);
-}
-function renderExecution() {
-  const panel = el('execution');
-  if (!panel) return;
-  panel.hidden = !selectedSession;
-  if (!selectedSession) return;
-  const list = el('execution-steps'); list.replaceChildren();
-  const run = latestRun();
-  const events = [...historyEvents.values()].sort((a, b) => decimal(a.seq) < decimal(b.seq) ? -1 : 1);
-  el('execution-status').textContent = run ? statusLabel(run.status, run.reason) : '等待任务';
-  if (!run && !events.length) {
-    appendExecutionStep(list, '等待提交任务', '输入 Prompt 后，模型执行过程会显示在这里。');
-    return;
-  }
-  if (run) appendExecutionStep(list, statusLabel(run.status, run.reason), run.status === 'running' ? '正在接收实时事件。' : '', run.status === 'failed' ? 'error-step' : run.status === 'succeeded' ? 'success-step' : '');
-  for (const event of events) {
-    const data = event.data || {};
-    if (event.type === 'assistant/message' && data.phase === 'thinking' && typeof data.content === 'string') appendExecutionStep(list, '模型思考', data.content, 'thinking-step');
-    else if (event.type === 'turn/start' && typeof data.turn === 'number') appendExecutionStep(list, data.turn === 1 ? '开始处理' : '继续处理', '模型处理中');
-    else if (event.type === 'assistant/message' && data.phase === 'action') {
-      if (typeof data.content === 'string' && data.content) appendExecutionStep(list, '助手已生成回复', data.content, 'success-step');
-      if (Array.isArray(data.tool_calls)) for (const call of data.tool_calls) if (call && typeof call.name === 'string') appendExecutionStep(list, `准备调用工具 ${call.name}`, '工具请求已记录', 'tool-step');
-    } else if (event.type === 'tool/result' && typeof data.name === 'string') appendExecutionStep(list, data.status === 'failed' ? `工具 ${data.name} 执行失败` : `工具 ${data.name} 已完成`, data.status === 'failed' ? '工具执行未成功' : '工具结果已记录', data.status === 'failed' ? 'error-step' : 'tool-step');
-    else if (event.type === 'turn/end' && typeof data.turn === 'number') appendExecutionStep(list, data.reason === 'continue' ? '继续处理' : '处理完成');
-    else if (event.type === 'session/end') appendExecutionStep(list, '任务结束', safeReason(data.reason) || data.status || '', run?.status === 'failed' ? 'error-step' : 'success-step');
-  }
 }
 
 async function loadHistoryPage(generation, continueReading = false) {
@@ -381,7 +412,7 @@ async function loadHistoryPage(generation, continueReading = false) {
       if (decimal(page.next_seq) < decimal(after) || decimal(page.high_water_seq) < decimal(page.next_seq)) throw new Error('history cursor moved backwards');
       for (const event of page.items) mergePublicEvent(event);
       historyAfterSeq = page.next_seq; historyHighWaterSeq = page.high_water_seq; historyHasMore = page.has_more;
-      renderMessages(); renderExecution();
+      renderMessages();
       if (historyHasMore && page.next_seq === after) await new Promise(resolve => setTimeout(resolve, 1000));
       if (!continueReading) break;
     } while (historyHasMore);
@@ -391,6 +422,7 @@ async function loadHistoryPage(generation, continueReading = false) {
 }
 function mergeCheckpoint(nextSeq) {
   decimal(nextSeq);
+  if (preview && greaterDecimal(nextSeq, preview.after)) clearPreview();
   if (greaterDecimal(nextSeq, historyAfterSeq)) historyAfterSeq = nextSeq;
   if (greaterDecimal(nextSeq, historyHighWaterSeq)) historyHighWaterSeq = nextSeq;
 }
@@ -405,7 +437,7 @@ function handleContent(frame, generation) {
   const event = JSON.parse(frame.data); validatePublicEvent(event);
   if (event.seq !== seq) throw new Error('event id does not match content');
   if (generation !== workspaceGeneration) return;
-  mergePublicEvent(event); mergeCheckpoint(seq); renderMessages(); renderExecution(); renderConversation();
+  mergePublicEvent(event); mergeCheckpoint(seq); renderConversation();
 }
 function handleRunState(frame, generation) {
   const snapshot = JSON.parse(frame.data); if (generation !== workspaceGeneration) return;
@@ -413,7 +445,7 @@ function handleRunState(frame, generation) {
 }
 function scheduleReconnect(generation) {
   if (generation !== workspaceGeneration || reconnectTimer !== null || !selectedSessionID) return;
-  streamStatus = '重连中'; renderConversation();
+  clearPreview(); streamStatus = '重连中'; renderConversation();
   const delay = Math.min(5000, 250 * (2 ** Math.min(reconnectAttempt++, 5)));
   reconnectTimer = setTimeout(() => { reconnectTimer = null; connectStream(generation); }, delay);
 }
@@ -436,24 +468,32 @@ function connectStream(generation) {
     if (generation !== workspaceGeneration || eventSource !== source) return;
     source.close(); eventSource = null; scheduleReconnect(generation);
   };
-  source.addEventListener('run_sync', event => {
+  function listen(type, handle) {
+    source.addEventListener(type, event => {
+      if (generation === workspaceGeneration && eventSource === source && source.readyState !== EventSource.CLOSED) handle(event);
+    });
+  }
+  listen('reply_delta', event => {
+    try { handleDelta(event); } catch (_) { streamError = '回复分片无效，正在重连。'; source.close(); scheduleReconnect(generation); }
+  });
+  listen('run_sync', event => {
     if (generation !== workspaceGeneration) return;
     try { const data = JSON.parse(event.data); if (data.session_id !== selectedSessionID || data.refresh_runs !== true) throw new Error('invalid run sync'); loadRuns(generation); } catch (_) { streamError = '实时任务状态无效，正在重连。'; source.close(); scheduleReconnect(generation); }
   });
-  source.addEventListener('run_state', event => {
+  listen('run_state', event => {
     try { handleRunState(event, generation); } catch (_) { streamError = '实时任务状态无效，正在重连。'; source.close(); scheduleReconnect(generation); }
   });
-  source.addEventListener('content', event => {
+  listen('content', event => {
     try { handleContent(event, generation); } catch (_) { streamError = '实时历史格式无效，正在重连。'; source.close(); scheduleReconnect(generation); }
   });
-  source.addEventListener('checkpoint', event => {
+  listen('checkpoint', event => {
     try {
       const seq = eventIDSequence(event.lastEventId); const data = JSON.parse(event.data);
       if (data.next_seq !== seq) throw new Error('checkpoint mismatch');
-      mergeCheckpoint(seq); renderMessages(); renderExecution();
+      mergeCheckpoint(seq); renderMessages();
     } catch (_) { streamError = '实时历史游标无效，正在重连。'; source.close(); scheduleReconnect(generation); }
   });
-  source.addEventListener('stream_error', event => handleStreamError(event, generation));
+  listen('stream_error', event => handleStreamError(event, generation));
 }
 function deleteErrorMessage(error) {
   if (error.status === 404 || error.code === 'not_found') return '会话已不存在或不可访问。';
@@ -503,7 +543,9 @@ async function selectSession(id) {
   if (!selected) { resetWorkspace(); rememberSession(''); return '会话已不在本页或不可见，请从列表重新选择。'; }
   closeStream(); workspaceGeneration++;
   selectedSessionID = id; selectedSession = selected; rememberSession(id);
-  historyEvents = new Map(); historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false;
+  preview = null; queuedMessages.length = 0; toolStates.clear(); el('messages').replaceChildren();
+  historyLoading = false; runsLoading = false;
+  historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false;
   runsByID = new Map(); runsCursor = null; streamError = ''; streamStatus = '加载中';
   el('sessions').value = id;
   renderSessionNav();
@@ -553,7 +595,6 @@ function renderConversation() {
   el('conversation').hidden = !active;
   if (!active) {
     el('messages').replaceChildren();
-    el('execution-steps').replaceChildren();
     el('runs').replaceChildren();
     return;
   }
@@ -561,7 +602,7 @@ function renderConversation() {
   el('conversation-session').textContent = `${selectedSession.id} · ${source}${selectedSession.recovery_required ? ' · 中断待处理' : ''}`;
   el('stream-status').textContent = streamStatus;
   el('conversation-error').textContent = streamError;
-  renderMessages(); renderExecution(); renderRuns();
+  renderMessages(); renderRuns();
   const blocked = selectedSession.recovery_required;
   el('prompt').disabled = busy || blocked;
   el('submit-prompt').disabled = busy || blocked || !selectedSessionID;

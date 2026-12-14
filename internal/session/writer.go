@@ -110,6 +110,13 @@ func OpenWithStore(ctx context.Context, store Store) (*Session, error) {
 	return s, nil
 }
 
+// Sequence returns the last observed event position without reading the store.
+func (s *Session) Sequence() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seq
+}
+
 // Path is a JSONL compatibility hint; non-file stores have no filesystem path.
 func (s *Session) Path() string {
 	if f, ok := s.store.(*FileStore); ok {

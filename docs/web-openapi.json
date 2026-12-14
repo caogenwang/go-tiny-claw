@@ -27,6 +27,7 @@
     "content": {"schema": "#/components/schemas/PublicEvent", "id": "{session_id}:{seq}"},
     "checkpoint": {"schema": "#/components/schemas/Checkpoint", "id": "{session_id}:{next_seq}"},
     "run_state": {"schema": "#/components/schemas/Run", "id": null},
+    "reply_delta": {"schema": "#/components/schemas/ReplyDelta", "id": null},
     "run_sync": {"schema": "#/components/schemas/RunSync", "id": null},
     "stream_error": {"schema": "#/components/schemas/ErrorEnvelope", "id": null}
   },
@@ -177,7 +178,7 @@
       "parameters": [{"$ref": "#/components/parameters/SessionID"}],
       "get": {
         "operationId": "streamSession", "summary": "持久内容重放及版本化任务状态快照",
-        "description": "原生 EventSource 使用同源 Cookie，不把 token 放入 URL。Last-Event-ID 为 session_id:seq，必须属于 sid；存在时优先于 after_seq，两者均须合法。run_state/run_sync 不带 id，不推进内容游标。连接建立先发 run_sync，客户端分页查询 runs 以恢复全部状态；流内快照覆盖活跃任务及最新终态，不重放全部历史中间状态。心跳为注释。慢客户端断开后重放；不发送未持久化 chunk。响应开始前错误用普通 JSON，开始后读取或授权失败用无 id 的 stream_error 并关闭；写入或 flush 失败直接断开。",
+        "description": "原生 EventSource 使用同源 Cookie，不把 token 放入 URL。Last-Event-ID 为 session_id:seq，必须属于 sid；存在时优先于 after_seq，两者均须合法。run_state/run_sync 不带 id，不推进内容游标。连接建立先发 run_sync，客户端分页查询 runs 以恢复全部状态；流内快照覆盖活跃任务及最新终态，不重放全部历史中间状态。心跳为注释。慢客户端断开后重放；reply_delta 只用于当前行动回复预览，不写 id，不推进游标。响应开始前错误用普通 JSON，开始后读取或授权失败用无 id 的 stream_error 并关闭；写入或 flush 失败直接断开。",
         "parameters": [{"$ref": "#/components/parameters/AfterSeq"}, {"$ref": "#/components/parameters/LastEventID"}],
         "responses": {
           "200": {"description": "帧 schema 见 x-sse-frames；NOTIFY 仅唤醒，定时追赶补偿遗漏", "headers": {
@@ -305,6 +306,10 @@
       ], "description": "类型/字段白名单；当前用户已授权的私有会话可以公开 thinking 和 action 正文，系统/策略/压缩事件仍过滤。正文不是字符串脱敏保证。工具输出/原始 args/内部路径默认禁止"},
       "EventPage": {"type": "object", "additionalProperties": false, "required": ["items", "next_seq", "high_water_seq", "has_more"], "properties": {"items": {"type": "array", "maxItems": 500, "items": {"$ref": "#/components/schemas/PublicEvent"}}, "next_seq": {"$ref": "#/components/schemas/Seq"}, "high_water_seq": {"$ref": "#/components/schemas/Seq"}, "has_more": {"type": "boolean"}}},
       "Checkpoint": {"type": "object", "additionalProperties": false, "required": ["next_seq"], "properties": {"next_seq": {"$ref": "#/components/schemas/Seq"}}},
+      "ReplyDelta": {"type": "object", "additionalProperties": false, "required": ["session_id", "run_id", "after_seq", "reset", "text"], "properties": {
+        "session_id": {"$ref": "#/components/schemas/SessionID"}, "run_id": {"$ref": "#/components/schemas/RunID"}, "after_seq": {"$ref": "#/components/schemas/Seq"},
+        "reset": {"type": "boolean", "description": "首次发送或重连时为 true，用当前全文替换预览。"}, "text": {"type": "string", "minLength": 1}
+      }},
       "RunSync": {"type": "object", "additionalProperties": false, "required": ["session_id", "refresh_runs"], "properties": {"session_id": {"$ref": "#/components/schemas/SessionID"}, "refresh_runs": {"const": true}}},
       "ErrorCode": {"type": "string", "enum": ["invalid_request", "invalid_cursor", "cursor_out_of_range", "cursor_expired", "unauthenticated", "csrf_rejected", "not_found", "method_not_allowed", "recovery_required", "idempotency_conflict", "idempotency_in_progress", "deletion_in_progress", "session_busy", "session_not_empty", "restart_not_interrupted", "corpus_unavailable", "request_too_large", "unsupported_media_type", "quota_exceeded", "internal_error", "service_unavailable"]},
       "ErrorEnvelope": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"type": "object", "additionalProperties": false, "required": ["code", "message", "request_id"], "properties": {"code": {"$ref": "#/components/schemas/ErrorCode"}, "message": {"type": "string", "minLength": 1, "maxLength": 300}, "request_id": {"type": "string", "pattern": "^req_[A-Za-z0-9_-]{8,64}$"}}}}}

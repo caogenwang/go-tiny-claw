@@ -35,7 +35,7 @@
 CLAW_WEB_PROCESS_TEST=1 GOPROXY=off go test -v -count=1 ./internal/platform/storage -run '^TestPostgresWebOutputProcess$'
 ```
 
-确认输出中 `TestPostgresWebOutputProcess/browser_create_workspace`、`TestPostgresWebOutputProcess/browser_conversation` 和 `TestPostgresWebOutputProcess/browser_session_pages` 三个子项都为 PASS。未设置浏览器路径时父测试不会运行浏览器子项。测试在随机 PostgreSQL schema 和临时目录下启动实际 Web 二进制，Chrome 使用临时 profile 和本地管道，不需要远程调试端口。服务使用回环模拟模型，不使用真实账号或供应商密钥。
+确认输出中 `TestPostgresWebOutputProcess/browser_create_workspace`、`TestPostgresWebOutputProcess/browser_conversation` 、`TestPostgresWebOutputProcess/browser_delete_workspace` 和 `TestPostgresWebOutputProcess/browser_session_pages` 四个子项都为 PASS。未设置浏览器路径时父测试不会运行浏览器子项。测试在随机 PostgreSQL schema 和临时目录下启动实际 Web 二进制，Chrome 使用临时 profile 和本地管道，不需要远程调试端口。服务使用回环模拟模型，不使用真实账号或供应商密钥。
 
 浏览器收到服务端第一次 `201` 后，夹具只让页面看到网络失败。显式重试后浏览器观察到两次创建 POST，整页刷新后仍是两次；退出切换为无语料授权的第二个身份，创建空工作区后才出现第三次 POST。数据库核对两条会话：第一个身份一条固定语料会话，第二个身份一条空工作区会话。复验连续通过三次。另有 HTTP 测试覆盖多页目录、撤权、签名范围及失效，不能把这些说成浏览器跨重启或多人容量测试。
 
@@ -54,7 +54,9 @@ CLAW_WEB_PROCESS_TEST=1 GOPROXY=off go test -v -count=1 ./internal/platform/stor
 
 ## 第七步下一批：私有对话工作区
 
-选择会话后，页面会重新确认当前身份和会话归属，然后读取任务列表、对话消息并建立同源 SSE。登录后的工作区使用左侧会话导航和中央全高对话列，语料创建、会话选择、分页和退出登录集中在侧栏，消息区独立滚动，底部输入框固定在中央列下方。对话区只把用户消息和大模型回复渲染为左右气泡，正文通过纯文本 DOM 写入页面。思考正文、工具状态、轮次和任务生命周期收纳在中央列底部的可折叠执行过程面板，任务记录位于独立的可折叠面板。服务端投影为 thinking 和 action 事件都提供固定 phase 字段。当前用户已授权的私有会话可以展示 thinking 正文和安全执行时间线。系统提示、策略事件、上下文压缩内容、原始工具参数、工具输出、宿主路径和内部错误不会展示。
+选择会话后，页面会重新确认当前身份和会话归属，然后读取任务列表、对话消息并建立同源 SSE。登录后的工作区使用左侧会话导航和中央全高对话列，语料创建、会话选择、分页和退出登录集中在侧栏，消息区独立滚动，底部输入框固定在中央列下方。对话区只把用户消息和大模型回复渲染为左右气泡，正文通过纯文本 DOM 写入页面。模型完成思考后，对话里默认只显示最后一行非空文字。点击这行可展开全文，再点一次收起。正式答复在气泡内逐段显示，向上阅读时页面暂停跟随。任务记录保留取消入口和工具状态。
+
+生成中断线时，页面用 `reply_delta` 恢复当前预览，已保存的 `assistant/message` 替换预览。刷新后只读取历史和当前状态。切换会话时会清除原来的预览和思考展开状态。系统提示、策略事件、上下文压缩内容、原始工具参数、工具输出、宿主路径和内部错误不会展示。
 
 任务提交使用独立的随机 `Idempotency-Key`。网络错误、服务暂不可用或无法确认响应时，页面保留原 prompt 和原键，等待用户点击「用原请求重试」。页面不会因为刷新、SSE 重连或切换会话自动重发任务。任务提交成功后，任务状态由任务列表和 `run_state` 更新，公开历史由 `content` 和 `checkpoint` 继续追赶。
 

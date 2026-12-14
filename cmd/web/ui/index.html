@@ -90,7 +90,7 @@
               </summary>
               <ul>
                 <li>运行中再次发送消息会排成下一项任务。</li>
-                <li>执行过程会显示思考正文和受控工具状态。</li>
+                <li>点击对话里的思考摘要可展开全文，工具状态见任务记录。</li>
                 <li>系统提示、工具参数、工具输出、宿主路径和内部错误不会展示。</li>
                 <li>中断任务不会自动重跑，请先核对结果。</li>
               </ul>
@@ -128,21 +128,6 @@
             </section>
 
             <div class="conversation-dock">
-              <details id="execution" class="execution-panel" aria-labelledby="execution-title">
-                <summary class="section-heading">
-                  <div class="trace-summary">
-                    <span class="trace-icon" aria-hidden="true">✦</span>
-                    <div>
-                      <p class="eyebrow">LIVE TRACE</p>
-                      <h3 id="execution-title">执行过程</h3>
-                    </div>
-                  </div>
-                  <span id="execution-status" class="execution-status" role="status" aria-live="polite">等待任务</span>
-                </summary>
-                <p class="section-note">思考正文、任务状态和受控工具步骤收纳在这里。</p>
-                <ol id="execution-steps" class="execution-steps"></ol>
-              </details>
-
               <details class="runs-panel" aria-labelledby="runs-title">
                 <summary class="section-heading">
                   <div>

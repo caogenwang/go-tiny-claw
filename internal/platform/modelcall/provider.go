@@ -91,8 +91,13 @@ func New(ctx context.Context, budget *run.CallBudget, slots *scheduler.CallSlots
 	return g, nil
 }
 
-func (g *Group) Context() context.Context   { return g.ctx }
-func (g *Group) Main() provider.LLMProvider { return g.main }
+func (g *Group) Context() context.Context { return g.ctx }
+func (g *Group) Main() provider.LLMProvider {
+	if backend, ok := g.main.spec.Backend.(streamBackend); ok {
+		return &streamProvider{g.main, backend}
+	}
+	return g.main
+}
 func (g *Group) Summary() provider.LLMProvider {
 	if g.summary == nil {
 		return nil
@@ -161,9 +166,21 @@ func (g *Group) Close() error {
 	return nil
 }
 
-// Deliberately not a StreamingProvider: no transient chunk or unchecked legacy
-// stream path can bypass this adapter. A future backend may internally stream,
-// but must supply closure evidence before this synchronous attempt returns.
+// Only a bounded streaming backend can opt in. Summary calls stay synchronous.
+type streamBackend interface {
+	GenerateStreamBounded(context.Context, []schema.Message, []schema.ToolDefinition, int, func(string)) (Reply, error)
+}
+type streamProvider struct {
+	*boundedProvider
+	backend streamBackend
+}
+
+func (p *streamProvider) GenerateStream(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition, onChunk func(string)) (*schema.Message, error) {
+	return p.generate(ctx, msgs, tools, func(c context.Context, limit int) (Reply, error) {
+		return p.backend.GenerateStreamBounded(c, msgs, tools, limit, onChunk)
+	})
+}
+
 type boundedProvider struct {
 	group *Group
 	spec  Spec
@@ -172,6 +189,11 @@ type boundedProvider struct {
 var _ provider.LLMProvider = (*boundedProvider)(nil)
 
 func (p *boundedProvider) Generate(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition) (*schema.Message, error) {
+	return p.generate(ctx, msgs, tools, func(c context.Context, limit int) (Reply, error) {
+		return p.spec.Backend.GenerateBounded(c, msgs, tools, limit)
+	})
+}
+func (p *boundedProvider) generate(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition, attempt func(context.Context, int) (Reply, error)) (*schema.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -228,7 +250,7 @@ func (p *boundedProvider) Generate(ctx context.Context, msgs []schema.Message, t
 		return nil, err
 	}
 
-	reply, callErr := p.spec.Backend.GenerateBounded(callCtx, msgs, tools, p.spec.OutputLimit)
+	reply, callErr := attempt(callCtx, p.spec.OutputLimit)
 	if err := callCtx.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = errors.Join(ErrCallTimeout, err)

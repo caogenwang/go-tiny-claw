@@ -18,6 +18,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/harness"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/modelcall"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/run"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
@@ -63,6 +64,8 @@ type Environment struct {
 type Authorize func(context.Context, storage.ClaimedRun) (Environment, error)
 
 type Config struct {
+	// Preview receives action text only. Empty text releases the run's buffer.
+	Preview                                                               func(owner auth.Principal, sid, rid string, after int64, text string)
 	MaxExecutors, TokenAllowance, SessionTokenCeiling, MaxCalls, MaxTurns int
 	MaxDuration, PollInterval, OperationTimeout                           time.Duration
 	Main                                                                  modelcall.Spec
@@ -419,12 +422,29 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 			return artifacts.trace(cleanup, sess, before)
 		}
 	}
+	if publish := e.config.Preview; publish != nil {
+		defer publish(claim.Owner, claim.SessionID, claim.Binding.RunID, 0, "")
+		opts.Reporter = replyReporter(func(ctx context.Context, text string) {
+			if ctx.Err() == nil && text != "" {
+				publish(claim.Owner, claim.SessionID, claim.Binding.RunID, sess.Sequence(), text)
+			}
+		})
+	}
 	result, err := harness.Run(group.Context(), env.Business, opts)
 	if err == nil && (result == nil || result.Session != sess) {
 		return out, ErrConfig
 	}
 	return out, err
 }
+
+// Only action chunks are transient. All other messages use committed replay.
+type replyReporter func(context.Context, string)
+
+func (r replyReporter) OnChunk(ctx context.Context, text string)         { r(ctx, text) }
+func (replyReporter) OnThinking(context.Context)                         {}
+func (replyReporter) OnMessage(context.Context, string)                  {}
+func (replyReporter) OnToolCall(context.Context, string, string)         {}
+func (replyReporter) OnToolResult(context.Context, string, string, bool) {}
 
 func completionEvidence(runErr, controlErr, cause error, userCanceled, closed bool, total, limit int) run.CompletionEvidence {
 	e := run.CompletionEvidence{ExecutorStopped: true, CloseConfirmed: closed, ExecutionFailed: runErr != nil || controlErr != nil, MaxTurnsReached: errors.Is(runErr, engine.ErrMaxTurnsExceeded)}

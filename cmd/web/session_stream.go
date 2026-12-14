@@ -26,9 +26,10 @@ const (
 )
 
 type sessionStreams struct {
-	hub    *eventstream.Hub
-	mu     sync.Mutex
-	active [maxStreamConnections]auth.Principal
+	previews *replyPreviews
+	hub      *eventstream.Hub
+	mu       sync.Mutex
+	active   [maxStreamConnections]auth.Principal
 }
 
 func (s *sessionStreams) reserve(p auth.Principal) (release func(), quota bool) {
@@ -166,7 +167,8 @@ func (p *webPlatform) serveSessionStream(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	write(stateSSE(initial[0])) // NextState's first result is exactly run_sync
-	err = deliverStream(ctx, sub, sid, first, check, write, id.ExpiresAt)
+	reader := previewReader{previews: p.streams.previews, key: previewKey{id.Principal, sid}}
+	err = deliverStream(ctx, sub, sid, first, check, write, id.ExpiresAt, &reader)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, eventstream.ErrClosed) {
 		_, code, message := streamFailure(err)
 		b, _ := json.Marshal(errorEnvelope{Error: apiError{Code: code, Message: message, RequestID: newRequestID()}})
@@ -188,10 +190,16 @@ func pull[T any](ctx context.Context, wg *sync.WaitGroup, next func(context.Cont
 	return c
 }
 
-func deliverStream(parent context.Context, sub *eventstream.Subscription, sid string, first eventstream.Batch, check func() error, write func(string), expires time.Time) error {
+func deliverStream(parent context.Context, sub *eventstream.Subscription, sid string, first eventstream.Batch, check func() error, write func(string), expires time.Time, reader *previewReader) error {
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
+	var preview <-chan time.Time
+	if reader.previews != nil {
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		preview = ticker.C
+	}
 	heartbeat := time.NewTicker(sseHeartbeat)
 	defer heartbeat.Stop()
 	verify := time.NewTicker(2 * time.Second)
@@ -242,6 +250,13 @@ func deliverStream(parent context.Context, sub *eventstream.Subscription, sid st
 				write("event: " + f.Event + "\nid: " + sid + ":" + strconv.FormatInt(f.Seq, 10) + "\ndata: " + f.JSON + "\n\n")
 				index++
 				preferState = true
+			}
+		case <-preview:
+			if frame := reader.next(); frame != "" {
+				if err := check(); err != nil {
+					return err
+				}
+				write(frame)
 			}
 		case <-heartbeat.C:
 			if err := check(); err != nil {

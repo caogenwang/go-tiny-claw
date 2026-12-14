@@ -66,6 +66,8 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	blocked, release := make(chan struct{}), make(chan struct{})
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Stream   bool
+			Tools    []json.RawMessage
 			Messages []struct {
 				Role    string
 				Content json.RawMessage
@@ -89,16 +91,38 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		last := req.Messages[len(req.Messages)-1]
-		if last.Role == "tool" {
-			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"finished"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+		hasToolResult := false
+		for _, m := range req.Messages {
+			if m.Role == "user" && bytes.Equal(m.Content, []byte(`"read fixture"`)) {
+				hasToolResult = false
+			}
+			if m.Role == "tool" {
+				hasToolResult = true
+			}
+		}
+		if !req.Stream {
+			if len(req.Tools) != 0 {
+				t.Error("action did not request a stream")
+			}
+			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"先检查 fixture 文件，再给出结果。\n思考末行\n\n"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
 			return
 		}
-		if last.Role == "user" {
-			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"先检查 fixture 文件，再给出结果。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
-			return
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(data string) { io.WriteString(w, "data: "+data+"\n\n"); w.(http.Flusher).Flush() }
+		if hasToolResult {
+			send(`{"choices":[{"index":0,"delta":{"role":"assistant","content":"fin"}}]}`)
+			select {
+			case <-time.After(1200 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			send(`{"choices":[{"index":0,"delta":{"content":"ished"},"finish_reason":"stop"}]}`)
+		} else {
+			send(`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}`)
+			send(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"sample.txt\"}"}}]},"finish_reason":"tool_calls"}]}`)
 		}
-		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"sample.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+		send(`{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
+		send("[DONE]")
 	}))
 	defer mock.Close()
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -241,7 +265,7 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 			seenTool = true
 		}
 	}
-	if !seenTool || !bytes.Contains(page, []byte(`"finished"`)) || !bytes.Contains(page, []byte(`"先检查 fixture 文件，再给出结果。"`)) || !bytes.Contains(page, []byte(`"phase":"thinking"`)) || bytes.Contains(page, []byte("sample.txt")) || bytes.Contains(page, []byte("fixture output")) || bytes.Contains(page, []byte(`"arguments"`)) {
+	if !seenTool || !bytes.Contains(page, []byte(`"finished"`)) || !bytes.Contains(page, []byte(`先检查 fixture 文件，再给出结果。`)) || !bytes.Contains(page, []byte(`"phase":"thinking"`)) || bytes.Contains(page, []byte("sample.txt")) || bytes.Contains(page, []byte("fixture output")) || bytes.Contains(page, []byte(`"arguments"`)) {
 		t.Fatal("unsafe or incomplete history projection")
 	}
 	app.request(t, "GET", history+"?after_seq=9223372036854775807", "", 400)

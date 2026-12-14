@@ -124,7 +124,7 @@ func (b *OpenAIBackend) InputUpperBound(ctx context.Context, msgs []schema.Messa
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if _, err := b.requestBody(msgs, tools, b.maxOutput); err != nil {
+	if _, err := b.requestBody(msgs, tools, b.maxOutput, false); err != nil {
 		return 0, errors.Join(run.ErrCallBound, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -147,6 +147,15 @@ func modelTransportError(err error) error {
 // middleware, redirects, replayable body or alternate output parameter is used.
 // A caller's deadline can only be shortened; even standalone calls are finite.
 func (b *OpenAIBackend) GenerateBounded(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition, output int) (reply Reply, callErr error) {
+	return b.generate(ctx, msgs, tools, output, nil)
+}
+func (b *OpenAIBackend) GenerateStreamBounded(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition, output int, onChunk func(string)) (Reply, error) {
+	if onChunk == nil {
+		return Reply{ResourcesClosed: true}, ErrModelProtocol
+	}
+	return b.generate(ctx, msgs, tools, output, onChunk)
+}
+func (b *OpenAIBackend) generate(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition, output int, onChunk func(string)) (reply Reply, callErr error) {
 	reply.ResourcesClosed = true // No response resource exists yet.
 	if output < 1 || output > b.maxOutput {
 		return reply, run.ErrCallBound
@@ -165,7 +174,7 @@ func (b *OpenAIBackend) GenerateBounded(ctx context.Context, msgs []schema.Messa
 	if err := callCtx.Err(); err != nil {
 		return reply, err
 	}
-	body, err := b.requestBody(msgs, tools, output)
+	body, err := b.requestBody(msgs, tools, output, onChunk != nil)
 	if err != nil {
 		return reply, errors.Join(run.ErrCallBound, err)
 	}
@@ -187,7 +196,11 @@ func (b *OpenAIBackend) GenerateBounded(ctx context.Context, msgs []schema.Messa
 		}
 	}()
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
+	accept := "application/json"
+	if onChunk != nil {
+		accept = "text/event-stream"
+	}
+	req.Header.Set("Accept", accept)
 	if b.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+b.apiKey)
 	}
@@ -212,8 +225,12 @@ func (b *OpenAIBackend) GenerateBounded(ctx context.Context, msgs []schema.Messa
 	}
 	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	encoding := resp.Header.Get("Content-Encoding")
-	if err != nil || media != "application/json" || (encoding != "" && encoding != "identity") {
+	if err != nil || media != accept || (encoding != "" && encoding != "identity") {
 		return reply, ErrModelProtocol
+	}
+	if onChunk != nil {
+		reply.Message, reply.UsageComplete, callErr = decodeOpenAIStream(resp.Body, b.responseBytes, onChunk)
+		return reply, callErr
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(b.responseBytes)+1))
 	if err != nil {

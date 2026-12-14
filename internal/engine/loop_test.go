@@ -829,6 +829,14 @@ func TestThinkingContentReachesThoughtReporter(t *testing.T) {
 	}
 }
 
+func TestThinkingWithBlankActionFails(t *testing.T) {
+	sess := newTestSession(t, "blank-action")
+	eng := NewAgentEngine(&repliesProvider{replies: []string{"阶段输出", " \n\t"}}, &slowRegistry{}, true)
+	if err := eng.Run(context.Background(), sess, "测试任务", nil); err == nil {
+		t.Fatal("blank action without tool calls reported success")
+	}
+}
+
 // ThoughtReporter 是可选的：没实现它的通道（以及 nil）在开启思考时照常运行。
 func TestThinkingWithoutThoughtReporter(t *testing.T) {
 	t.Run("只实现 Reporter", func(t *testing.T) {
