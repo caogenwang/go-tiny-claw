@@ -14,6 +14,9 @@ internal/provider/classify.go
 internal/provider/claude.go
 internal/provider/endpoint.go
 internal/provider/interface.go
+internal/provider/image/interface.go
+internal/provider/image/mock.go
+internal/provider/image/provider.go
 internal/provider/mock.go
 internal/provider/openai.go
 internal/schema/message.go
@@ -30,6 +33,7 @@ internal/skills/run.go
 internal/tools/bash.go
 internal/tools/edit_file.go
 internal/tools/glob.go
+internal/tools/generate_image.go
 internal/tools/grep.go
 internal/tools/load_skill.go
 internal/tools/paths.go

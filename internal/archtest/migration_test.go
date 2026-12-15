@@ -29,6 +29,7 @@ var kernelPackages = []string{
 	"internal/observability",
 	"internal/policy",
 	"internal/provider",
+	"internal/provider/image",
 	"internal/schema",
 	"internal/session",
 	"internal/skills",
