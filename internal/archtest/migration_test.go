@@ -31,6 +31,7 @@ var kernelPackages = []string{
 	"internal/provider",
 	"internal/schema",
 	"internal/session",
+	"internal/skills",
 	"internal/tools",
 }
 

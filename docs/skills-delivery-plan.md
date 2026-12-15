@@ -93,3 +93,4 @@
 
 - 计划基线：从 `96f5223` 开始，按以上步骤递增交付，计划本身单独提交。
 - 第 1 步：[运行契约](skills-architecture.md)、[Manifest v1](skills-manifest.md)、[信任与授权](skills-security.md)。仅定义目标及兼容边界，未改变运行代码。
+- 第 2 步：新增 `internal/skills`、项目自带的文字技能 `system:architecture-outline` 及 Go Embed 来源。验证格式、同名隔离、跨工作区、资源快照及并发读取；`GOPROXY=off go test -p 2 -race -count=1 ./internal/skills ./internal/archtest ./internal/context ./internal/tools` 通过。此步仅提供注册能力，下一步接 CLI。
