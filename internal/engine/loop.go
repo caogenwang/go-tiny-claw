@@ -253,7 +253,7 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 		}
 
 		turn := lastTurn + used
-		if err := sess.AppendTurnStart(turn); err != nil {
+		if err := sess.AppendRunTurn(turn, used == 1, e.promptLayers.SkillBindings); err != nil {
 			return err
 		}
 		// 用户消息属于第一轮：续跑时它是这一次任务的新输入，不是历史的开头。
@@ -439,8 +439,6 @@ func (e *AgentEngine) runTurn(
 			}
 			durationMS := time.Since(started).Milliseconds()
 
-			finalOutput := result.Output
-
 			// 同参连续失败计数：真实执行失败累加，成功清零；策略拒绝不算执行，不计。
 			// decide 下一轮读它，同参失败达到阈值即拒，理由走 policy/decision 而不是注入发言。
 			if verdict.Decision == policy.Allow {
@@ -455,16 +453,10 @@ func (e *AgentEngine) runTurn(
 			}
 
 			// 落盘的就是回给模型的原文：派生不能凭空加工内容（I1）。
-			final := schema.ToolResult{
-				ToolCallID: result.ToolCallID,
-				Output:     finalOutput,
-				IsError:    result.IsError,
-				ErrorKind:  result.ErrorKind,
-			}
-			record(final, call.Name, durationMS)
+			record(result, call.Name, durationMS)
 
 			if reporter != nil {
-				displayOutput := finalOutput
+				displayOutput := result.Output
 				if len(displayOutput) > 200 {
 					displayOutput = displayOutput[:200] + "... (已截断)"
 				}

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 )
 
 // List 只列名字与触发条件，正文不进系统提示——否则技能数量一多提示词就无限膨胀。
@@ -31,7 +33,10 @@ func TestSkillListOmitsBody(t *testing.T) {
 // TestParseSkillMDTriggers 验证 frontmatter 中的 triggers 字段被正确解析。
 func TestParseSkillMDTriggers(t *testing.T) {
 	content := "---\nname: nginx\ndescription: nginx 排障\ntriggers: nginx, 5xx, error.log\n---\n\n正文内容。"
-	sk := parseSkillMD(content)
+	sk, _, err := skills.Parse("nginx", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if sk.Name != "nginx" {
 		t.Errorf("name = %q, want nginx", sk.Name)
 	}

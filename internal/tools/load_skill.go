@@ -3,26 +3,28 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 )
 
-// LoadSkillTool 让模型按名称主动加载技能正文。
-// 比 read_file 读原始文件更安全：路径固定在 .claw/skills/<name>/SKILL.md，
-// 模型无法用它读任意文件，输出只含技能正文（frontmatter 已剥除）。
-type LoadSkillTool struct {
-	workDir string
-}
+// LoadSkillTool uses a run snapshot, never a model-provided path.
+type LoadSkillTool struct{ run *skills.Run }
 
 func NewLoadSkillTool(workDir string) *LoadSkillTool {
-	return &LoadSkillTool{workDir: workDir}
+	catalog, _, err := skills.Build(skills.Workspace(workDir))
+	if err != nil {
+		catalog = &skills.Registry{}
+	}
+	return NewRunSkillTool(skills.NewRun(catalog, nil))
 }
+
+func NewRunSkillTool(run *skills.Run) *LoadSkillTool { return &LoadSkillTool{run} }
 
 func (t *LoadSkillTool) Name() string { return "load_skill" }
 
@@ -39,13 +41,13 @@ func (t *LoadSkillTool) Meta() schema.ToolMeta {
 func (t *LoadSkillTool) Definition() schema.ToolDefinition {
 	return schema.ToolDefinition{
 		Name:        t.Name(),
-		Description: "按名称加载专业技能的正文。名称来自技能清单（系统提示中列出）。返回技能的完整指令正文，加载后应严格照它执行。",
+		Description: "按名称加载专业技能的正文。名称来自技能清单（系统提示中列出）。首次加载返回完整正文，重复加载不重复注入。",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"name": map[string]interface{}{
 					"type":        "string",
-					"description": "技能名称，如 nginx、deploy。与 .claw/skills/<name>/ 目录名一致。",
+					"description": "优先使用索引中的限定名称，如 system:example。",
 				},
 			},
 			"required": []string{"name"},
@@ -57,45 +59,34 @@ type loadSkillArgs struct {
 	Name string `json:"name"`
 }
 
-func (t *LoadSkillTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
-	var input loadSkillArgs
-	if err := json.Unmarshal(args, &input); err != nil {
-		return "", errkind.Wrap(errkind.InvalidArgs, fmt.Errorf("参数解析失败: %w", err))
-	}
-	name := strings.TrimSpace(input.Name)
-	if name == "" {
-		return "", errkind.Errorf(errkind.InvalidArgs, "name 不能为空")
-	}
-	// 拒绝路径分隔符和特殊字符，name 必须是一段简单标识符。
-	if strings.ContainsAny(name, "/\\.") {
-		return "", errkind.Errorf(errkind.InvalidArgs, "name 不合法：不能包含路径分隔符或 ..")
-	}
-
-	skillPath := filepath.Join(t.workDir, ".claw", "skills", name, "SKILL.md")
-	raw, err := os.ReadFile(skillPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", errkind.Errorf(errkind.NotFound, "技能 %q 不存在", name)
-		}
-		return "", errkind.Wrap(errkind.Internal, err)
-	}
-
-	body := extractSkillBody(string(raw))
-	if body == "" {
-		return "", errkind.Errorf(errkind.NotFound, "技能 %q 正文为空", name)
-	}
-	return body, nil
+func (t *LoadSkillTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	load, err := t.load(ctx, args)
+	return load.Body, err
 }
 
-// extractSkillBody 从 SKILL.md 内容中剥离 frontmatter，返回正文。
-// 若无 frontmatter，返回原始内容。避免导入 internal/context 以防循环依赖。
-func extractSkillBody(content string) string {
-	if !strings.HasPrefix(content, "---\n") && !strings.HasPrefix(content, "---\r\n") {
-		return strings.TrimSpace(content)
+func (t *LoadSkillTool) load(ctx context.Context, args json.RawMessage) (skills.Load, error) {
+	if err := ctx.Err(); err != nil {
+		return skills.Load{}, errkind.Wrap(errkind.Canceled, err)
 	}
-	parts := strings.SplitN(content, "---", 3)
-	if len(parts) == 3 {
-		return strings.TrimSpace(parts[2])
+	var input loadSkillArgs
+	if err := json.Unmarshal(args, &input); err != nil {
+		return skills.Load{}, errkind.Wrap(errkind.InvalidArgs, fmt.Errorf("参数解析失败: %w", err))
 	}
-	return strings.TrimSpace(content)
+	load, err := t.run.Activate(strings.TrimSpace(input.Name), skills.Model)
+	if err != nil {
+		kind := errkind.Denied
+		switch {
+		case errors.Is(err, skills.ErrMissing):
+			kind = errkind.NotFound
+		case errors.Is(err, skills.ErrManifest):
+			kind = errkind.InvalidArgs
+		case errors.Is(err, skills.ErrAmbiguous):
+			kind = errkind.Conflict
+		}
+		return skills.Load{}, errkind.Wrap(kind, err)
+	}
+	if len(load.Bindings) == 0 {
+		load.Body = "技能已在本次任务中加载。"
+	}
+	return load, nil
 }

@@ -26,6 +26,7 @@ internal/session/store.go
 internal/session/writer.go
 internal/skills/manifest.go
 internal/skills/registry.go
+internal/skills/run.go
 internal/tools/bash.go
 internal/tools/edit_file.go
 internal/tools/glob.go

@@ -40,12 +40,33 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 	if err != nil {
 		return nil, err
 	}
-	return deriveMessages(events, opts, func(ev Event) bool { return !dropped[ev.Seq] })
+	// A run can start with an unchanged system prompt, or after an interrupted run.
+	var start int64
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type != TypeTurnStart {
+			continue
+		}
+		var turn TurnStart
+		if err := events[i].Decode(&turn); err != nil {
+			return nil, err
+		}
+		if turn.RunStart {
+			start = events[i].Seq
+			break
+		}
+	}
+	return deriveMessages(events, opts, start, func(ev Event) bool { return !dropped[ev.Seq] })
 }
 
 // deriveMessages 是 DeriveMessages 的内部形态：keep 决定哪些事件参与派生。
 // 摘要输入靠它反向过滤——只保留被丢弃的事件，还原出旧对话（见 droppedMessages）。
-func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) ([]schema.Message, error) {
+func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep func(Event) bool) ([]schema.Message, error) {
+	// Track by conversation offset, not call ID (IDs can repeat in later turns).
+	type pin struct {
+		offset int
+		body   string
+	}
+	var pins []pin
 	var (
 		conv       []schema.Message
 		system     string
@@ -67,6 +88,9 @@ func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) (
 				})
 				continue
 			}
+			if len(res.Skills) > 0 {
+				pins = append(pins, pin{len(conv), res.Output})
+			}
 			conv = append(conv, renderToolResult(call.ID, res))
 		}
 		pending, pendingIDs, results = nil, map[string]bool{}, map[string]ToolResult{}
@@ -74,6 +98,15 @@ func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) (
 
 	for _, ev := range events {
 		if !keep(ev) {
+			if runStart > 0 && ev.Seq > runStart && ev.Type == TypeToolResult {
+				var result ToolResult
+				if err := ev.Decode(&result); err != nil {
+					return nil, err
+				}
+				if len(result.Skills) > 0 {
+					pins = append(pins, pin{-1, result.Output})
+				}
+			}
 			continue
 		}
 		// 结果阶段只在确定结束时结算，避免 policy/decision 这类过程事件把结果挤散。
@@ -164,6 +197,12 @@ func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) (
 			if _, dup := results[d.CallID]; dup {
 				return nil, fmt.Errorf("第 %d 条事件：工具结果 %q 重复出现", ev.Seq, d.CallID)
 			}
+			// Never feed skill instructions to the summarizer or a later run.
+			// Leave the observation in place so the original tool call stays paired.
+			if d.Name == "load_skill" && !d.IsError && (runStart < 0 || ev.Seq < runStart) {
+				d.Output = "[技能正文仅在原任务内有效]"
+				d.Skills = nil
+			}
 			results[d.CallID] = d
 
 		case TypePolicyDecision:
@@ -221,7 +260,18 @@ func deriveMessages(events []Event, opts DeriveOptions, keep func(Event) bool) (
 		}
 		conv = append(conv, schema.Message{Role: schema.RoleUser, Content: cue})
 	}
-	conv = trimWindow(conv, opts.MaxMessages)
+	conv, cut := trimWindow(conv, opts.MaxMessages)
+	// Restore evicted observations as user-level context, never as unpaired
+	// tool results or higher-priority system instructions.
+	var restored []schema.Message
+	for _, p := range pins {
+		if p.offset < cut {
+			restored = append(restored, schema.Message{Role: schema.RoleUser, Content: "[本次任务已加载的技能]\n" + p.body})
+		}
+	}
+	if len(restored) > 0 {
+		conv = append(restored, conv...)
+	}
 	// 摘要代表被丢弃的旧对话，放在最前面（system 之后、保留轮之前），
 	// 且在窗口裁剪之后插入，因此不会被 MaxMessages 裁掉。
 	if len(summaries) > 0 {
@@ -281,17 +331,18 @@ func renderToolResult(callID string, res ToolResult) schema.Message {
 // trimWindow 保留最后 max 条会话消息。
 // 头部被裁掉后可能出现两类断裂，都要在这里修好：
 // 失去调用方的 tool 结果（删除）、失去上下文的 assistant 回复（前补占位 user）。
-func trimWindow(conv []schema.Message, max int) []schema.Message {
+func trimWindow(conv []schema.Message, max int) ([]schema.Message, int) {
 	if max <= 0 || len(conv) <= max {
-		return conv
+		return conv, 0
 	}
 
 	cut := append([]schema.Message(nil), conv[len(conv)-max:]...)
 	for len(cut) > 0 && cut[0].Role == schema.RoleUser && cut[0].ToolCallID != "" {
 		cut = cut[1:]
 	}
+	removed := len(conv) - len(cut)
 	if len(cut) > 0 && cut[0].Role == schema.RoleAssistant {
 		cut = append([]schema.Message{{Role: schema.RoleUser, Content: dummyUserContent}}, cut...)
 	}
-	return cut
+	return cut, removed
 }

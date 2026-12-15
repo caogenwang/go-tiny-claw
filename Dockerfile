@@ -7,6 +7,7 @@ RUN go mod download
 COPY cmd/claw/ ./cmd/claw/
 COPY cmd/web/ ./cmd/web/
 COPY internal/ ./internal/
+COPY skills/ ./skills/
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
     -o /out/claw ./cmd/claw \

@@ -132,9 +132,22 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 	}
 
 	// 3. 执行工具逻辑 (如果所有 Middleware 都放行了)
-	output, err := tool.Execute(ctx, call.Arguments)
-
 	result := schema.ToolResult{ToolCallID: call.ID}
+	var output string
+	var err error
+	// Only this concrete loader enforces the atomic per-run body budget. A
+	// third-party tool with the same name must still use the ordinary sink.
+	if loader, ok := tool.(*LoadSkillTool); ok {
+		load, loadErr := loader.load(ctx, call.Arguments)
+		if loadErr == nil {
+			result.Output = load.Body
+			result.Skills = load.Bindings
+			return result
+		}
+		err = loadErr
+	} else {
+		output, err = tool.Execute(ctx, call.Arguments)
+	}
 	if err != nil {
 		// Keep captured output (e.g. stderr) along with the tool's failure.
 		if output != "" {

@@ -13,6 +13,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/harness"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 	"github.com/larksuite/oapi-sdk-go/v3/core/httpserverext"
 )
@@ -36,7 +37,16 @@ func main() {
 
 	// 2. 每条消息一段独立运行：会话按群隔离（sessionID = chatId），装配交给内核
 	runFactory := func(ctx context.Context, sessionID, prompt string, reporter engine.Reporter) error {
-		_, err := harness.Run(ctx, opsBusiness(), harness.Options{
+		catalog, issues, err := skills.Build(skills.Workspace(workDir))
+		if err != nil {
+			return err
+		}
+		for _, issue := range issues {
+			log.Printf("跳过无效技能: %v", issue)
+		}
+		_, err = harness.Run(ctx, opsBusiness(), harness.Options{
+			Skills: catalog,
+
 			WorkDir:   workDir,
 			Model:     modelName,
 			Provider:  llmProvider,
@@ -77,7 +87,7 @@ func opsBusiness() business.Business {
 		},
 		Prompt: business.PromptLayers{
 			Dynamic: func(state business.State) string {
-				return ctxpkg.LoadProjectContext(state.WorkDir)
+				return ctxpkg.LoadProjectGuide(state.WorkDir)
 			},
 		},
 		Policy:         opsPolicy,

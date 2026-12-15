@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 )
 
 type Role string
@@ -36,10 +37,11 @@ type ToolCall struct {
 }
 
 type ToolResult struct {
-	ToolCallID string       `json:"tool_call_id"`
-	Output     string       `json:"output"`
-	IsError    bool         `json:"is_error"`
-	ErrorKind  errkind.Kind `json:"error_kind,omitempty"`
+	Skills     []skills.Binding `json:"skills,omitempty"`
+	ToolCallID string           `json:"tool_call_id"`
+	Output     string           `json:"output"`
+	IsError    bool             `json:"is_error"`
+	ErrorKind  errkind.Kind     `json:"error_kind,omitempty"`
 }
 
 type ToolDefinition struct {

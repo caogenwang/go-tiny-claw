@@ -12,10 +12,10 @@ import (
 // 四层预算上限（tokens）：超出时分层压缩或裁剪，内核不强制裁剪但记录预警。
 // 修改时同步更新 docs/context-management.md 的预算分配表。
 const (
-	BudgetL0Kernel  = 200  // L0 内核提示（固定，缓存后不重复计费）
-	BudgetL1Role    = 300  // L1 角色定义
+	BudgetL0Kernel   = 200 // L0 内核提示（固定，缓存后不重复计费）
+	BudgetL1Role     = 300 // L1 角色定义
 	BudgetL2Playbook = 500 // L2 行动手册 + 技能 / AGENTS.md 索引
-	BudgetL3Dynamic = 200  // L3 当前上下文（工作区、会话状态）
+	BudgetL3Dynamic  = 200 // L3 当前上下文（工作区、会话状态）
 )
 
 // LayerTokens 估算已组合系统提示中各层占用的 token 数。
@@ -74,19 +74,19 @@ func Compose(state business.State, layers business.PromptLayers) schema.Message 
 	return schema.Message{Role: schema.RoleSystem, Content: prompt.String()}
 }
 
-// LoadProjectContext 读取项目自带的规范与技能索引，供业务放进 L2/L3。
-// 内核不调用它：认识 AGENTS.md 与 .claw/skills 的是业务，不是内核。
-//
-// 两者都只取「导航索引」而不是全文：AGENTS.md 压成标题 + 每段首句，技能只列
-// 名字与触发条件。正文仍可通过 read_file 按需读，系统提示不随项目规模无限膨胀。
+// LoadProjectContext keeps the historical workspace-only entry point.
 func LoadProjectContext(workDir string) string {
+	return LoadProjectGuide(workDir) + NewSkillLoader(workDir).List()
+}
+
+// LoadProjectGuide does not scan skill directories.
+func LoadProjectGuide(workDir string) string {
 	var out strings.Builder
 
 	if content, err := os.ReadFile(filepath.Join(workDir, "AGENTS.md")); err == nil {
 		out.WriteString("# 项目专属指南索引 (AGENTS.md 摘要，正文用 read_file 按需读)\n")
 		out.WriteString(summarizeMarkdown(string(content)))
 	}
-	out.WriteString(NewSkillLoader(workDir).List())
 
 	return out.String()
 }

@@ -94,3 +94,4 @@
 - 计划基线：从 `96f5223` 开始，按以上步骤递增交付，计划本身单独提交。
 - 第 1 步：[运行契约](skills-architecture.md)、[Manifest v1](skills-manifest.md)、[信任与授权](skills-security.md)。仅定义目标及兼容边界，未改变运行代码。
 - 第 2 步：新增 `internal/skills`、项目自带的文字技能 `system:architecture-outline` 及 Go Embed 来源。验证格式、同名隔离、跨工作区、资源快照及并发读取；`GOPROXY=off go test -p 2 -race -count=1 ./internal/skills ./internal/archtest ./internal/context ./internal/tools` 通过。此步仅提供注册能力，下一步接 CLI。
+- 第 3 步：CLI 共用每任务快照、显式/自动/模型激活和依赖预算。首个 `turn/start` 记录任务边界与 Playbook 绑定，`tool/result` 记录模型加载绑定；压缩或裁剪后从原事件恢复本次正文，不将正文送入摘要或带到下一任务。未装配技能的入口不再扫描目录。模拟模型已验证 8658 字节完整传递、去重及旧版本重放，示例工作区、依赖循环、深度与并发限额、普通工具溢写回归通过。离线全仓 Go 测试、vet、9 包定向 race、禁用 CGO 的 CLI/Web 编译通过；未构建 Docker 镜像，未做真实模型、数据库或浏览器专项。

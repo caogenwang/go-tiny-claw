@@ -21,15 +21,14 @@ func clawBusiness(planMode bool, extraTools []tools.BaseTool) business.Business 
 				tools.NewEditFileTool(workDir),
 				tools.NewGrepTool(workDir),
 				tools.NewGlobTool(workDir),
-				tools.NewLoadSkillTool(workDir),
 			}
 			return append(base, extraTools...)
 		},
 		Prompt: business.PromptLayers{
 			Playbook: planPlaybook(planMode),
-			// AGENTS.md 与 .claw/skills 是项目自带的内容，由业务决定要不要读。
+			// 技能索引由 Harness 使用本次任务的同一份快照生成。
 			Dynamic: func(state business.State) string {
-				return ctxpkg.LoadProjectContext(state.WorkDir)
+				return ctxpkg.LoadProjectGuide(state.WorkDir)
 			},
 		},
 		Policy:         policy.AllowAll,

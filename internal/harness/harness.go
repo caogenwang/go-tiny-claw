@@ -8,23 +8,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/business"
-	ctxpkg "github.com/caogenwang/go-tiny-claw/internal/context"
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
 // Options 只含运行参数，不含业务语义。
 type Options struct {
+	// Skills is an already authorized snapshot. Nil disables all skill discovery.
+	Skills *skills.Registry
+	// EnableSkillTool separately opts into model-initiated loading.
+	EnableSkillTool bool
 	// WorkDir 是工具与文件系统边界所在的工作区。
 	WorkDir string
 	// Model 写进会话日志并用于计价。
@@ -133,6 +136,34 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		p = opts.WrapProvider(p)
 	}
 
+	prompt := opts.Prompt
+	if opts.Skills != nil {
+		run := skills.NewRun(opts.Skills, func(name string) bool {
+			if name == "spawn_subagent" && b.EnableSubagent {
+				return true
+			}
+			_, ok := registry.Spec(name)
+			return ok
+		})
+		if opts.EnableSkillTool {
+			registry.Register(tools.NewRunSkillTool(run))
+		}
+		load, rest, loadErr := run.Resolve(prompt)
+		if loadErr != nil {
+			return nil, errors.Join(fmt.Errorf("激活技能失败: %w", loadErr), sess.Close())
+		}
+		if load.Body != "" {
+			b.Prompt.Playbook = strings.TrimRight(b.Prompt.Playbook, "\n") + "\n\n# 激活技能\n" + load.Body
+			b.Prompt.SkillBindings = load.Bindings
+			if rest != "" {
+				prompt = rest
+			}
+		}
+		if opts.EnableSkillTool {
+			b.Prompt.Playbook += run.Index()
+		}
+	}
+
 	engineOpts := []engine.EngineOption{
 		engine.WithPrompt(b.Prompt),
 		// nil 策略不生效，引擎保留默认拒绝。
@@ -162,26 +193,6 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	// 运行期输入通道为 nil 时不装配，Run 不接受中途输入。
 	if opts.Inbox != nil {
 		engineOpts = append(engineOpts, engine.WithInbox(opts.Inbox))
-	}
-
-	// 斜杠命令解析：/skill-name [实际任务]
-	// 检测到技能时，把正文追加到 Playbook（L2），并用剩余部分作为实际 prompt。
-	// 加载失败时降级为无技能运行——警告即可，不中止任务。
-	prompt := opts.Prompt
-	if skillBody, rest, err := ctxpkg.ResolveSkillFromPrompt(opts.Prompt, opts.WorkDir); err != nil {
-		log.Printf("[Harness] skill 加载失败，降级运行: %v", err)
-	} else if skillBody != "" {
-		b.Prompt.Playbook = strings.TrimRight(b.Prompt.Playbook, "\n") + "\n\n# 激活技能\n" + skillBody
-		if rest != "" {
-			prompt = rest
-		}
-		// 更新 engineOpts 中的 Prompt（已加入 opts 的原始值）
-		engineOpts[0] = engine.WithPrompt(b.Prompt)
-	} else if sk := ctxpkg.AutoResolveSkill(opts.Prompt, opts.WorkDir); sk != nil {
-		// 关键词自动匹配：prompt 不含斜杠但命中某技能的触发词
-		log.Printf("[Harness] 关键词匹配自动加载技能 %q", sk.Name)
-		b.Prompt.Playbook = strings.TrimRight(b.Prompt.Playbook, "\n") + "\n\n# 激活技能\n" + sk.Body
-		engineOpts[0] = engine.WithPrompt(b.Prompt)
 	}
 
 	eng := engine.NewAgentEngine(p, registry, opts.Thinking, engineOpts...)

@@ -6,6 +6,7 @@ package business
 
 import (
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
@@ -24,6 +25,8 @@ type PromptLayers struct {
 	Role string
 	// Playbook 是 L2：静态方法与技能正文。
 	Playbook string
+	// SkillBindings identifies the instructions included in Playbook for this run.
+	SkillBindings []skills.Binding
 	// Dynamic 是 L3：随运行状态变化的内容，可为 nil。
 	Dynamic func(State) string
 }

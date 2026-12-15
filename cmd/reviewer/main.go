@@ -23,6 +23,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
@@ -55,7 +56,16 @@ func main() {
 	fmt.Println("==================================================")
 
 	start := time.Now()
+	catalog, issues, err := skills.Build(skills.Workspace(workDir))
+	if err != nil {
+		log.Fatalf("加载技能目录失败: %v", err)
+	}
+	for _, issue := range issues {
+		log.Printf("跳过无效技能: %v", issue)
+	}
 	res, runErr := harness.Run(context.Background(), reviewerBusiness(), harness.Options{
+		Skills: catalog,
+
 		WorkDir:   workDir,
 		Model:     ep.Model,
 		Provider:  provider.NewOpenAICompatibleProvider(ep.BaseURL, ep.APIKey, ep.Model),
@@ -107,7 +117,7 @@ func reviewerBusiness() business.Business {
 			Role:     "代码审查助手。只读，不修改任何文件。",
 			Playbook: reviewPlaybook,
 			Dynamic: func(state business.State) string {
-				return ctxpkg.LoadProjectContext(state.WorkDir)
+				return ctxpkg.LoadProjectGuide(state.WorkDir)
 			},
 		},
 		Policy: readOnlyPolicy,

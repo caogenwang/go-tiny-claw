@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 )
 
 // FormatVersion 是事件格式的版本，写在 session/start 里。
@@ -94,9 +95,11 @@ type SystemPrompt struct {
 	Hash    string `json:"hash"`
 }
 
-// TurnStart 标记一轮的开始，仅用于投影。
+// TurnStart records a run boundary independently of system prompt deduplication.
 type TurnStart struct {
-	Turn int `json:"turn"`
+	RunStart bool             `json:"run_start,omitempty"`
+	Skills   []skills.Binding `json:"skills,omitempty"`
+	Turn     int              `json:"turn"`
 }
 
 // UserMessage 是进入模型的外部输入。
@@ -131,12 +134,13 @@ type AssistantError struct {
 
 // ToolResult 是单次工具执行的结论，自带 name 以便单独统计。
 type ToolResult struct {
-	CallID     string       `json:"call_id"`
-	Name       string       `json:"name"`
-	Output     string       `json:"output"`
-	IsError    bool         `json:"is_error"`
-	ErrorKind  errkind.Kind `json:"error_kind"`
-	DurationMS int64        `json:"duration_ms"`
+	Skills     []skills.Binding `json:"skills,omitempty"`
+	CallID     string           `json:"call_id"`
+	Name       string           `json:"name"`
+	Output     string           `json:"output"`
+	IsError    bool             `json:"is_error"`
+	ErrorKind  errkind.Kind     `json:"error_kind"`
+	DurationMS int64            `json:"duration_ms"`
 }
 
 // PolicyDecision 记录一次策略判定，仅用于投影。

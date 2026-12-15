@@ -175,7 +175,8 @@ func droppedMessages(events []Event, dropped []int64) ([]schema.Message, error) 
 	for _, seq := range dropped {
 		dropSet[seq] = true
 	}
-	return deriveMessages(events, DeriveOptions{}, func(ev Event) bool { return dropSet[ev.Seq] })
+	// No active run in summarizer requests. Zero is reserved for legacy logs.
+	return deriveMessages(events, DeriveOptions{}, -1, func(ev Event) bool { return dropSet[ev.Seq] })
 }
 
 // deriveAfterDrop 模拟写一条 context/compacted 后重新派生，用于计算压缩后的消息与 token。

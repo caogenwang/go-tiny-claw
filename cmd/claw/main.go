@@ -17,7 +17,9 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
+	builtin "github.com/caogenwang/go-tiny-claw/skills"
 )
 
 // version 由 release 构建时通过 -ldflags "-X main.version=..." 注入。
@@ -116,7 +118,17 @@ func main() {
 	fmt.Printf("\n🎯 收到任务: %s\n\n", *promptPtr)
 
 	// 2. 装配并启动：业务、模型、预算都从参数来，内核只负责组装
+	catalog, issues, err := skills.Build(skills.Embedded(builtin.Files()), skills.Workspace(workDir))
+	if err != nil {
+		log.Fatalf("加载技能目录失败: %v", err)
+	}
+	for _, issue := range issues {
+		log.Printf("跳过无效技能: %v", issue)
+	}
 	res, runErr := harness.Run(context.Background(), clawBusiness(*planPtr, extraTools), harness.Options{
+		Skills:          catalog,
+		EnableSkillTool: true,
+
 		WorkDir:         workDir,
 		Model:           ep.Model,
 		Provider:        realProvider,

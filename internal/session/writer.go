@@ -12,6 +12,7 @@ import (
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/skills"
 )
 
 // Session owns a Store and a bounded, disposable event-prefix projection.
@@ -211,6 +212,14 @@ func (s *Session) LastSystemPrompt() (string, error) {
 	return s.projection.prompt, nil
 }
 
+// AppendRunTurn marks the first turn even when there is no user input.
+func (s *Session) AppendRunTurn(turn int, first bool, bindings []skills.Binding) error {
+	if !first {
+		return s.AppendTurnStart(turn)
+	}
+	return s.append(TypeTurnStart, TurnStart{Turn: turn, RunStart: true, Skills: bindings})
+}
+
 // AppendTurnStart 记录一轮开始。
 func (s *Session) AppendTurnStart(turn int) error {
 	return s.append(TypeTurnStart, TurnStart{Turn: turn})
@@ -263,6 +272,7 @@ func (s *Session) AppendAssistantError(turn int, phase string, errorKind errkind
 func (s *Session) AppendToolResult(res schema.ToolResult, name string, durationMS int64) error {
 	return s.append(TypeToolResult, ToolResult{
 		CallID:     res.ToolCallID,
+		Skills:     res.Skills,
 		Name:       name,
 		Output:     res.Output,
 		IsError:    res.IsError,
