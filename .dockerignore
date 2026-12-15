@@ -14,6 +14,12 @@
 !skills/embed.go
 !skills/architecture-outline/
 !skills/architecture-outline/SKILL.md
+!skills/create-image/
+!skills/create-image/SKILL.md
+!skills/handdrawn-architecture-visualizer/
+!skills/handdrawn-architecture-visualizer/SKILL.md
+!skills/handdrawn-architecture-visualizer/assets/
+!skills/handdrawn-architecture-visualizer/assets/reference-style.png
 
 # Keep runtime data and credentials out even if placed beside source files.
 **/.git

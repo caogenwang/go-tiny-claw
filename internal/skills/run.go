@@ -210,3 +210,25 @@ func (r *Run) Index() string {
 	}
 	return out.String()
 }
+
+// Resource resolves only an unambiguous logical ID in this run's active set.
+// Callers cannot request a filesystem path or a resource from an inactive skill.
+func (r *Run) Resource(id string) ([]byte, error) {
+	if !namePattern.MatchString(id) {
+		return nil, ErrMissing
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var owner Entry
+	for name := range r.active {
+		e := r.catalog.entries[name]
+		if _, ok := e.resources[id]; !ok {
+			continue
+		}
+		if owner.ID != "" {
+			return nil, ErrAmbiguous
+		}
+		owner = e
+	}
+	return owner.Resource(id)
+}
