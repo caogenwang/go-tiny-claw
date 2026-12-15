@@ -7,8 +7,7 @@ let sessionPage = new Map(), currentPageCursor = null, nextSessions = null;
 
 let selectedSessionID = '', selectedSession = null;
 let workspaceGeneration = 0;
-let historyAfterSeq = '0', historyHighWaterSeq = '0';
-let historyHasMore = false, historyLoading = false;
+let historyAfterSeq = '0';
 let runsByID = new Map(), runsCursor = null, runsLoading = false;
 let eventSource = null, reconnectTimer = null, reconnectAttempt = 0;
 let streamStatus = '未连接', streamError = '';
@@ -62,8 +61,8 @@ function resetWorkspace() {
   selectedSessionID = '';
   selectedSession = null;
   preview = null; queuedMessages.length = 0; toolStates.clear(); el('messages').replaceChildren();
-  historyLoading = false; runsLoading = false;
-  historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false;
+  runsLoading = false;
+  historyAfterSeq = '0';
   runsByID = new Map(); runsCursor = null;
   streamError = '';
   pendingRuns.clear();
@@ -294,7 +293,6 @@ function mergePublicEvent(event) {
     else for (const call of data.tool_calls) states.set(call.call_id, `准备调用工具 ${call.name}`);
   }
   historyAfterSeq = event.seq;
-  if (greaterDecimal(event.seq, historyHighWaterSeq)) historyHighWaterSeq = event.seq;
 }
 function chatMessage(event) {
   const data = event.data || {};
@@ -393,38 +391,30 @@ function renderMessages() {
     queuedMessages.length = 0;
     if (!list.childNodes.length) list.textContent = '当前会话还没有公开消息。';
   });
-  el('load-history').disabled = busy || historyLoading || !historyHasMore || !selectedSession;
 }
 
-async function loadHistoryPage(generation, continueReading = false) {
-  if (generation !== workspaceGeneration || !selectedSessionID || historyLoading) return;
-  historyLoading = true; renderConversation();
-  try {
-    let attempts = 0;
-    do {
-      if (++attempts > 200) throw new Error('history pagination did not advance');
-      const after = historyAfterSeq;
-      const q = new URLSearchParams({after_seq:after, limit:'100'});
-      const page = await api(`/api/v1/sessions/${selectedSessionID}/events?${q}`);
-      if (generation !== workspaceGeneration) return;
-      if (!Array.isArray(page.items) || typeof page.next_seq !== 'string' || typeof page.high_water_seq !== 'string' || typeof page.has_more !== 'boolean') throw new Error('invalid history page');
-      decimal(page.next_seq); decimal(page.high_water_seq);
-      if (decimal(page.next_seq) < decimal(after) || decimal(page.high_water_seq) < decimal(page.next_seq)) throw new Error('history cursor moved backwards');
-      for (const event of page.items) mergePublicEvent(event);
-      historyAfterSeq = page.next_seq; historyHighWaterSeq = page.high_water_seq; historyHasMore = page.has_more;
-      renderMessages();
-      if (historyHasMore && page.next_seq === after) await new Promise(resolve => setTimeout(resolve, 1000));
-      if (!continueReading) break;
-    } while (historyHasMore);
-  } finally {
-    if (generation === workspaceGeneration) { historyLoading = false; renderConversation(); }
+async function loadHistory(generation) {
+  for (let attempts = 0; attempts < 200; attempts++) {
+    if (generation !== workspaceGeneration || !selectedSessionID) return;
+    const after = historyAfterSeq;
+    const q = new URLSearchParams({after_seq:after, limit:'100'});
+    const page = await api(`/api/v1/sessions/${selectedSessionID}/events?${q}`);
+    if (generation !== workspaceGeneration) return;
+    if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') throw new Error('invalid history page');
+    const next = decimal(page.next_seq);
+    if (next < decimal(after) || decimal(page.high_water_seq) < next) throw new Error('history cursor moved backwards');
+    for (const event of page.items) mergePublicEvent(event);
+    historyAfterSeq = page.next_seq;
+    renderMessages();
+    if (!page.has_more) return;
+    if (page.next_seq === after) await new Promise(resolve => setTimeout(resolve, 1000));
   }
+  // The SSE subscription resumes at historyAfterSeq and replays any remaining pages.
 }
 function mergeCheckpoint(nextSeq) {
   decimal(nextSeq);
   if (preview && greaterDecimal(nextSeq, preview.after)) clearPreview();
   if (greaterDecimal(nextSeq, historyAfterSeq)) historyAfterSeq = nextSeq;
-  if (greaterDecimal(nextSeq, historyHighWaterSeq)) historyHighWaterSeq = nextSeq;
 }
 function eventIDSequence(id) {
   if (typeof id !== 'string') throw new Error('missing event id');
@@ -544,15 +534,15 @@ async function selectSession(id) {
   closeStream(); workspaceGeneration++;
   selectedSessionID = id; selectedSession = selected; rememberSession(id);
   preview = null; queuedMessages.length = 0; toolStates.clear(); el('messages').replaceChildren();
-  historyLoading = false; runsLoading = false;
-  historyAfterSeq = '0'; historyHighWaterSeq = '0'; historyHasMore = false;
+  runsLoading = false;
+  historyAfterSeq = '0';
   runsByID = new Map(); runsCursor = null; streamError = ''; streamStatus = '加载中';
   el('sessions').value = id;
   renderSessionNav();
   el('selection').textContent = `当前会话：${selected.id}。${selected.recovery_required ? '该会话已中断，不会自动继续。' : ''}`;
   const generation = workspaceGeneration;
   renderConversation();
-  await Promise.all([loadHistoryPage(generation, true), loadRuns(generation)]);
+  await Promise.all([loadHistory(generation), loadRuns(generation)]);
   if (generation !== workspaceGeneration) return '';
   connectStream(generation);
   return selected.recovery_required ? '会话已加载。该会话已中断，不能提交新任务。' : '会话已加载，可以提交任务。';
@@ -637,7 +627,6 @@ el('session-nav-list').addEventListener('click', event => {
   const button = event.target.closest('button[data-session-id]');
   if (button) action(() => selectSession(button.dataset.sessionId));
 });
-el('load-history').addEventListener('click', () => action(() => loadHistoryPage(workspaceGeneration, true).then(() => '历史已更新。')));
 el('load-runs').addEventListener('click', () => action(() => loadRuns(workspaceGeneration, runsCursor).then(() => '任务列表已更新。')));
 el('runs').addEventListener('click', event => {
   const button = event.target.closest('button[data-cancel-run]');
