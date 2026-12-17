@@ -111,7 +111,7 @@
 
 **完成门槛：**终态分类和字段契约确定，定向测试通过，运行指标可由本地记录查询；真实运行的成本/延迟基线另在第 5 步建立。
 
-#### 第 1 步开发验证记录（2026-12-17，待验收）
+#### 第 1 步开发验证记录（2026-12-17，已交付 `4c3db80`）
 
 CLI 结束时输出本次 Run ID。进入本次任务工作区，按 Run ID 查询本地快照（将示例 ID 换成实际值）：
 
@@ -125,7 +125,7 @@ jq -s --arg id 'RUN_ID' '[.[] | .runs[]? | select(.run_id == $id)] | last // emp
 - 12 月 17 日新增回归通过：流式成功与断流各只记录一次调用；工具收到取消但尚未退出时，不返回、不写任务终态；注册表查找失败、策略拒绝和执行失败分别统计；仅有缓存计数时用量为 `partial`，不估价。
 - 本地验证：`GOPROXY=off`、`CLAW_POSTGRES_TEST_DSN_FILE=''`，`go test -count=1 ./... -timeout 120s`、`go vet ./...`、`git diff --check` 均通过。`go test -race -count=1` 覆盖 engine、session、observability、provider、harness、platform/modelcall、platform/executor、platform/replay 八个包，均通过。此前有一次增量检查曾被自动审批拦截，之后已获用户明确授权并通过复验。
 - 已修复并定向验证：Web `ErrCallTimeout` 即使没有 `context.DeadlineExceeded` 也带有内核中立的 `timeout` 分类；平台执行器测试同时核对 `errors.Is` 原错误链、旧 `session/end.reason=error`、细分 `finish_reason=timeout`，以及平台原有 `execution_error` 状态。
-- 未验收：真实模型、付费图片服务、PostgreSQL、浏览器及真实成本/延迟基线。未完成本步交付前不进入下一步。
+- 未验收：真实模型、付费图片服务、PostgreSQL、浏览器及真实成本/延迟基线。
 
 ### 第 2 步：核实并统一工具超时、取消和结果状态
 
@@ -149,7 +149,7 @@ jq -s --arg id 'RUN_ID' '[.[] | .runs[]? | select(.run_id == $id)] | last // emp
 
 **完成门槛：**执行器的超时与取消语义有契约测试覆盖，错误状态保持向后兼容；真实付费工具调用不作为本步测试要求。
 
-#### 第 2 步开发验收（2026-12-17）
+#### 第 2 步开发验收（2026-12-17，已交付 `f132bc0`）
 
 - 现状核查：`registryImpl.Execute` 原先未应用 `ToolMeta.Timeout`；`GenerateImageTool.Meta` 声明 120 秒，直接传入父 Context；`SubagentTool.Execute` 原先把 `RunSub` 错误转成普通结果并返回 nil。
 - 已实现：唯一的注册表执行入口按元数据建立继承父 Context 的 deadline；工具在 deadline/cancel 后即使返回部分输出和 nil error 也记录为相应失败；图片 Provider 的 timeout/cancel 错误不再归为 Internal；子 Agent 错误保留 `%w` 错误链，避免被记为成功结果。
@@ -162,6 +162,17 @@ jq -s --arg id 'RUN_ID' '[.[] | .runs[]? | select(.run_id == $id)] | last // emp
 ### 第 3 步：为长任务建立可恢复的事实、证据和产物状态
 
 **目标：**让上下文裁剪、进程重启或任务恢复后，Agent 能接续同一任务并保留事实出处，不重复执行已经完成的副作用。
+
+#### 第 3 步开发验收（2026-12-17，本地验收通过）
+
+- 核查结论：Session 已提交事件前缀可恢复对话、调用及结果；Web 对旧代次执行标为 interrupted/recovery_required 并阻止自动调度，本阶段不实现同一 Run 进程重启自动续跑。无工具结果的调用不能推断为未执行。
+- 已实现：在 v1 `turn/end.checkpoint` 可选字段存储版本化任务检查点，严格限制尺寸、版本、Run/轮次、来源事件和产物 ACK；通过 Session 锁内前缀校验追加 checkpoint。每轮由主 Engine 写入保守快照，`RunConfig` 记录安全模型标识、预算和压缩参数，精确提示由 `PromptSeq` 指向原事件。Session 投影校验检查点，压缩不会删除事件记录。当前活跃 Run 的上下文被裁剪时，可按选项派生用户级参考消息；旧 Run 裁剪和摘要模型输入不注入检查点。
+- 工具与恢复：工具操作以请求事件序号和下标识别，缺结果按 unknown；可信执行边界区分未分派/拒绝与已分派的副作用不确定失败。策略拒绝或中间件分派前拒绝不要求阻断新任务；已分派有副作用工具失败和没有执行证据的旧日志失败必须复核。工具错误分类本身不证明回滚。旧日志可只读检查；Harness 阻止未结束及副作用未知任务复用，正常结束的 Session 可开始新 Run。
+- 安全与隔离：`-inspect-task` 只读完整 JSONL 前缀，保留不完整尾部且不调用模型、工具或 MCP。Skill 绑定在当前授权目录下重查完整依赖 closure、摘要、版本、模式和工具可用性；撤权、依赖缺失或内容漂移 fail closed。产物引用源自受信 sink 的结构化 ACK，但不构成读取权限；平台仍需检查当前 owner/tenant/session/run、Seal、retention 和 grant。公共 replay 和 observability Trace 不导出检查点正文。
+- 定向通过：五个中断位置、工具乱序回执、检查点写入确认不明不重试、Skill 依赖乱序与撤权、旧日志检查、裁剪恢复、产物归属与当前授权、公开字段过滤。已验证策略和中间件分派前拒绝与实际分派后失败的区别。补测 CLI 子进程只读检查、冲突参数拒绝，以及全部写入回执成功但缺少任务终态时不重复执行。
+- 已修复并回归：前一 Run 有失败工具回执，后一 Run 零轮预算退出时，不再把合法前缀误判为损坏。日志结构校验与 `NeedsReview` 分离。
+- 最终验收：通过独立 Git 索引导出受信源码快照，关闭依赖下载与 PostgreSQL 集成。加入两项补测后，全仓 `go test -count=1 ./... -timeout 120s`、11 包 race、`go vet ./...`、Go 格式与差异检查通过。详见[开发进度与验收记录](harness-development-progress.md)。
+- 边界/尚未验收：不实现跨进程同一 Run 自动恢复或 exactly-once 远端事务；本地 ACK 不证明远端副作用提交。真实 PostgreSQL、Web 跨进程集成和真实模型/付费图片服务未运行。平台产物读权限依赖平台授权路径，模块测试不能替代真实环境端到端证明。
 
 **工作范围：**
 
@@ -254,8 +265,8 @@ jq -s --arg id 'RUN_ID' '[.[] | .runs[]? | select(.run_id == $id)] | last // emp
 
 ## 5. 尚未完成的核实
 
-- 第 1 步已覆盖本机模型夹具与临时 Session，独立 Web 网络超时分类仍待修复。调用数统计 Provider 方法调用，不代表 SDK 重试次数或实际账单。
-- 第 2 步需验证工具 deadline、生效范围、取消后的实际退出、部分结果与非幂等调用结果未知的处理。
+- 第 1 步已覆盖本机模型夹具与临时 Session；Web `ErrCallTimeout` 的中立 timeout 分类已在第 1 步修复并定向验证。调用数统计 Provider 方法调用，不代表 SDK 重试次数或实际账单。
+- 第 2 步已通过本地 deadline、取消后等待退出、部分结果和不自动重试的契约测试；第三方工具是否遵守取消、非幂等调用在远端是否落地，仍需外部证据。
 - 第 5 步尚未完成固定端到端评测集或采集真实运行样本。暂无真实 Token、缓存、工具失败率、轮数、成本和延迟基线。
 
 以上本地验证不能替代真实运行基线，也不表示已经确定新的预算、超时、模型或上下文上限。

@@ -52,6 +52,7 @@ func TestReadOutputRequiresOwnedRetainedSealedEntry(t *testing.T) {
 	defer a.Close()
 	check(ownerA, s.SessionID, s.RunID, firstOutput, false)
 	check(ownerB, s.SessionID, s.RunID, firstOutput, true)
+	check(auth.Principal{TenantID: ownerA.TenantID, UserID: "user_other"}, s.SessionID, s.RunID, firstOutput, true)
 	check(ownerA, "s_other0001", s.RunID, firstOutput, true)
 	check(ownerA, s.SessionID, "r_other0001", firstOutput, true)
 	for _, name := range []string{"trace.json", "output_000032.txt", "output_000033.txt", "../" + firstOutput} {

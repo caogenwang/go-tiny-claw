@@ -77,6 +77,8 @@ type Options struct {
 	WrapRegistry func(tools.Registry) tools.Registry
 }
 
+var ErrRecoveryRequired = errors.New("本地任务中断或工具副作用不明，请用 -inspect-task 核实结果，重新规划后使用新的会话 ID")
+
 // Result 是一次运行的产物。Session 由调用方负责 Close。
 type Result struct {
 	Session *session.Session
@@ -119,6 +121,21 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		return nil, fmt.Errorf("打开会话失败: %w", err)
 	}
 
+	// A local crash is not an invitation to reissue a previous tool request.
+	// Custom stores have their own authorized recovery and scheduling rules.
+	if resumed && opts.OpenSession == nil {
+		events, readErr := sess.Events(ctx)
+		if readErr != nil {
+			return nil, errors.Join(readErr, sess.Close())
+		}
+		state, readErr := session.DeriveTaskState(events)
+		if readErr != nil {
+			return nil, errors.Join(readErr, sess.Close())
+		}
+		if state.NeedsReview() {
+			return nil, errors.Join(ErrRecoveryRequired, sess.Close())
+		}
+	}
 	if opts.OnSession != nil {
 		opts.OnSession(sess, resumed)
 	}

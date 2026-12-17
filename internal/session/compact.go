@@ -193,6 +193,6 @@ func deriveAfterDrop(events []Event, opts DeriveOptions, dropped []int64, summar
 	if err != nil {
 		return nil, err
 	}
-	merged := append(append([]Event(nil), events...), Event{Type: TypeContextCompacted, Data: payload})
+	merged := append(append([]Event(nil), events...), Event{Seq: int64(len(events)) + 1, Type: TypeContextCompacted, Data: payload})
 	return DeriveMessages(merged, opts)
 }

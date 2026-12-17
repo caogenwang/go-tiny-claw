@@ -262,7 +262,13 @@ func (e *AgentEngine) run(ctx context.Context, sess *session.Session, userMessag
 			return errors.Join(ctx.Err(), context.Cause(ctx))
 		}
 		turn := lastTurn + used
-		if err := sess.AppendMeasuredTurn(turn, used == 1, e.promptLayers.SkillBindings, id); err != nil {
+		if used == 1 {
+			config := &session.RunConfig{Model: e.model, Thinking: e.EnableThinking, MaxTurns: e.maxTurns, MaxTokens: e.maxTokens, MaxDurationNS: int64(e.maxDuration), Compact: e.compactPolicy}
+			err = sess.StartRun(turn, e.promptLayers.SkillBindings, id, config)
+		} else {
+			err = sess.AppendTurnStart(turn)
+		}
+		if err != nil {
 			return err
 		}
 		// 用户消息属于第一轮：续跑时它是这一次任务的新输入，不是历史的开头。
@@ -304,7 +310,7 @@ func (e *AgentEngine) runTurn(
 	reporter Reporter,
 	turn int,
 ) (finished bool, err error) {
-	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow}
+	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow, RestoreTask: true}
 	contextHistory, _, err := e.compact(ctx, sess, derive, turn)
 	if err != nil {
 		return false, err
@@ -433,6 +439,14 @@ func (e *AgentEngine) runTurn(
 				result = e.registry.Execute(context.WithValue(ctx, childKey{}, children), call)
 			}
 			obs := observeTool(started, turn, fmt.Sprintf("%d.%d", turn, index+1), e.registry, call.Name, result)
+			if result.IsError {
+				// Only the registry knows whether middleware stopped dispatch. A
+				// custom registry without evidence gets the conservative fallback.
+				obs.EffectUnknown = result.EffectUnknown
+				if verdict.Decision != policy.Allow {
+					obs.EffectUnknown = new(bool)
+				}
+			}
 			if len(children.Models)+len(children.Tools) > 0 {
 				obs.Children = children
 			}
@@ -649,7 +663,7 @@ func (e *AgentEngine) budgetSpent(ctx context.Context, sess *session.Session) (s
 
 // endTurn 写入 turn/end 并返回 nil，让调用处保持「记录失败才算失败」。
 func (e *AgentEngine) endTurn(sess *session.Session, turn int, reason string) error {
-	return sess.AppendTurnEnd(turn, reason)
+	return sess.CheckpointTurn(turn, reason)
 }
 
 // mergeUsage 把思考与行动的用量合并到一条记录上。
@@ -751,7 +765,7 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 
 		// 子智能体一旦不调用工具了，说明它做好了总结汇报：剥离内容返回上层。
 		if len(actionResp.ToolCalls) == 0 {
-			if err := e.endTurn(sess, turn, session.ReasonModelStopped); err != nil {
+			if err := sess.AppendTurnEnd(turn, session.ReasonModelStopped); err != nil {
 				return "", err
 			}
 			return actionResp.Content, nil
@@ -800,7 +814,7 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 				return "", err
 			}
 		}
-		if err := e.endTurn(sess, turn, session.ReasonContinue); err != nil {
+		if err := sess.AppendTurnEnd(turn, session.ReasonContinue); err != nil {
 			return "", err
 		}
 	}

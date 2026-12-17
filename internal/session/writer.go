@@ -220,7 +220,11 @@ func (s *Session) AppendMeasuredTurn(turn int, first bool, bindings []skills.Bin
 	if !first {
 		return s.AppendTurnStart(turn)
 	}
-	return s.append(TypeTurnStart, TurnStart{Turn: turn, RunStart: true, RunID: id, Skills: bindings})
+	return s.StartRun(turn, bindings, id, nil)
+}
+
+func (s *Session) StartRun(turn int, bindings []skills.Binding, id string, config *RunConfig) error {
+	return s.append(TypeTurnStart, TurnStart{Turn: turn, RunStart: true, RunID: id, Skills: bindings, Config: config})
 }
 
 // AppendTurnStart 记录一轮开始。
@@ -277,13 +281,14 @@ func (s *Session) AppendToolResult(res schema.ToolResult, name string, durationM
 }
 func (s *Session) AppendMeasuredTool(res schema.ToolResult, name string, durationMS int64, obs *ToolObservation) error {
 	return s.append(TypeToolResult, ToolResult{Observation: obs,
-		CallID:     res.ToolCallID,
-		Skills:     res.Skills,
-		Name:       name,
-		Output:     res.Output,
-		IsError:    res.IsError,
-		ErrorKind:  res.ErrorKind,
-		DurationMS: durationMS,
+		ArtifactRef: res.ArtifactRef,
+		CallID:      res.ToolCallID,
+		Skills:      res.Skills,
+		Name:        name,
+		Output:      res.Output,
+		IsError:     res.IsError,
+		ErrorKind:   res.ErrorKind,
+		DurationMS:  durationMS,
 	})
 }
 

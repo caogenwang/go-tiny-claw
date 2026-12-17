@@ -80,6 +80,22 @@ func TestRegistryUnknownTool(t *testing.T) {
 	}
 }
 
+func TestRegistryDeniedBeforeAndAfterDispatch(t *testing.T) {
+	r := NewRegistry(t.TempDir())
+	r.Register(&stubTool{name: "write", sideEffect: true, err: errkind.Wrap(errkind.Denied, errors.New("denied"))})
+	call := schema.ToolCall{ID: "1", Name: "write"}
+	check := func(wantUnknown bool) {
+		t.Helper()
+		res := r.Execute(t.Context(), call)
+		if !res.IsError || res.ErrorKind != errkind.Denied || res.EffectUnknown == nil || *res.EffectUnknown != wantUnknown {
+			t.Fatalf("want effect_unknown=%v, got %+v", wantUnknown, res)
+		}
+	}
+	check(true)
+	r.Use(func(context.Context, schema.ToolCall) (bool, string) { return false, "denied" })
+	check(false)
+}
+
 func TestRegistryMiddlewareReject(t *testing.T) {
 	r := NewRegistry(t.TempDir())
 	r.Register(&stubTool{name: "danger", output: "不该被执行"})

@@ -44,6 +44,8 @@ type ToolObservation struct {
 	Status   string       `json:"status"`
 	Error    errkind.Kind `json:"error_kind,omitempty"`
 	Children *Calls       `json:"children,omitempty"`
+	// Captured at dispatch, not inferred from an error or a later registry.
+	EffectUnknown *bool `json:"effect_unknown,omitempty"`
 }
 
 type Calls struct {

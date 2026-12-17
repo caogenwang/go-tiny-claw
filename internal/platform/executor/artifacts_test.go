@@ -281,6 +281,14 @@ func TestExecutorAllocatedOutputsUseConfinedReadAndOnlyCurrentRunTrace(t *testin
 	}
 	var trace traceArtifact
 	prefix, closed := repo.store.prefix()
+	state, err := session.DeriveTaskState(prefix)
+	if err != nil || state.RunID != claim.Binding.RunID || state.Checkpoint == nil || len(state.Operations) != 1 || state.Operations[0].ArtifactRef != "artifact:"+claim.Binding.RunID+"/output_000001.txt" {
+		t.Fatal("missing committed artifact evidence", state, err)
+	}
+	name := strings.TrimPrefix(state.Operations[0].ArtifactRef, "artifact:"+state.RunID+"/")
+	if raw, err := allocator.ReadOutput(t.Context(), claim.Owner, claim.SessionID, state.RunID, name); err != nil || string(raw) != full {
+		t.Fatal("recovered artifact unreadable", err)
+	}
 	if err := json.Unmarshal(data, &trace); err != nil || !closed || trace.Scope != "run_event_interval" || trace.RunID != claim.Binding.RunID || trace.SessionID != claim.SessionID || trace.BeforeSeq != repo.before || trace.StartSeq != repo.before+1 || trace.EndSeq != int64(len(prefix)) {
 		t.Fatal("trace interval is not the confirmed current run", err)
 	}

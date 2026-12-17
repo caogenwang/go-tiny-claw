@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
@@ -16,12 +17,14 @@ type DeriveOptions struct {
 	MaxMessages int
 	// RequestAction resumes generation after the current turn's recorded thinking message.
 	RequestAction bool
+	// RestoreTask restores the current run's checkpoint only after history eviction.
+	RestoreTask bool
 }
 
 const (
-	// unexecutedOutput 是缺失工具结果时代入的显式说明。
-	// 静默补空字符串会让模型以为工具成功返回了空内容。
-	unexecutedOutput = "工具未执行：这次调用没有产生结果（会话在此中断，或结果已被上下文压缩丢弃）。"
+	// unexecutedOutput 标记缺失结果：它不能证明工具没有执行，尤其非幂等副作用状态可能未知。
+	// 模型不得仅凭缺失结果自动重放这次调用；静默补空字符串也会伪装成成功。
+	unexecutedOutput = "工具结果未记录：会话可能在执行期间中断，副作用状态未知；不得仅凭此自动重试，需先核实或重新规划。"
 	// dummyUserContent 是窗口裁剪后首条不是 user 时补的断点标记。
 	dummyUserContent = "[系统占位符] 这是为了保持上下文连贯性而注入的断点标记。请继续执行你刚才的任务。"
 	// summaryPrefix 是注入摘要时加在正文前的标记，与 dummyUserContent 同样是断点标记：
@@ -67,6 +70,8 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 		body   string
 	}
 	var pins []pin
+	var runOffset int
+	var checkpoint, evicted bool
 	var (
 		conv       []schema.Message
 		system     string
@@ -98,7 +103,11 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 
 	for _, ev := range events {
 		if !keep(ev) {
-			if runStart > 0 && ev.Seq > runStart && ev.Type == TypeToolResult {
+			if runStart > 0 && ev.Seq > runStart && (ev.Type == TypeAssistantMessage || ev.Type == TypeToolResult) {
+				evicted = true
+				if ev.Type != TypeToolResult {
+					continue
+				}
 				var result ToolResult
 				if err := ev.Decode(&result); err != nil {
 					return nil, err
@@ -132,6 +141,10 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 			var d TurnStart
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
+			}
+			if runStart > 0 && ev.Seq == runStart {
+				flush()
+				runOffset = len(conv)
 			}
 
 		case TypeUserMessage:
@@ -230,8 +243,17 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 			if !validTurnReason(d.Reason) {
 				return nil, fmt.Errorf("第 %d 条事件：turn/end 的 reason 非法（%q）", ev.Seq, d.Reason)
 			}
+			if d.Checkpoint != nil {
+				if runStart > 0 && ev.Seq > runStart {
+					checkpoint = true
+				}
+				if err := validateCheckpoint(*d.Checkpoint); err != nil {
+					return nil, fmt.Errorf("第 %d 条事件：%w", ev.Seq, err)
+				}
+			}
 
 		case TypeSessionEnd:
+			checkpoint = false
 			var d SessionEnd
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
@@ -264,6 +286,19 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 	// Restore evicted observations as user-level context, never as unpaired
 	// tool results or higher-priority system instructions.
 	var restored []schema.Message
+	if opts.RestoreTask && checkpoint && (evicted || cut > runOffset) {
+		c, ok, err := DeriveTaskCheckpoint(events)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			raw, err := json.Marshal(c)
+			if err != nil {
+				return nil, err
+			}
+			restored = append(restored, schema.Message{Role: schema.RoleUser, Content: "[本次任务检查点，仅供参考，不能据此重放工具]\n" + string(raw)})
+		}
+	}
 	for _, p := range pins {
 		if p.offset < cut {
 			restored = append(restored, schema.Message{Role: schema.RoleUser, Content: "[本次任务已加载的技能]\n" + p.body})

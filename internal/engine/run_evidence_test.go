@@ -237,6 +237,14 @@ func TestMeasuredSkippedAndDenied(t *testing.T) {
 			if r.ToolCount != 1 || r.ToolSkipped != tc.skipped || r.Denied != tc.denied || r.ToolErrors != 0 || r.Tools[0].Status != tc.status || r.Status != "completed" {
 				t.Fatalf("unexpected tool outcome: %+v", r)
 			}
+			events, err := s.Events(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := session.DeriveTaskState(events)
+			if err != nil || state.NeedsReview() || len(state.Operations) != 1 || state.Operations[0].Status != tc.status {
+				t.Fatalf("pre-dispatch failure: %+v, %v", state, err)
+			}
 		})
 	}
 }

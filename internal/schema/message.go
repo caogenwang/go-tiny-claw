@@ -57,11 +57,13 @@ type ToolCall struct {
 }
 
 type ToolResult struct {
-	Skills     []skills.Binding `json:"skills,omitempty"`
-	ToolCallID string           `json:"tool_call_id"`
-	Output     string           `json:"output"`
-	IsError    bool             `json:"is_error"`
-	ErrorKind  errkind.Kind     `json:"error_kind,omitempty"`
+	ArtifactRef   string           `json:"-"` // Only the trusted output sink supplies this ACK.
+	EffectUnknown *bool            `json:"-"` // Dispatch evidence on failure; nil means no evidence.
+	Skills        []skills.Binding `json:"skills,omitempty"`
+	ToolCallID    string           `json:"tool_call_id"`
+	Output        string           `json:"output"`
+	IsError       bool             `json:"is_error"`
+	ErrorKind     errkind.Kind     `json:"error_kind,omitempty"`
 }
 
 type ToolDefinition struct {

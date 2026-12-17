@@ -97,6 +97,7 @@ type SystemPrompt struct {
 
 // TurnStart records a run boundary independently of system prompt deduplication.
 type TurnStart struct {
+	Config   *RunConfig       `json:"config,omitempty"`
 	RunID    string           `json:"run_id,omitempty"`
 	RunStart bool             `json:"run_start,omitempty"`
 	Skills   []skills.Binding `json:"skills,omitempty"`
@@ -137,6 +138,7 @@ type AssistantError struct {
 
 // ToolResult 是单次工具执行的结论，自带 name 以便单独统计。
 type ToolResult struct {
+	ArtifactRef string           `json:"artifact_ref,omitempty"`
 	Observation *ToolObservation `json:"observation,omitempty"`
 	Skills      []skills.Binding `json:"skills,omitempty"`
 	CallID      string           `json:"call_id"`
@@ -168,10 +170,11 @@ type ContextCompacted struct {
 	Summary      string            `json:"summary,omitempty"`
 }
 
-// TurnEnd 标记一轮的结束及原因，仅用于投影。
+// TurnEnd 标记一轮的结束及原因。历史被裁剪时可从 Checkpoint 恢复参考信息。
 type TurnEnd struct {
-	Turn   int    `json:"turn"`
-	Reason string `json:"reason"`
+	Turn       int             `json:"turn"`
+	Reason     string          `json:"reason"`
+	Checkpoint *TaskCheckpoint `json:"checkpoint,omitempty"`
 }
 
 // Usage 是一次会话的累计用量。

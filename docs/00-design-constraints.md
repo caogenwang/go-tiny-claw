@@ -79,14 +79,14 @@ type Event struct {
 | `tool/result` | 单次工具执行结束 | `call_id`, `name`, `output`, `is_error`, `error_kind`, `duration_ms` | 模型可见 |
 | `policy/decision` | 策略判定 | `call_id`, `decision`(`allow`\|`deny`\|`ask`), `reason` | 仅投影（拒绝理由通过 `tool/result` 回给模型） |
 | `context/compacted` | 压缩发生 | `before_tokens`, `after_tokens`, `dropped[]`, `summary`(可选) | 仅投影；`summary` 模型可见（作为一条消息注入） |
-| `turn/end` | 每轮结束 | `turn`, `reason`(`continue`\|`model_stopped`\|`max_turns`\|`error`\|`budget`) | 仅投影 |
+| `turn/end` | 每轮结束 | `turn`, `reason`(`continue`\|`model_stopped`\|`max_turns`\|`error`\|`budget`), `checkpoint`(可选) | 轮次字段仅投影；当前任务历史被裁剪时可派生检查点参考消息，不代表恢复授权 |
 | `session/end` | 会话结束 | `reason`, `usage`(`prompt_tokens`, `completion_tokens`) | 仅投影 |
 
 **`assistant/message` 带 `phase`，思考与行动各写一条。** 行动请求的输入里包含刚产生的思考消息，只记最终回复就重建不出当时的输入。两段都到达模型，因此两段都是事件。
 
 **`usage` 只记 token，不记金额。** 单价会变，金额是 token × 现价算出来的派生指标；把金额写进事件等于把某天的价格固化成事实。
 
-**`turn/end.reason` 多一个 `continue`。** 它回答「这一轮怎么结束的」，只有最后一轮才会取到四个终止值之一；`session/end.reason` 才回答「任务为什么结束」。
+**`turn/end.reason` 多一个 `continue`。** 它回答「这一轮怎么结束的」，只有最后一轮才会取到四个终止值之一；`session/end.reason` 才回答「任务为什么结束」。可选 `checkpoint` 以版本化结构保存目标、约束、带来源引用的已核实事实、假设、进展和下一步；旧 v1 读取器忽略该可选 JSON 字段。它仅供检查与重新规划，不构成原 Run 自动续跑、权限授予或副作用已完成的证明。缺少工具结果应解释为执行结果未知，不能推断工具未执行。
 
 **`system/prompt` 是后补的，原因是实现时撞上了 I2。** 系统提示由业务的分层内容拼成，它同样到达模型，但在最初的十个事件里没有位置——那样「模型看到的一切都能从日志重建」就不成立。它只在内容变化时写一次，`hash` 用于去重，重放时取最后一个 `system/prompt`。
 
@@ -107,6 +107,13 @@ type Event struct {
 - `DeriveRuns` 只返回有结束证据的任务，旧事件仍可派生原会话指标。`provider` 表示每次都有输入与输出，`partial` 只汇总已知字段（仅有缓存计数也算部分用量），`unavailable` 表示无已知计数。仅在所有用量完整、价格已知且无未定价缓存用量时估算费用。会话预算、Web 区间统计与额度结算继续使用原口径。
 - 新增指标不复制正文、工具参数、原始调用 ID 或错误原文。原始 Session 仍含重放内容，整份本地 Trace 仍可能包含工作目录。Web 只使用可信执行绑定提供的 Run ID 作关联标签；归属、事件范围、资源关闭和最终状态由平台确认，公开历史与 SSE 不导出内部观测字段。
 
+### 2.2.2 任务检查点与只读恢复
+
+- 首轮 `turn/start.config` 可记录模型安全标识、思考开关、预算和压缩策略；`PromptSeq` 指向当时的 `system/prompt`，不复制正文。检查历史技能时，须在当前授权目录内重新解析完整依赖集合，逐项核对 ID、版本、摘要、激活方式与工具可用性。历史配置和绑定不授予权限。
+- 以请求事件序号和调用下标识别操作，按 `call_id` 配对同批回执。`TaskState` 包括最后一个检查点之后的操作。检查点只接受本次 Run 已提交的用户输入、成功工具结果及其可信存储回执 `tool/result.artifact_ref` 作为来源；不解析正文中的引用。读取仍须由平台检查当前授权、归属、封存和保留期。
+- `tool/result.observation.effect_unknown` 是失败时的执行边界证据。策略拒绝、查找失败或中间件在分派前拦截为 `false`。有副作用的工具一旦被分派，失败时为 `true`，即使错误分类是 `denied`。旧日志或自定义注册表缺失证据时，失败按未知处理。成功回执也不等于外部事务已提交。
+- 本地 Harness 阻止复用未结束、有未配对调用或副作用不明的任务。`-inspect-task` 只读已提交的 JSONL 前缀，不修复日志、不执行工具。当前 Run 被裁剪时，启用 `RestoreTask` 才派生一条用户级检查点参考消息；摘要模型、公共重放和 Trace 不应携带检查点正文。
+
 ### 2.3 `deriveMessages` 的契约
 
 ```go
@@ -118,7 +125,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 必须满足：
 
 - 遇到不认识的事件 `Type` 直接报错，不跳过（静默跳过会让新事件类型在老代码里无声丢失）。
-- `tool_calls` 与 `tool/result` 的配对必须完整；孤儿结果报错，孤儿调用补一条显式的"未执行"结果。
+- `tool_calls` 与 `tool/result` 的配对必须完整；孤儿结果报错，孤儿调用仅在派生消息中补一条“工具结果未记录，副作用状态未知”的提示，不伪造回执。
 - 不读时钟、不读文件、不访问网络。
 
 ### 2.4 `ErrorKind` 闭集
@@ -337,7 +344,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 5. **私有工作区与默认拒绝。** 管理员不可变语料实体复制到每会话私有目录，不共享硬链接/符号链接，不接受客户端宿主机路径。Web 在 read 放行之前拒绝规范化的 `.claw/sessions`/`.claw/traces`；平台状态和凭证放工作区之外。只读/目录隔离不等于 OS 强沙盒，不更改本地 CLI 策略，也不放宽 Web 写/执行/MCP。
 6. **公开投影不是原始日志。** 历史/SSE 共用字段/类型白名单；隐藏系统提示、thinking、原始工具参数/输出和内部路径。公开 seq 允许跳号，扫描游标包含被过滤事件；内核 seq 连续不变。run version 独立同步，不更新内容 Last-Event-ID。待确认的结束事件不能先被 checkpoint 越过再晚公开。
 7. **取消与终态需收尾证据。** 浏览器断线不取消任务；cancel_requested 不是已停止。成功须本次结束记录、执行资源关闭和已提交区间确认，不能仅凭 nil error 或上一 run 的结束事件。关闭/持久完成无法确认则中断处理；确认的用户取消可无正常结束事件，但不伪造内核记录。终态条件转换不可被迟到取消覆盖。
-8. **单实例重启不是分布式故障接管。** 持有部署排他许可和唯一启动代次；仅确认旧进程退出后处理可归属遗留运行。interrupted 与 recovery_required 持久化，原会话阻止新 run 和已有 queued 调度，保留查询/取消。用户确认后只重开新会话，不复制原对话、不自动重提交/原地续跑；消息配对补出的“未执行”不证明工具无副作用。未知旧执行者未停止则拒绝接管。
+8. **单实例重启不是分布式故障接管。** 持有部署排他许可和唯一启动代次；仅确认旧进程退出后处理可归属遗留运行。interrupted 与 recovery_required 持久化，原会话阻止新 run 和已有 queued 调度，保留查询/取消。用户确认后只重开新会话，不复制原对话、不自动重提交/原地续跑；消息配对补出的提示保留工具结果和副作用未知的状态。未知旧执行者未停止则拒绝接管。
 
 静态契约测试：`docs/web_contract_test.go`；它不代表 HTTP/数据库/隔离/恢复或 I1–I8 已通过。通用内核接口扩展在步骤 4 单独提交并同步基线，平台适配另行验收。
 
