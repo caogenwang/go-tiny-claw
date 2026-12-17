@@ -3,6 +3,7 @@ package observability
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,6 +82,18 @@ func TestDeriveMetricsFromEvents(t *testing.T) {
 	wantCost := (100*0.15 + 50*0.15) / 1000000.0
 	if math.Abs(m.Cost-wantCost) > 1e-12 {
 		t.Fatalf("金额 = %v，期望 %v", m.Cost, wantCost)
+	}
+}
+
+func TestTraceOmitsTaskCheckpoint(t *testing.T) {
+	events := fixture(t)
+	events[6] = event(t, 7, session.TypeTurnEnd, events[6].TS, session.TurnEnd{
+		Turn: 1, Reason: session.ReasonContinue,
+		Checkpoint: &session.TaskCheckpoint{Version: 1, RunID: "run", Goal: "private-checkpoint-marker"},
+	})
+	raw, err := json.Marshal(DeriveTrace(events))
+	if err != nil || strings.Contains(string(raw), "private-checkpoint-marker") {
+		t.Fatal("trace exposed checkpoint or failed to encode", err)
 	}
 }
 
@@ -196,4 +209,3 @@ func TestBudgetAlert(t *testing.T) {
 		})
 	}
 }
-

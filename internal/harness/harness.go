@@ -24,6 +24,7 @@ import (
 
 // Options 只含运行参数，不含业务语义。
 type Options struct {
+	RunID string // optional trusted host binding
 	// Skills is an already authorized snapshot. Nil disables all skill discovery.
 	Skills *skills.Registry
 	// EnableSkillTool separately opts into model-initiated loading.
@@ -76,12 +77,15 @@ type Options struct {
 	WrapRegistry func(tools.Registry) tools.Registry
 }
 
+var ErrRecoveryRequired = errors.New("本地任务中断或工具副作用不明，请用 -inspect-task 核实结果，重新规划后使用新的会话 ID")
+
 // Result 是一次运行的产物。Session 由调用方负责 Close。
 type Result struct {
 	Session *session.Session
 	// Resumed 表示复用了已有的事件日志。
 	Resumed bool
 	Usage   session.Usage
+	Run     *observability.RunMetrics // nil when this run has no committed end
 }
 
 // Run 装配并执行一次任务。
@@ -117,6 +121,21 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		return nil, fmt.Errorf("打开会话失败: %w", err)
 	}
 
+	// A local crash is not an invitation to reissue a previous tool request.
+	// Custom stores have their own authorized recovery and scheduling rules.
+	if resumed && opts.OpenSession == nil {
+		events, readErr := sess.Events(ctx)
+		if readErr != nil {
+			return nil, errors.Join(readErr, sess.Close())
+		}
+		state, readErr := session.DeriveTaskState(events)
+		if readErr != nil {
+			return nil, errors.Join(readErr, sess.Close())
+		}
+		if state.NeedsReview() {
+			return nil, errors.Join(ErrRecoveryRequired, sess.Close())
+		}
+	}
 	if opts.OnSession != nil {
 		opts.OnSession(sess, resumed)
 	}
@@ -166,6 +185,7 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 
 	engineOpts := []engine.EngineOption{
 		engine.WithPrompt(b.Prompt),
+		engine.WithRunIdentity(opts.RunID, opts.Model),
 		// nil 策略不生效，引擎保留默认拒绝。
 		engine.WithPolicy(b.Policy),
 	}
@@ -206,6 +226,7 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		registry.Register(tools.NewSubagentTool(eng, readOnlyRegistry, opts.Reporter))
 	}
 
+	before := sess.Sequence()
 	runErr := eng.Run(ctx, sess, prompt, opts.Reporter)
 
 	// trace 是事件日志的派生产物：跑完从日志派生并落盘，丢了可从日志重算（I8）。
@@ -213,24 +234,35 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 	if traceDir == "" {
 		traceDir = opts.WorkDir
 	}
-	if opts.TraceOutput != nil {
-		// End-of-run output must remain possible after user/budget cancellation.
-		// The trusted hook and external Store bound cleanup operations themselves;
-		// Run never detaches them or falls back to a second destination on error.
-		cleanupCtx := context.WithoutCancel(ctx)
-		events, readErr := sess.Events(cleanupCtx)
-		if readErr != nil {
+	// Only a newly committed end may identify the current run on resume.
+	var current *observability.RunMetrics
+	cleanupCtx := context.WithoutCancel(ctx)
+	events, readErr := sess.Events(cleanupCtx)
+	if readErr != nil {
+		if opts.TraceOutput != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("读取 trace 事件失败: %w", readErr))
-		} else if exportErr := opts.TraceOutput(cleanupCtx, observability.DeriveTrace(events)); exportErr != nil {
-			runErr = errors.Join(runErr, fmt.Errorf("导出 trace 失败: %w", exportErr))
 		}
-	} else if events, readErr := sess.Events(context.Background()); readErr == nil {
-		_ = observability.ExportTraceToFile(observability.DeriveTrace(events), traceDir, opts.SessionID)
+	} else {
+		trace := observability.DeriveTrace(events)
+		if len(events) > 0 && len(trace.Runs) > 0 {
+			last := events[len(events)-1]
+			var end session.SessionEnd
+			if last.Seq > before && last.Type == session.TypeSessionEnd && last.Decode(&end) == nil && end.Run != nil {
+				current = &trace.Runs[len(trace.Runs)-1]
+			}
+		}
+		if opts.TraceOutput != nil {
+			if exportErr := opts.TraceOutput(cleanupCtx, trace); exportErr != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("导出 trace 失败: %w", exportErr))
+			}
+		} else {
+			_ = observability.ExportTraceToFile(trace, traceDir, opts.SessionID)
+		}
 	}
 
 	usage, err := sess.Usage()
 	if err != nil {
 		return nil, errors.Join(runErr, fmt.Errorf("读取会话用量失败: %w", err), sess.Close())
 	}
-	return &Result{Session: sess, Resumed: resumed, Usage: usage}, runErr
+	return &Result{Session: sess, Resumed: resumed, Usage: usage, Run: current}, runErr
 }

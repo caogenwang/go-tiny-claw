@@ -471,21 +471,21 @@ func TestExecutorPersistenceAndResourceUncertaintyStopsService(t *testing.T) {
 
 func TestExecutorPlatformBudgetMapsRealHarnessErrorWithoutRewriting(t *testing.T) {
 	for _, tc := range []struct {
-		err  error
-		want string
-	}{{modelcall.ErrOutputLimit, "token_budget"}, {modelcall.ErrCallTimeout, "execution_error"}, {run.ErrCallBudget, "budget"}, {modelcall.ErrModelProtocol, "execution_error"}} {
+		err, wantRun error
+		want, finish string
+	}{{modelcall.ErrOutputLimit, schema.ErrOutputLimit, "token_budget", "output_limit"}, {modelcall.ErrCallTimeout, modelcall.ErrCallTimeout, "execution_error", "timeout"}, {run.ErrCallBudget, schema.ErrCallBudget, "budget", "call_budget"}, {modelcall.ErrModelProtocol, modelcall.ErrModelProtocol, "execution_error", "model_error"}} {
 		t.Run(tc.want, func(t *testing.T) {
 			b := &backendFixture{attempt: func(context.Context, []schema.Message, []schema.ToolDefinition, int) (modelcall.Reply, error) {
 				return modelcall.Reply{ResourcesClosed: true}, tc.err
 			}}
 			e, r, _ := executorFixture(t, b, nil)
 			out, err := e.Execute(context.Background(), r.claim)
-			if err == nil || out.StopService || out.Snapshot.Status != run.Failed || *out.Snapshot.Reason != tc.want {
+			if err == nil || !errors.Is(err, tc.wantRun) || out.StopService || out.Snapshot.Status != run.Failed || *out.Snapshot.Reason != tc.want {
 				t.Fatal(out, err)
 			}
 			prefix, _ := r.store.prefix()
 			var ending session.SessionEnd
-			if prefix[len(prefix)-1].Decode(&ending) != nil || ending.Reason != session.ReasonError {
+			if prefix[len(prefix)-1].Decode(&ending) != nil || ending.Reason != session.ReasonError || ending.Run == nil || ending.Run.Reason != tc.finish {
 				t.Fatal("platform rewrote kernel ending", ending)
 			}
 		})

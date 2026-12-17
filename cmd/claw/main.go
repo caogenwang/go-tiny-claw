@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/harness"
 	"github.com/caogenwang/go-tiny-claw/internal/mcp"
-	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/skills"
@@ -29,7 +29,8 @@ func main() {
 	// 1. 命令行参数解析
 	promptPtr := flag.String("prompt", "", "要交给 Agent 执行的任务描述")
 	workDirPtr := flag.String("dir", ".", "Agent 运行的工作区目录路径 (默认为当前目录)")
-	sessionPtr := flag.String("session", "cli_default_session", "指定会话 ID，支持断点续传")
+	sessionPtr := flag.String("session", "cli_default_session", "指定会话 ID，复用日志并开始新任务")
+	inspect := flag.Bool("inspect-task", false, "只读恢复最近任务的检查点与操作状态，不调用模型或工具")
 	baseURLPtr := flag.String("base-url", "", "OpenAI 兼容端点；留空则读 CLAW_BASE_URL，再缺省为智谱。本地 LM Studio 用 http://localhost:1234/v1")
 	modelPtr := flag.String("model", "", "模型名；留空则读 CLAW_MODEL，再缺省为 glm-4.5-air")
 	planPtr := flag.Bool("plan", true, "开启 Plan Mode（强制外部化 PLAN.md / TODO.md）")
@@ -51,7 +52,7 @@ func main() {
 		return
 	}
 
-	if *promptPtr == "" {
+	if *promptPtr == "" && !*inspect {
 		fmt.Println("用法: go-tiny-claw -prompt \"你的任务描述\" [-dir /path/to/workdir] [-session session_id]")
 		fmt.Println("      [-base-url http://localhost:1234/v1 -model qwen2.5-coder-7b-instruct-mlx]")
 		os.Exit(1)
@@ -60,6 +61,29 @@ func main() {
 	workDir, err := filepath.Abs(*workDirPtr)
 	if err != nil {
 		log.Fatalf("解析工作区路径失败: %v", err)
+	}
+
+	if *inspect {
+		if *promptPtr != "" || *mcpServerPtr != "" {
+			log.Fatal("只读检查不能同时指定 -prompt 或 -mcp-server")
+		}
+		catalog, _, err := skills.Build(skills.Embedded(builtin.Files()), skills.Workspace(workDir))
+		if err != nil {
+			log.Fatal(err)
+		}
+		b := clawBusiness(*planPtr, nil)
+		available := map[string]bool{"load_skill": true, "spawn_subagent": b.EnableSubagent}
+		for _, tool := range b.Tools(workDir) {
+			available[tool.Name()] = true
+		}
+		state, err := harness.InspectLocalTask(workDir, *sessionPtr, catalog, func(name string) bool { return available[name] })
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(state); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 
 	fmt.Println("==================================================")
@@ -166,9 +190,23 @@ func main() {
 		fmt.Printf("💥 任务失败: %v。总耗时: %v\n", runErr, time.Since(start))
 	}
 	if res != nil {
-		cost := observability.CostCNY(ep.Model, res.Usage.PromptTokens, res.Usage.CompletionTokens)
-		fmt.Printf("💰 Session 累计消耗: ¥%.6f | Token: Input %d, Output %d\n",
-			cost, res.Usage.PromptTokens, res.Usage.CompletionTokens)
+		if r := res.Run; r != nil {
+			fmt.Printf("Run %s | %s (%s) | %d 轮，模型 %d 次，工具请求 %d 次（失败 %d，拒绝 %d，未执行 %d）\n", r.ID, r.Status, r.Reason, r.Turns, r.ModelCount, r.ToolCount, r.ToolErrors, r.Denied, r.ToolSkipped)
+			fmt.Printf("本次 Token: %s", r.Availability)
+			if r.Input != nil {
+				fmt.Printf(" | Input %d", *r.Input)
+			}
+			if r.Output != nil {
+				fmt.Printf(" | Output %d", *r.Output)
+			}
+			if r.Cost != nil {
+				fmt.Printf(" | 估算 ¥%.6f", *r.Cost)
+			}
+			fmt.Println()
+		}
+		if res.Usage.PromptTokens != 0 || res.Usage.CompletionTokens != 0 {
+			fmt.Printf("Session 累计已记录 Token: Input %d, Output %d\n", res.Usage.PromptTokens, res.Usage.CompletionTokens)
+		}
 	}
 	fmt.Println("==================================================")
 

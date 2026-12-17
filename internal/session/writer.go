@@ -214,10 +214,17 @@ func (s *Session) LastSystemPrompt() (string, error) {
 
 // AppendRunTurn marks the first turn even when there is no user input.
 func (s *Session) AppendRunTurn(turn int, first bool, bindings []skills.Binding) error {
+	return s.AppendMeasuredTurn(turn, first, bindings, "")
+}
+func (s *Session) AppendMeasuredTurn(turn int, first bool, bindings []skills.Binding, id string) error {
 	if !first {
 		return s.AppendTurnStart(turn)
 	}
-	return s.append(TypeTurnStart, TurnStart{Turn: turn, RunStart: true, Skills: bindings})
+	return s.StartRun(turn, bindings, id, nil)
+}
+
+func (s *Session) StartRun(turn int, bindings []skills.Binding, id string, config *RunConfig) error {
+	return s.append(TypeTurnStart, TurnStart{Turn: turn, RunStart: true, RunID: id, Skills: bindings, Config: config})
 }
 
 // AppendTurnStart 记录一轮开始。
@@ -241,7 +248,7 @@ func (s *Session) AppendUserMessage(content string) error {
 }
 
 // AppendAssistantMessage 记录一次模型回复。
-func (s *Session) AppendAssistantMessage(m schema.Message, phase string) error {
+func (s *Session) AppendAssistantMessage(m schema.Message, phase string, models ...ModelObservation) error {
 	calls := make([]Call, len(m.ToolCalls))
 	for i, c := range m.ToolCalls {
 		calls[i] = Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
@@ -250,7 +257,7 @@ func (s *Session) AppendAssistantMessage(m schema.Message, phase string) error {
 	if m.Usage != nil {
 		usage = &Usage{PromptTokens: m.Usage.PromptTokens, CompletionTokens: m.Usage.CompletionTokens}
 	}
-	return s.append(TypeAssistantMessage, AssistantMessage{
+	return s.append(TypeAssistantMessage, AssistantMessage{Models: models,
 		Phase:     phase,
 		Content:   m.Content,
 		ToolCalls: calls,
@@ -259,8 +266,8 @@ func (s *Session) AppendAssistantMessage(m schema.Message, phase string) error {
 }
 
 // AppendAssistantError 记录一次失败的模型调用。
-func (s *Session) AppendAssistantError(turn int, phase string, errorKind errkind.Kind, message string) error {
-	return s.append(TypeAssistantError, AssistantError{
+func (s *Session) AppendAssistantError(turn int, phase string, errorKind errkind.Kind, message string, models ...ModelObservation) error {
+	return s.append(TypeAssistantError, AssistantError{Models: models,
 		Turn:      turn,
 		Phase:     phase,
 		ErrorKind: errorKind,
@@ -270,14 +277,18 @@ func (s *Session) AppendAssistantError(turn int, phase string, errorKind errkind
 
 // AppendToolResult 记录单次工具执行的结果。
 func (s *Session) AppendToolResult(res schema.ToolResult, name string, durationMS int64) error {
-	return s.append(TypeToolResult, ToolResult{
-		CallID:     res.ToolCallID,
-		Skills:     res.Skills,
-		Name:       name,
-		Output:     res.Output,
-		IsError:    res.IsError,
-		ErrorKind:  res.ErrorKind,
-		DurationMS: durationMS,
+	return s.AppendMeasuredTool(res, name, durationMS, nil)
+}
+func (s *Session) AppendMeasuredTool(res schema.ToolResult, name string, durationMS int64, obs *ToolObservation) error {
+	return s.append(TypeToolResult, ToolResult{Observation: obs,
+		ArtifactRef: res.ArtifactRef,
+		CallID:      res.ToolCallID,
+		Skills:      res.Skills,
+		Name:        name,
+		Output:      res.Output,
+		IsError:     res.IsError,
+		ErrorKind:   res.ErrorKind,
+		DurationMS:  durationMS,
 	})
 }
 
@@ -293,14 +304,15 @@ func (s *Session) AppendTurnEnd(turn int, reason string) error {
 }
 
 // AppendSessionEnd 记录会话结束及其累计用量。
-func (s *Session) AppendSessionEnd(reason string) (Usage, error) {
+func (s *Session) AppendSessionEnd(reason string) (Usage, error) { return s.AppendRunEnd(reason, nil) }
+func (s *Session) AppendRunEnd(reason string, outcome *RunOutcome) (Usage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.syncLocked(context.Background()); err != nil {
 		return Usage{}, err
 	}
 	usage := s.projection.usage
-	return usage, s.appendLocked(TypeSessionEnd, SessionEnd{Reason: reason, Usage: usage})
+	return usage, s.appendLocked(TypeSessionEnd, SessionEnd{Reason: reason, Usage: usage, Run: outcome})
 }
 
 // Messages 从日志派生模型输入。

@@ -212,6 +212,17 @@ func readAll(path string) ([]Event, int64, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("读取事件日志失败: %w", err)
 	}
+	return decodeLog(raw)
+}
+
+// DecodeLog reads a caller-confined JSONL snapshot without opening a writer or
+// truncating the uncommitted tail.
+func DecodeLog(raw []byte) ([]Event, error) {
+	events, _, err := decodeLog(raw)
+	return events, err
+}
+
+func decodeLog(raw []byte) ([]Event, int64, error) {
 	var events []Event
 	var offset int64
 	for len(raw) > 0 {

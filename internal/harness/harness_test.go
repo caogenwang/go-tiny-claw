@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,7 +129,71 @@ func TestRunWritesPromptLayers(t *testing.T) {
 	}
 }
 
-// 同一 SessionID 再跑一次是续跑，不是新会话。
+func TestRunRejectsLegacyInterruptedRunWithoutReplayingTools(t *testing.T) {
+	workDir := t.TempDir()
+	path := filepath.Join(workDir, ".claw", "sessions", "legacy.jsonl")
+	sess, err := session.Start(path, "legacy", workDir, "test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.AppendTurnStart(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.AppendUserMessage("write a file"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.AppendAssistantMessage(schema.Message{ToolCalls: []schema.ToolCall{{ID: "write", Name: "write_file", Arguments: json.RawMessage(`{}`)}}}, session.PhaseAction); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	state, err := InspectLocalTask(workDir, "legacy", nil, nil)
+	mustRecord(t, err)
+	if state.Config != nil || !state.NeedsReview() || len(state.Operations) != 1 || state.Operations[0].Status != "unknown" {
+		t.Fatalf("legacy interrupted operation not inspectable: %+v", state)
+	}
+	p := &toolProvider{tool: "write_file", args: `{}`}
+	res, err := Run(context.Background(), writeFileBusiness(), Options{WorkDir: workDir, Model: "test-model", Provider: p, SessionID: "legacy", Prompt: "retry"})
+	if res != nil || !errors.Is(err, ErrRecoveryRequired) || atomic.LoadInt32(&p.calls) != 0 {
+		t.Fatalf("legacy interrupted task was resumed: result=%+v calls=%d err=%v", res, p.calls, err)
+	}
+}
+
+func TestReviewDependsOnDispatchOfFailedWrite(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		dir := t.TempDir()
+		b := writeFileBusiness()
+		if allow {
+			b.Policy = policy.AllowAll
+		}
+		p := &toolProvider{tool: "write_file", args: `{"path":".","content":"test"}`}
+		opts := Options{WorkDir: dir, Model: "m", Provider: p, SessionID: "test", Prompt: "write"}
+		res, err := Run(t.Context(), b, opts)
+		mustRecord(t, err)
+		mustRecord(t, res.Session.Close())
+		state, err := InspectLocalTask(dir, "test", nil, nil)
+		mustRecord(t, err)
+		if !state.Ended || len(state.Operations) != 1 || state.Operations[0].EffectUnknown != allow || state.NeedsReview() != allow {
+			t.Fatalf("allowed=%v: %+v", allow, state)
+		}
+		if !allow && state.Operations[0].Status != "denied" {
+			t.Fatal(state.Operations)
+		}
+		before := p.calls
+		res, err = Run(t.Context(), b, opts)
+		if allow {
+			if !errors.Is(err, ErrRecoveryRequired) || res != nil || p.calls != before {
+				t.Fatal("uncertain effect replayed", err, p.calls)
+			}
+		} else {
+			mustRecord(t, err)
+			mustRecord(t, res.Session.Close())
+		}
+	}
+}
+
+// 同一 SessionID 在正常结束后可复用日志开始新任务。
 func TestRunResumesSameSessionID(t *testing.T) {
 	workDir := t.TempDir()
 	opts := Options{WorkDir: workDir, Model: "test-model", Provider: &toolProvider{}, SessionID: "resume", Prompt: "第一次"}
@@ -148,6 +213,9 @@ func TestRunResumesSameSessionID(t *testing.T) {
 	}
 	defer second.Session.Close()
 
+	if first.Run == nil || second.Run == nil || first.Run.ID == second.Run.ID || second.Run.ModelCount != 1 {
+		t.Fatalf("run boundary: %+v, %+v", first.Run, second.Run)
+	}
 	if !second.Resumed {
 		t.Fatal("同一 SessionID 的第二次运行应为续跑")
 	}

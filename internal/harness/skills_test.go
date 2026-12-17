@@ -134,6 +134,17 @@ func TestSkillLongObservationReplay(t *testing.T) {
 	if count != 1 || p.Calls[1][3].Content != body || p.Calls[1][3].ToolCallID != "load" {
 		t.Fatal("missing or repeated long body", count)
 	}
+	available := func(name string) bool { return name == "load_skill" }
+	state, err := InspectLocalTask(dir, "s", opts.Skills, available)
+	if err != nil || len(state.Skills) != 1 || state.Skills[0].Mode != skills.Model || state.Config.Model != "m" {
+		t.Fatal("lost historical binding", state, err)
+	}
+	if _, err := InspectLocalTask(dir, "s", opts.Skills.View(nil), available); err == nil {
+		t.Fatal("revoked skill accepted")
+	}
+	if _, err := InspectLocalTask(dir, "s", opts.Skills, nil); err == nil {
+		t.Fatal("revoked loader accepted")
+	}
 	if err := os.WriteFile(file, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +165,9 @@ func TestSkillLongObservationReplay(t *testing.T) {
 		}
 	}
 	opts.Skills = testCatalog(t, dir)
+	if _, err := InspectLocalTask(dir, "s", opts.Skills, available); err == nil {
+		t.Fatal("changed skill silently substituted")
+	}
 	next, err := Run(t.Context(), business.Business{}, opts)
 	if err != nil {
 		t.Fatal(err)

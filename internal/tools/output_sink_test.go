@@ -56,7 +56,7 @@ func TestOutputSinkPreservesShortAndStoresFullSuccessfulOrFailedOutput(t *testin
 				want += "\nsource missing"
 			}
 			res := r.Execute(t.Context(), call)
-			if saved != want || calls != 1 || res.IsError != failed || (failed && res.ErrorKind != errkind.NotFound) {
+			if res.ArtifactRef != "artifact:test-output" || saved != want || calls != 1 || res.IsError != failed || (failed && res.ErrorKind != errkind.NotFound) {
 				t.Fatal("full output or error classification changed", res.ErrorKind, calls)
 			}
 			if !utf8.ValidString(res.Output) || !strings.HasPrefix(res.Output, truncateAtBoundary(want, maxInlineBytes)) || !strings.Contains(res.Output, "artifact:test-output") || strings.Contains(res.Output, "sed -n") || len(res.Output) > maxInlineBytes+1024 {
@@ -93,7 +93,7 @@ func TestOutputSinkFailureAndInvalidReferencesNeverFallbackOrExposeError(t *test
 			})
 			r.Register(&stubTool{name: "read_file", output: strings.Repeat("a", maxInlineBytes+1)})
 			res := r.Execute(t.Context(), schema.ToolCall{ID: "c1", Name: "read_file"})
-			if !res.IsError || res.ErrorKind != errkind.Internal || calls != 1 || !strings.Contains(res.Output, "全文产物保存未确认") {
+			if res.ArtifactRef != "" || !res.IsError || res.ErrorKind != errkind.Internal || calls != 1 || !strings.Contains(res.Output, "全文产物保存未确认") {
 				t.Fatal("failure not explicit", res.ErrorKind, calls)
 			}
 			for _, sensitive := range []string{"synthetic-secret", "/private/", "artifact:", "injected"} {
@@ -130,7 +130,7 @@ func TestOutputSinkCancellationAndLateSuccessAreNotStorageACKs(t *testing.T) {
 			if mode == "deadline" {
 				kind = errkind.Timeout
 			}
-			if !res.IsError || res.ErrorKind != kind || strings.Contains(res.Output, "artifact:") || (mode == "already_canceled" && calls != 0) || (mode != "already_canceled" && calls != 1) {
+			if res.ArtifactRef != "" || !res.IsError || res.ErrorKind != kind || strings.Contains(res.Output, "artifact:") || (mode == "already_canceled" && calls != 0) || (mode != "already_canceled" && calls != 1) {
 				t.Fatal("cancellation became storage success", res.ErrorKind, calls)
 			}
 			noDefaultOutput(t, root)

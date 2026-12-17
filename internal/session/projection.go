@@ -63,6 +63,16 @@ func (p *projection) apply(ev Event) error {
 		if d.Turn > p.turn {
 			p.turn = d.Turn
 		}
+	case TypeTurnEnd:
+		var d TurnEnd
+		if err := ev.Decode(&d); err != nil {
+			return err
+		}
+		if d.Checkpoint != nil {
+			if err := validateCheckpoint(*d.Checkpoint); err != nil {
+				return err
+			}
+		}
 	case TypeAssistantMessage:
 		var d AssistantMessage
 		if err := ev.Decode(&d); err != nil {
@@ -188,8 +198,17 @@ func (s *Session) Events(ctx context.Context) ([]Event, error) {
 	if err := s.syncLocked(ctx); err != nil {
 		return nil, err
 	}
+	events, err := s.eventsLocked(ctx)
+	if err == nil && !s.projection.uncached {
+		events = cloneEvents(events)
+	}
+	return events, err
+}
+
+// Borrow cached data only while holding the session lock.
+func (s *Session) eventsLocked(ctx context.Context) ([]Event, error) {
 	if !s.projection.uncached {
-		return cloneEvents(s.projection.events), nil
+		return s.projection.events, nil
 	}
 	var events []Event
 	if err := s.readPrefix(ctx, 0, s.seq, func(ev Event) error {

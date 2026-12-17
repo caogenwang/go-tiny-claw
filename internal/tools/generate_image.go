@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -88,7 +89,14 @@ func (t *GenerateImageTool) Execute(ctx context.Context, raw json.RawMessage) (s
 	}
 	artifact, err := t.provider.Generate(ctx, imageprovider.Request{Prompt: a.Prompt, Reference: ref, AspectRatio: a.AspectRatio, Resolution: a.Resolution, Format: a.Format})
 	if err != nil {
-		return "", errkind.Wrap(errkind.Internal, err)
+		kind := errkind.Internal
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			kind = errkind.Timeout
+		case errors.Is(err, context.Canceled):
+			kind = errkind.Canceled
+		}
+		return "", errkind.Wrap(kind, err)
 	}
 	if artifact.Status != "completed" || artifact.Type != "image" || artifact.Format != "png" || artifact.Bytes <= 0 || artifact.Bytes > maxImageBytes || artifact.Width <= 0 || artifact.Height <= 0 {
 		return "", errkind.Errorf(errkind.Internal, "图片产物未通过完整性校验")

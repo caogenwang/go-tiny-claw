@@ -406,7 +406,7 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 	if err != nil {
 		return out, err
 	}
-	opts := harness.Options{
+	opts := harness.Options{RunID: claim.Binding.RunID,
 		WorkDir: claim.WorkDir, SessionID: claim.SessionID, Model: claim.Model, Prompt: claim.Prompt,
 		Provider: group.Main(), SummaryProvider: group.Summary(), Thinking: e.config.Thinking,
 		MaxTurns: e.config.MaxTurns, MaxTokens: limit, MaxDuration: e.config.MaxDuration, Compact: e.config.Compact,

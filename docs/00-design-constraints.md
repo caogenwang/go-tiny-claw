@@ -79,14 +79,14 @@ type Event struct {
 | `tool/result` | 单次工具执行结束 | `call_id`, `name`, `output`, `is_error`, `error_kind`, `duration_ms` | 模型可见 |
 | `policy/decision` | 策略判定 | `call_id`, `decision`(`allow`\|`deny`\|`ask`), `reason` | 仅投影（拒绝理由通过 `tool/result` 回给模型） |
 | `context/compacted` | 压缩发生 | `before_tokens`, `after_tokens`, `dropped[]`, `summary`(可选) | 仅投影；`summary` 模型可见（作为一条消息注入） |
-| `turn/end` | 每轮结束 | `turn`, `reason`(`continue`\|`model_stopped`\|`max_turns`\|`error`\|`budget`) | 仅投影 |
+| `turn/end` | 每轮结束 | `turn`, `reason`(`continue`\|`model_stopped`\|`max_turns`\|`error`\|`budget`), `checkpoint`(可选) | 轮次字段仅投影；当前任务历史被裁剪时可派生检查点参考消息，不代表恢复授权 |
 | `session/end` | 会话结束 | `reason`, `usage`(`prompt_tokens`, `completion_tokens`) | 仅投影 |
 
 **`assistant/message` 带 `phase`，思考与行动各写一条。** 行动请求的输入里包含刚产生的思考消息，只记最终回复就重建不出当时的输入。两段都到达模型，因此两段都是事件。
 
 **`usage` 只记 token，不记金额。** 单价会变，金额是 token × 现价算出来的派生指标；把金额写进事件等于把某天的价格固化成事实。
 
-**`turn/end.reason` 多一个 `continue`。** 它回答「这一轮怎么结束的」，只有最后一轮才会取到四个终止值之一；`session/end.reason` 才回答「任务为什么结束」。
+**`turn/end.reason` 多一个 `continue`。** 它回答「这一轮怎么结束的」，只有最后一轮才会取到四个终止值之一；`session/end.reason` 才回答「任务为什么结束」。可选 `checkpoint` 以版本化结构保存目标、约束、带来源引用的已核实事实、假设、进展和下一步；旧 v1 读取器忽略该可选 JSON 字段。它仅供检查与重新规划，不构成原 Run 自动续跑、权限授予或副作用已完成的证明。缺少工具结果应解释为执行结果未知，不能推断工具未执行。
 
 **`system/prompt` 是后补的，原因是实现时撞上了 I2。** 系统提示由业务的分层内容拼成，它同样到达模型，但在最初的十个事件里没有位置——那样「模型看到的一切都能从日志重建」就不成立。它只在内容变化时写一次，`hash` 用于去重，重放时取最后一个 `system/prompt`。
 
@@ -97,6 +97,22 @@ type Event struct {
 **工具输出有上限，超限的部分落盘。** 单次结果超过 8000 字节时，执行层把全文写入 `.claw/outputs/<工具>-<纳秒>.txt`，回给模型的是「预览 + 相对路径 + 分页命令」。截断按字符边界进行。工具实现自己不做截断，新增工具自动继承同一条规则。落盘失败必须写在给模型的文本里：静默截断等于丢内容，模型会把预览当成全文。
 
 **`assistant/error` 是独立事件**，不塞进 `assistant/message`。失败的尝试不是回复，混在一起会让 `deriveMessages` 需要判断"这条消息有效吗"，而这个判断正是 bug 的来源。
+
+### 2.2.1 任务级观测（2026-12-16）
+
+在 v1 的已有事件上增加可选字段，不新增事件类型。首轮 `turn/start.run_id` 标识执行区间；`session/end.run` 记录 ID、起止时间、实际耗时、`status` 和 `finish_reason`。首轮前被阻止的任务可以只有结束记录。原 `reason` 和累计 `usage` 不变，例如平台调用预算耗尽时旧 `reason=error`，新记录为 `limited / call_budget`。`completed / normal` 表示模型正常停止，不证明产物验收通过。
+
+- `assistant/message.models`、`assistant/error.models` 保存合并前的逐次 Provider 调用。空正文思考随同轮行动落盘；摘要随 `context/compacted.model` 落盘，摘要降级也保留尝试。计数单位是 Provider 方法调用，包括被预检拒绝的方法调用，不代表实际 HTTP 请求或重试次数。
+- `tool/result.observation` 用轮次与请求下标生成 `call_ref`，不依赖并发返回顺序。子调用嵌入父工具的 `children`，汇总次数和 Token 时只计一次；并行耗时不能直接相加。`tool_count` 统计请求，策略拒绝（`tool_denied`）、未注册且查找失败（`tool_not_executed`）与执行错误（`tool_errors`）分开计数。可恢复的工具错误不决定整个任务的终态。
+- `DeriveRuns` 只返回有结束证据的任务，旧事件仍可派生原会话指标。`provider` 表示每次都有输入与输出，`partial` 只汇总已知字段（仅有缓存计数也算部分用量），`unavailable` 表示无已知计数。仅在所有用量完整、价格已知且无未定价缓存用量时估算费用。会话预算、Web 区间统计与额度结算继续使用原口径。
+- 新增指标不复制正文、工具参数、原始调用 ID 或错误原文。原始 Session 仍含重放内容，整份本地 Trace 仍可能包含工作目录。Web 只使用可信执行绑定提供的 Run ID 作关联标签；归属、事件范围、资源关闭和最终状态由平台确认，公开历史与 SSE 不导出内部观测字段。
+
+### 2.2.2 任务检查点与只读恢复
+
+- 首轮 `turn/start.config` 可记录模型安全标识、思考开关、预算和压缩策略；`PromptSeq` 指向当时的 `system/prompt`，不复制正文。检查历史技能时，须在当前授权目录内重新解析完整依赖集合，逐项核对 ID、版本、摘要、激活方式与工具可用性。历史配置和绑定不授予权限。
+- 以请求事件序号和调用下标识别操作，按 `call_id` 配对同批回执。`TaskState` 包括最后一个检查点之后的操作。检查点只接受本次 Run 已提交的用户输入、成功工具结果及其可信存储回执 `tool/result.artifact_ref` 作为来源；不解析正文中的引用。读取仍须由平台检查当前授权、归属、封存和保留期。
+- `tool/result.observation.effect_unknown` 是失败时的执行边界证据。策略拒绝、查找失败或中间件在分派前拦截为 `false`。有副作用的工具一旦被分派，失败时为 `true`，即使错误分类是 `denied`。旧日志或自定义注册表缺失证据时，失败按未知处理。成功回执也不等于外部事务已提交。
+- 本地 Harness 阻止复用未结束、有未配对调用或副作用不明的任务。`-inspect-task` 只读已提交的 JSONL 前缀，不修复日志、不执行工具。当前 Run 被裁剪时，启用 `RestoreTask` 才派生一条用户级检查点参考消息；摘要模型、公共重放和 Trace 不应携带检查点正文。
 
 ### 2.3 `deriveMessages` 的契约
 
@@ -109,7 +125,7 @@ func DeriveMessages(events []Event, opts DeriveOptions) ([]schema.Message, error
 必须满足：
 
 - 遇到不认识的事件 `Type` 直接报错，不跳过（静默跳过会让新事件类型在老代码里无声丢失）。
-- `tool_calls` 与 `tool/result` 的配对必须完整；孤儿结果报错，孤儿调用补一条显式的"未执行"结果。
+- `tool_calls` 与 `tool/result` 的配对必须完整；孤儿结果报错，孤儿调用仅在派生消息中补一条“工具结果未记录，副作用状态未知”的提示，不伪造回执。
 - 不读时钟、不读文件、不访问网络。
 
 ### 2.4 `ErrorKind` 闭集
@@ -235,7 +251,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | `schema/message.go` | 44 | **保留**，补字段 | 加 `Usage`；`Message` 加轮次字段便于投影 |
 | `provider/interface.go` | 14 | **保留** | 单方法接口是最干净的设计，无需改动 |
 | `provider/{claude,openai}.go` | 284 | **保留**，补用量归一 | 两个实现正好证明接口够用；重试上移到独立层，不放 provider 内 |
-| `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；已补 `Spec().SideEffect` 与输出上限；`Timeout` 仍是各工具字段（bash 已有），没有再抽一层 |
+| `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；通过执行边界把正值 `ToolMeta.Timeout` 变成继承父 Context 的 deadline，工具实现须遵守 Context；已补 `Spec().SideEffect` 与输出上限 |
 | `tools/paths.go` | 64 | **保留** | 路径收敛是内核级安全不变量，与业务无关 |
 | `tools/{bash,read_file,write_file,edit_file}.go` | 410 | **保留实现**，改造契约 | 补 `ErrorKind`；bash 截断改按 rune + 全文落盘；`read_file` 的字节截断同样处理 |
 | `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 已改为独立事件会话，上下文由 `DeriveMessages` 派生（I2） |
@@ -328,7 +344,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 5. **私有工作区与默认拒绝。** 管理员不可变语料实体复制到每会话私有目录，不共享硬链接/符号链接，不接受客户端宿主机路径。Web 在 read 放行之前拒绝规范化的 `.claw/sessions`/`.claw/traces`；平台状态和凭证放工作区之外。只读/目录隔离不等于 OS 强沙盒，不更改本地 CLI 策略，也不放宽 Web 写/执行/MCP。
 6. **公开投影不是原始日志。** 历史/SSE 共用字段/类型白名单；隐藏系统提示、thinking、原始工具参数/输出和内部路径。公开 seq 允许跳号，扫描游标包含被过滤事件；内核 seq 连续不变。run version 独立同步，不更新内容 Last-Event-ID。待确认的结束事件不能先被 checkpoint 越过再晚公开。
 7. **取消与终态需收尾证据。** 浏览器断线不取消任务；cancel_requested 不是已停止。成功须本次结束记录、执行资源关闭和已提交区间确认，不能仅凭 nil error 或上一 run 的结束事件。关闭/持久完成无法确认则中断处理；确认的用户取消可无正常结束事件，但不伪造内核记录。终态条件转换不可被迟到取消覆盖。
-8. **单实例重启不是分布式故障接管。** 持有部署排他许可和唯一启动代次；仅确认旧进程退出后处理可归属遗留运行。interrupted 与 recovery_required 持久化，原会话阻止新 run 和已有 queued 调度，保留查询/取消。用户确认后只重开新会话，不复制原对话、不自动重提交/原地续跑；消息配对补出的“未执行”不证明工具无副作用。未知旧执行者未停止则拒绝接管。
+8. **单实例重启不是分布式故障接管。** 持有部署排他许可和唯一启动代次；仅确认旧进程退出后处理可归属遗留运行。interrupted 与 recovery_required 持久化，原会话阻止新 run 和已有 queued 调度，保留查询/取消。用户确认后只重开新会话，不复制原对话、不自动重提交/原地续跑；消息配对补出的提示保留工具结果和副作用未知的状态。未知旧执行者未停止则拒绝接管。
 
 静态契约测试：`docs/web_contract_test.go`；它不代表 HTTP/数据库/隔离/恢复或 I1–I8 已通过。通用内核接口扩展在步骤 4 单独提交并同步基线，平台适配另行验收。
 
@@ -351,7 +367,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 - 依据：步骤 5 独立 TraceAllocator 已验证，但现有 harness 直接导出 trace、Registry 直接 spill，平台无法在写入前施加资源闸。只在既有 harness/tools 文件扩展通用资源装配，不新增内核模块或业务注册点；不改变事件/Store、DeriveMessages、ErrorKind 闭集、CLI 默认行为或内核文件集合。
 - `harness.Options.TraceOutput` 接收从已提交事件派生的 Span；非 nil 时完全替代默认文件导出，与非空 TraceDir 互斥，配置错误在打开 Session 前拒绝。读取/导出错误与 run error 合并，保留非空 Result/Session 的调用方关闭责任；不写第二份历史，不把 trace 成功作为 run 完成证明。未注入时保留旧 CLI best-effort 行为。
 - `harness.Options.SpillOutput` / `tools.OutputSink` 仅处理超过统一 inline 闸的工具全文；回调返回可记录的有限单行引用，格式/非空/长度核验。Registry 仍负责 UTF-8 预览和明确的全文/预览说明。保存失败标记工具结果错误（既有 internal/canceled/timeout 分类），不透传底层错误/路径，不回退默认写入或重试。平台 sink 必须另外锁存资源错误并阻断后续模型调用，单个 tool/result 错误不自动证明服务已停止。
-- 回调是可信资源操作，不是浏览器参数；平台身份、run ID、额度与清理协议仅存在外部闭包，不进入 Options 字段/事件。SpillOutput 接收执行 context；TraceOutput 接收去除运行取消的收尾 context，以便已取消任务仍可导出确认事件；可信适配器必须自行提供有限 I/O 期限，普通文件 Sync/不守约回调仍只能实际 join，不能起 goroutine 超时逃逸。
+- 回调是可信资源操作，不是浏览器参数；平台身份、额度与清理协议仅存在外部闭包，不进入 Options 字段/事件。可信装配可将 run ID 作为事件关联标签传入 Options，但它不赋予权限，也不替代平台归属、事件区间或最终状态判定。SpillOutput 接收执行 context；TraceOutput 接收去除运行取消的收尾 context，以便已取消任务仍可导出确认事件；可信适配器必须自行提供有限 I/O 期限，普通文件 Sync/不守约回调仍只能实际 join，不能起 goroutine 超时逃逸。
 - 这只是通用输出接入准备，不等于 TraceAllocator 已生产装配，也不保证物理磁盘/RSS 硬上限。引用可否被授权分页取回由外部适配器负责；不宣称已实现 Web 产物读取 API，不开放 Web bash/write/MCP。默认 CLI 原预览/相对路径/分页命令保持。
 - 测试须覆盖未注入默认行为、只调用外部 sink 且无默认目录、工具成功/失败的大输出、无效引用/保存错误、取消与并发调用、Trace 参数互斥、读取/导出错误合并及实际回调返回前 Run 不结束。既有 I1–I8/架构测试不放宽；编译/专项及全量 Go 回归另行记录。此通用演进的具体差异在阶段提交前独立审查，不混淆为纯平台零内核改动。
 - 实现后证据：用户另行完成五文件 gofmt、四包专项及全量 test/race/vet/diff/status；助手核验 brwv1gd7f.txt，新增 tools 4/harness 5 共 9 项全部 PASS，架构专项通过。详细耗时及边界见 [步骤 5 中央记录](web-durable-runs.md)；明确关闭 PG，不算真实 Web/模型/进程恢复或生产分配器装配验收。

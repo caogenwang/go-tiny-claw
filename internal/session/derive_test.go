@@ -76,8 +76,8 @@ func TestDeriveMessagesGolden(t *testing.T) {
 	}
 }
 
-// TestDeriveMessagesMissingResult 缺结果的调用要补一条显式的未执行说明，
-// 不能补空内容——模型会把它当成「工具成功返回了空」。
+// TestDeriveMessagesMissingResult 缺结果不能被伪装成工具未执行或成功返回空；
+// 对非幂等操作，模型必须先核实不确定的副作用状态再规划重试。
 func TestDeriveMessagesMissingResult(t *testing.T) {
 	var ev events
 	ev.add(TypeUserMessage, UserMessage{Content: "go"})
@@ -94,8 +94,8 @@ func TestDeriveMessagesMissingResult(t *testing.T) {
 	if len(got) != 4 {
 		t.Fatalf("消息条数 = %d，期望 4: %#v", len(got), got)
 	}
-	if got[3].ToolCallID != "b" || got[3].Content != unexecutedOutput {
-		t.Fatalf("缺失结果未补显式说明: %#v", got[3])
+	if got[3].ToolCallID != "b" || got[3].Content != unexecutedOutput || !strings.Contains(got[3].Content, "副作用状态未知") || strings.Contains(got[3].Content, "工具未执行") {
+		t.Fatalf("缺失结果没有明确表示执行状态未知: %#v", got[3])
 	}
 }
 

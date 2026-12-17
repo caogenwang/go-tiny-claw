@@ -5,11 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	imageprovider "github.com/caogenwang/go-tiny-claw/internal/provider/image"
 	"image"
 	"image/png"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
+	imageprovider "github.com/caogenwang/go-tiny-claw/internal/provider/image"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
 
 func validPNG(t *testing.T) []byte {
@@ -40,6 +45,46 @@ func TestGenerateImageTool(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type waitingImageProvider struct{ started chan struct{} }
+
+func (p waitingImageProvider) Generate(ctx context.Context, _ imageprovider.Request) (imageprovider.Artifact, error) {
+	close(p.started)
+	<-ctx.Done()
+	return imageprovider.Artifact{}, ctx.Err()
+}
+
+func TestGenerateImageRegistryEnforcesDeclaredTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := waitingImageProvider{started: make(chan struct{})}
+		tool := NewGenerateImageTool(provider, nil, nil)
+		if tool.Meta().Timeout != 120*time.Second {
+			t.Fatalf("image timeout changed: %s", tool.Meta().Timeout)
+		}
+		registry := NewRegistry(t.TempDir())
+		registry.Register(tool)
+		args := json.RawMessage(`{"prompt":"mock","aspect_ratio":"16:9","resolution":"2K","format":"png"}`)
+		done := make(chan schema.ToolResult, 1)
+		go func() {
+			done <- registry.Execute(context.Background(), schema.ToolCall{ID: "image", Name: tool.Name(), Arguments: args})
+		}()
+		synctest.Wait()
+		select {
+		case <-provider.started:
+		default:
+			t.Fatal("provider was not invoked")
+		}
+		if len(done) != 0 {
+			t.Fatal("provider finished before its declared timeout")
+		}
+		synctest.Wait() // the virtual clock advances to the 120-second deadline
+		result := <-done
+		if !result.IsError || result.ErrorKind != errkind.Timeout || !strings.Contains(result.Output, "deadline exceeded") {
+			t.Fatalf("timeout was not classified: %+v", result)
+		}
+	})
+}
+
 func TestGenerateImageCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

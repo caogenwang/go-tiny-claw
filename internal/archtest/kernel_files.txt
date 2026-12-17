@@ -6,6 +6,7 @@ internal/engine/reporter.go
 internal/engine/terminal_reporter.go
 internal/errkind/errkind.go
 internal/harness/harness.go
+internal/harness/recovery.go
 internal/observability/metrics.go
 internal/observability/trace.go
 internal/policy/approver.go
@@ -43,3 +44,7 @@ internal/tools/spill.go
 internal/tools/subagent.go
 internal/tools/write_file.go
 internal/schema/tool.go
+internal/session/observations.go
+internal/session/checkpoint.go
+internal/engine/observations.go
+internal/observability/runs.go

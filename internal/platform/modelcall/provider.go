@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/run"
 	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
@@ -188,6 +189,13 @@ type boundedProvider struct {
 
 var _ provider.LLMProvider = (*boundedProvider)(nil)
 
+func (p *boundedProvider) MetricIdentity() (string, string) {
+	if b, ok := p.spec.Backend.(*OpenAIBackend); ok {
+		return "openai-compatible", b.model
+	}
+	return "bounded", ""
+}
+
 func (p *boundedProvider) Generate(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition) (*schema.Message, error) {
 	return p.generate(ctx, msgs, tools, func(c context.Context, limit int) (Reply, error) {
 		return p.spec.Backend.GenerateBounded(c, msgs, tools, limit)
@@ -239,6 +247,9 @@ func (p *boundedProvider) generate(ctx context.Context, msgs []schema.Message, t
 	}
 	reservation, err := g.budget.Reserve(input, p.spec.OutputLimit)
 	if err != nil {
+		if errors.Is(err, run.ErrCallBudget) {
+			err = errors.Join(err, schema.ErrCallBudget)
+		}
 		g.fail(err, false)
 		return nil, err
 	}
@@ -263,6 +274,17 @@ func (p *boundedProvider) generate(ctx context.Context, msgs []schema.Message, t
 	// network/provider failures still retain the reservation without this latch.
 	if errors.Is(callErr, context.DeadlineExceeded) {
 		callErr = errors.Join(ErrCallTimeout, callErr)
+	}
+	// Some transports report a bounded network timeout without the standard
+	// context sentinel. Preserve its marker and add the kernel-neutral kind.
+	if errors.Is(callErr, ErrCallTimeout) {
+		callErr = errkind.Wrap(errkind.Timeout, callErr)
+	}
+	if errors.Is(callErr, ErrOutputLimit) {
+		callErr = errors.Join(callErr, schema.ErrOutputLimit)
+	}
+	if errors.Is(callErr, run.ErrCallBudget) {
+		callErr = errors.Join(callErr, schema.ErrCallBudget)
 	}
 	if errors.Is(callErr, ErrOutputLimit) || errors.Is(callErr, ErrCallTimeout) ||
 		errors.Is(callErr, ErrModelProtocol) || errors.Is(callErr, ErrModelResponseSize) ||

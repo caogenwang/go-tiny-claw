@@ -110,11 +110,20 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 	tool, exists := r.tools[call.Name]
 	if !exists {
 		return schema.ToolResult{
-			ToolCallID: call.ID,
-			Output:     fmt.Sprintf("Error: 系统中不存在名为 '%s' 的工具。", call.Name),
-			IsError:    true,
-			ErrorKind:  errkind.InvalidArgs,
+			ToolCallID:    call.ID,
+			Output:        fmt.Sprintf("Error: 系统中不存在名为 '%s' 的工具。", call.Name),
+			IsError:       true,
+			ErrorKind:     errkind.InvalidArgs,
+			EffectUnknown: new(bool),
 		}
+	}
+
+	// ToolMeta.Timeout is enforced at the registry boundary. Implementations must
+	// honor ctx; this boundary never detaches tool work into a goroutine.
+	if timeout := tool.Meta().Timeout; timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
 
 	// 2. 【核心防御】在执行底层逻辑前，依次运行所有的 Middleware
@@ -123,15 +132,17 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 		if !allowed {
 			log.Printf("[Registry] ⚠️ 工具 %s 被 Middleware 拦截: %s\n", call.Name, reason)
 			return schema.ToolResult{
-				ToolCallID: call.ID,
-				Output:     fmt.Sprintf("执行被系统拦截。原因: %s", reason),
-				IsError:    true, // 必须返回 Error，强制大模型阅读拒绝理由
-				ErrorKind:  errkind.Denied,
+				ToolCallID:    call.ID,
+				Output:        fmt.Sprintf("执行被系统拦截。原因: %s", reason),
+				IsError:       true, // 必须返回 Error，强制大模型阅读拒绝理由
+				ErrorKind:     errkind.Denied,
+				EffectUnknown: new(bool),
 			}
 		}
 	}
 
 	// 3. 执行工具逻辑 (如果所有 Middleware 都放行了)
+	mayHaveEffect := tool.Spec().SideEffect
 	result := schema.ToolResult{ToolCallID: call.ID}
 	var output string
 	var err error
@@ -140,13 +151,25 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 	if loader, ok := tool.(*LoadSkillTool); ok {
 		load, loadErr := loader.load(ctx, call.Arguments)
 		if loadErr == nil {
-			result.Output = load.Body
-			result.Skills = load.Bindings
-			return result
+			err = ctx.Err()
+			if err == nil {
+				result.Output = load.Body
+				result.Skills = load.Bindings
+				return result
+			}
+		} else {
+			err = loadErr
 		}
-		err = loadErr
 	} else {
 		output, err = tool.Execute(ctx, call.Arguments)
+	}
+	if err == nil {
+		switch ctx.Err() {
+		case context.DeadlineExceeded:
+			err = errkind.Wrap(errkind.Timeout, ctx.Err())
+		case context.Canceled:
+			err = errkind.Wrap(errkind.Canceled, ctx.Err())
+		}
 	}
 	if err != nil {
 		// Keep captured output (e.g. stderr) along with the tool's failure.
@@ -164,17 +187,22 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 	if r.outputSink == nil {
 		result.Output = inlineOutput(r.workDir, call.Name, output)
 	} else {
-		result.Output, outputErr = inlineWithSink(ctx, r.outputSink, call.Name, output)
+		result.Output, result.ArtifactRef, outputErr = inlineWithSink(ctx, r.outputSink, call.Name, output)
 	}
 	if outputErr != nil {
 		result.IsError = true
 		result.ErrorKind = errkind.Internal
 		switch {
-		case errors.Is(outputErr, context.Canceled):
+		case errors.Is(outputErr, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
 			result.ErrorKind = errkind.Canceled
-		case errors.Is(outputErr, context.DeadlineExceeded):
+		case errors.Is(outputErr, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
 			result.ErrorKind = errkind.Timeout
 		}
+	}
+	// An error, even Denied or a failed output ACK, cannot prove rollback
+	// after a tool with side effects was dispatched.
+	if result.IsError {
+		result.EffectUnknown = &mayHaveEffect
 	}
 	return result
 }
