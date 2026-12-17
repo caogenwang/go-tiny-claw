@@ -97,6 +97,7 @@ type SystemPrompt struct {
 
 // TurnStart records a run boundary independently of system prompt deduplication.
 type TurnStart struct {
+	RunID    string           `json:"run_id,omitempty"`
 	RunStart bool             `json:"run_start,omitempty"`
 	Skills   []skills.Binding `json:"skills,omitempty"`
 	Turn     int              `json:"turn"`
@@ -118,29 +119,32 @@ type Call struct {
 // Phase 区分思考与行动：两段都进入了下一轮请求，只记一段就重建不出当时的输入。
 // Usage 是该次调用的用量，指标从这里派生，不另存计数器。
 type AssistantMessage struct {
-	Phase     string `json:"phase"`
-	Content   string `json:"content"`
-	ToolCalls []Call `json:"tool_calls,omitempty"`
-	Usage     *Usage `json:"usage,omitempty"`
+	Models    []ModelObservation `json:"models,omitempty"`
+	Phase     string             `json:"phase"`
+	Content   string             `json:"content"`
+	ToolCalls []Call             `json:"tool_calls,omitempty"`
+	Usage     *Usage             `json:"usage,omitempty"`
 }
 
 // AssistantError 记录一次失败的模型调用。失败不是回复，因此独立成事件。
 type AssistantError struct {
-	Turn      int          `json:"turn"`
-	Phase     string       `json:"phase"` // thinking | action
-	ErrorKind errkind.Kind `json:"error_kind"`
-	Error     string       `json:"error"`
+	Models    []ModelObservation `json:"models,omitempty"`
+	Turn      int                `json:"turn"`
+	Phase     string             `json:"phase"` // thinking | action
+	ErrorKind errkind.Kind       `json:"error_kind"`
+	Error     string             `json:"error"`
 }
 
 // ToolResult 是单次工具执行的结论，自带 name 以便单独统计。
 type ToolResult struct {
-	Skills     []skills.Binding `json:"skills,omitempty"`
-	CallID     string           `json:"call_id"`
-	Name       string           `json:"name"`
-	Output     string           `json:"output"`
-	IsError    bool             `json:"is_error"`
-	ErrorKind  errkind.Kind     `json:"error_kind"`
-	DurationMS int64            `json:"duration_ms"`
+	Observation *ToolObservation `json:"observation,omitempty"`
+	Skills      []skills.Binding `json:"skills,omitempty"`
+	CallID      string           `json:"call_id"`
+	Name        string           `json:"name"`
+	Output      string           `json:"output"`
+	IsError     bool             `json:"is_error"`
+	ErrorKind   errkind.Kind     `json:"error_kind"`
+	DurationMS  int64            `json:"duration_ms"`
 }
 
 // PolicyDecision 记录一次策略判定，仅用于投影。
@@ -157,10 +161,11 @@ type PolicyDecision struct {
 // 因此它同样是模型可见内容，必须可重建（I1）。为空表示纯丢弃——摘要调用失败、
 // 或摘要不比它替代的内容短，都会降级成不带 Summary 的压缩。
 type ContextCompacted struct {
-	BeforeTokens int     `json:"before_tokens"`
-	AfterTokens  int     `json:"after_tokens"`
-	Dropped      []int64 `json:"dropped"`
-	Summary      string  `json:"summary,omitempty"`
+	Model        *ModelObservation `json:"model,omitempty"`
+	BeforeTokens int               `json:"before_tokens"`
+	AfterTokens  int               `json:"after_tokens"`
+	Dropped      []int64           `json:"dropped"`
+	Summary      string            `json:"summary,omitempty"`
 }
 
 // TurnEnd 标记一轮的结束及原因，仅用于投影。
@@ -178,6 +183,7 @@ type Usage struct {
 
 // SessionEnd 标记会话结束及原因，仅用于投影。
 type SessionEnd struct {
-	Reason string `json:"reason"`
-	Usage  Usage  `json:"usage"`
+	Run    *RunOutcome `json:"run,omitempty"`
+	Reason string      `json:"reason"`
+	Usage  Usage       `json:"usage"`
 }

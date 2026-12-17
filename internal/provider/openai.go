@@ -19,6 +19,28 @@ type OpenAIProvider struct {
 	temperature float64
 }
 
+func (p *OpenAIProvider) MetricIdentity() (string, string) { return "openai-compatible", p.model }
+
+func openAIStop(reason string, refusal string) string {
+	switch {
+	case refusal != "" || reason == "content_filter":
+		return "refusal"
+	case reason == "length":
+		return "output_limit"
+	case reason == "stop" || reason == "tool_calls":
+		return reason
+	default:
+		return ""
+	}
+}
+
+func setOpenAIUsage(msg *schema.Message, u openai.CompletionUsage) {
+	setTokenCounts(msg, tokenCount(u.PromptTokens, u.JSON.PromptTokens.Valid()),
+		tokenCount(u.CompletionTokens, u.JSON.CompletionTokens.Valid()))
+	cache := u.PromptTokensDetails
+	msg.CachedInput = tokenCount(cache.CachedTokens, cache.JSON.CachedTokens.Valid())
+}
+
 // SetTemperature 设置采样温度。默认 0：同一提示词与工具集必须给出可比较的结果，
 // 否则跑分无法区分「改动变好了」和「这次运气好」。
 func (p *OpenAIProvider) SetTemperature(t float64) {
@@ -62,22 +84,18 @@ func (p *OpenAIProvider) Generate(ctx context.Context, msgs []schema.Message, av
 	if err != nil {
 		return nil, errkind.Errorf(Classify(err), "OpenAI/Zhipu API 请求失败: %w", err)
 	}
+	resultMsg := &schema.Message{Role: schema.RoleAssistant}
+	setOpenAIUsage(resultMsg, resp.Usage)
 	if len(resp.Choices) == 0 {
-		return nil, errkind.Errorf(errkind.Internal, "API 返回了空的 Choices")
+		return resultMsg, errkind.Errorf(errkind.Internal, "API 返回了空的 Choices")
 	}
 
 	choice := resp.Choices[0].Message
-	resultMsg := &schema.Message{
-		Role:    schema.RoleAssistant,
-		Content: choice.Content,
+	resultMsg.Stop = openAIStop(resp.Choices[0].FinishReason, choice.Refusal)
+	if resultMsg.Stop == "refusal" || resultMsg.Stop == "output_limit" {
+		return resultMsg, nil
 	}
-
-	if resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0 {
-		resultMsg.Usage = &schema.Usage{
-			PromptTokens:     int(resp.Usage.PromptTokens),
-			CompletionTokens: int(resp.Usage.CompletionTokens),
-		}
-	}
+	resultMsg.Content = choice.Content
 
 	for _, tc := range choice.ToolCalls {
 		if tc.Type == "function" {
@@ -113,7 +131,9 @@ func (p *OpenAIProvider) GenerateStream(
 		params.Tools = openaiTools
 	}
 
+	params.StreamOptions = openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)}
 	stream := p.client.Chat.Completions.NewStreaming(ctx, params)
+	defer stream.Close()
 
 	// Accumulate tool-call fragments by index.
 	type tcAcc struct {
@@ -123,21 +143,24 @@ func (p *OpenAIProvider) GenerateStream(
 	}
 	tcMap := map[int]*tcAcc{}
 	var contentBuf strings.Builder
-	var promptTokens, completionTokens int64
+	var usage openai.CompletionUsage
+	resultMsg := &schema.Message{Role: schema.RoleAssistant}
 
 	for stream.Next() {
 		chunk := stream.Current()
 
-		// Usage may arrive in the last chunk (stream_options.include_usage).
-		if chunk.Usage.PromptTokens > 0 {
-			promptTokens = chunk.Usage.PromptTokens
-			completionTokens = chunk.Usage.CompletionTokens
+		// 最后一块可能只有 usage，没有 choices；即使拒答或截断也要读完。
+		if chunk.JSON.Usage.Valid() {
+			usage = chunk.Usage
 		}
-
-		if len(chunk.Choices) == 0 {
+		if len(chunk.Choices) == 0 || resultMsg.Stop == "refusal" || resultMsg.Stop == "output_limit" {
 			continue
 		}
-		delta := chunk.Choices[0].Delta
+		choice := chunk.Choices[0]
+		delta := choice.Delta
+		if stop := openAIStop(choice.FinishReason, delta.Refusal); stop != "" {
+			resultMsg.Stop = stop
+		}
 
 		// Text delta.
 		if delta.Content != "" {
@@ -163,20 +186,18 @@ func (p *OpenAIProvider) GenerateStream(
 			acc.args.WriteString(tc.Function.Arguments)
 		}
 	}
+	setOpenAIUsage(resultMsg, usage)
 	if err := stream.Err(); err != nil {
-		return nil, errkind.Errorf(Classify(err), "OpenAI 流式 API 请求失败: %w", err)
+		return resultMsg, errkind.Errorf(Classify(err), "OpenAI 流式 API 请求失败: %w", err)
 	}
-
-	resultMsg := &schema.Message{
-		Role:    schema.RoleAssistant,
-		Content: contentBuf.String(),
+	if resultMsg.Stop == "refusal" || resultMsg.Stop == "output_limit" {
+		return resultMsg, nil
 	}
-	if promptTokens > 0 || completionTokens > 0 {
-		resultMsg.Usage = &schema.Usage{
-			PromptTokens:     int(promptTokens),
-			CompletionTokens: int(completionTokens),
-		}
+	// SDK 将直接 EOF 也当作流结束。没有结束信号时，工具参数和正文可能均不完整。
+	if resultMsg.Stop == "" {
+		return resultMsg, errkind.Errorf(errkind.Internal, "OpenAI 流未返回受支持的结束原因")
 	}
+	resultMsg.Content = contentBuf.String()
 	// Reconstruct tool calls in index order.
 	for i := 0; ; i++ {
 		acc, ok := tcMap[i]

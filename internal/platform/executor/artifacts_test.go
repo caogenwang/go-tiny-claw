@@ -284,6 +284,9 @@ func TestExecutorAllocatedOutputsUseConfinedReadAndOnlyCurrentRunTrace(t *testin
 	if err := json.Unmarshal(data, &trace); err != nil || !closed || trace.Scope != "run_event_interval" || trace.RunID != claim.Binding.RunID || trace.SessionID != claim.SessionID || trace.BeforeSeq != repo.before || trace.StartSeq != repo.before+1 || trace.EndSeq != int64(len(prefix)) {
 		t.Fatal("trace interval is not the confirmed current run", err)
 	}
+	if len(trace.Span.Runs) != 1 || trace.Span.Runs[0].ID != claim.Binding.RunID || trace.Span.Runs[0].Turns != 2 {
+		t.Fatal("unexpected trace scope", trace.Span.Runs)
+	}
 	got, _ := json.Marshal(trace.Span)
 	want, _ := json.Marshal(observability.DeriveTrace(prefix[int(repo.before):]))
 	if !bytes.Equal(got, want) || len(trace.Span.Children) != 2 || trace.Span.Children[0].Name != "Turn-2" {

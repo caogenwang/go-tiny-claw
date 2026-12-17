@@ -172,6 +172,7 @@ func WithInbox(in *Inbox) EngineOption {
 }
 
 type AgentEngine struct {
+	runID, model    string
 	provider        provider.LLMProvider
 	summaryProvider provider.LLMProvider // 可选：专用廉价摘要模型；nil 时用主 provider
 	registry        tools.Registry
@@ -210,17 +211,28 @@ func NewAgentEngine(p provider.LLMProvider, r tools.Registry, enableThinking boo
 //
 // 结束原因写进 session/end：model_stopped / max_turns / error / budget。
 // 三闸（轮数、token、墙钟）各自回答一个「为什么停」，不合并成一个通用超时。
-func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessage string, reporter Reporter) error {
+func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessage string, reporter Reporter) (runErr error) {
 	log.Printf("[Engine] 唤醒会话 [%s]，锁定工作区: %s\n", sess.ID, sess.WorkDir)
 
 	// 墙钟闸用 context 表达：到点后正在跑的模型调用与工具一起被取消，
 	// 不会出现「预算已耗尽但仍在执行命令」的窗口。
 	if e.maxDuration > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, e.maxDuration)
+		ctx, cancel = context.WithTimeoutCause(ctx, e.maxDuration, errDuration)
 		defer cancel()
 	}
 
+	id, start := e.identity(), time.Now()
+	runErr = e.run(ctx, sess, userMessage, reporter, id)
+	reason, status, detail := outcome(ctx, runErr)
+	_, writeErr := sess.AppendRunEnd(reason, &session.RunOutcome{Interval: elapsed(start), ID: id, Status: status, Reason: detail})
+	if writeErr != nil {
+		return errors.Join(runErr, writeErr)
+	}
+	return runErr
+}
+
+func (e *AgentEngine) run(ctx context.Context, sess *session.Session, userMessage string, reporter Reporter, id string) error {
 	systemMsg := ctxpkg.Compose(business.State{WorkDir: sess.WorkDir}, e.promptLayers)
 	if err := sess.AppendSystemPrompt(systemMsg.Content); err != nil {
 		return err
@@ -238,22 +250,19 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 		}
 		if budget != "" {
 			log.Printf("[Engine] ⛔️ %s，任务中止\n", budget)
-			if _, err := sess.AppendSessionEnd(session.ReasonBudget); err != nil {
-				return err
-			}
 			return fmt.Errorf("%w：%s", ErrBudgetExceeded, budget)
 		}
 
 		if used > e.maxTurns {
 			log.Printf("[Engine] ⛔️ 已达轮数上限 %d，任务中止\n", e.maxTurns)
-			if _, err := sess.AppendSessionEnd(session.ReasonMaxTurns); err != nil {
-				return err
-			}
 			return fmt.Errorf("%w（%d 轮），任务未完成已中止", ErrMaxTurnsExceeded, e.maxTurns)
 		}
 
+		if ctx.Err() != nil {
+			return errors.Join(ctx.Err(), context.Cause(ctx))
+		}
 		turn := lastTurn + used
-		if err := sess.AppendRunTurn(turn, used == 1, e.promptLayers.SkillBindings); err != nil {
+		if err := sess.AppendMeasuredTurn(turn, used == 1, e.promptLayers.SkillBindings, id); err != nil {
 			return err
 		}
 		// 用户消息属于第一轮：续跑时它是这一次任务的新输入，不是历史的开头。
@@ -277,19 +286,12 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 			// 结束原因要按预算写，否则一次可控的中止会被归成崩溃。
 			if budget, spentErr := e.budgetSpent(ctx, sess); spentErr == nil && budget != "" {
 				log.Printf("[Engine] ⛔️ %s，任务中止\n", budget)
-				if _, endErr := sess.AppendSessionEnd(session.ReasonBudget); endErr != nil {
-					return endErr
-				}
-				return fmt.Errorf("%w：%s；最后一轮失败于 %v", ErrBudgetExceeded, budget, err)
-			}
-			if _, endErr := sess.AppendSessionEnd(session.ReasonError); endErr != nil {
-				log.Printf("[Engine] 记录 session/end 失败: %v\n", endErr)
+				return fmt.Errorf("%w：%s；最后一轮失败于 %w", ErrBudgetExceeded, budget, err)
 			}
 			return err
 		}
 		if finished {
-			_, err := sess.AppendSessionEnd(session.ReasonModelStopped)
-			return err
+			return nil
 		}
 	}
 }
@@ -303,12 +305,13 @@ func (e *AgentEngine) runTurn(
 	turn int,
 ) (finished bool, err error) {
 	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow}
-	contextHistory, _, err := sess.CompactIfNeeded(ctx, derive, e.compactPolicy, e.summarize, e.tokenCounter)
+	contextHistory, _, err := e.compact(ctx, sess, derive, turn)
 	if err != nil {
 		return false, err
 	}
 
 	var thinkingUsage *schema.Usage
+	var models []session.ModelObservation
 
 	// Phase 1: Thinking
 	if e.EnableThinking {
@@ -316,23 +319,25 @@ func (e *AgentEngine) runTurn(
 			reporter.OnThinking(ctx)
 		}
 
-		thinkResp, thinkErr := e.provider.Generate(ctx, contextHistory, nil)
+		thinkResp, obs, thinkErr := e.measure(e.provider, turn, session.PhaseThinking, false, func() (*schema.Message, error) { return e.provider.Generate(ctx, contextHistory, nil) })
+		models = append(models, obs)
 
 		if thinkErr != nil {
-			return false, e.failTurn(ctx, sess, turn, session.PhaseThinking, thinkErr)
+			return false, e.failTurn(ctx, sess, turn, session.PhaseThinking, thinkErr, models...)
 		}
 		thinkingUsage, err = mergeUsage(nil, thinkResp.Usage)
 		if err != nil {
-			return false, e.failTurn(ctx, sess, turn, session.PhaseThinking, err)
+			return false, e.failTurn(ctx, sess, turn, session.PhaseThinking, err, models...)
 		}
 		if thinkResp.Content != "" {
 			// 思考内容同样进入下一轮请求，因此要单独落一条事件；
 			// 用量统一记在行动消息上，避免同一次调用被算两次。
 			recorded := *thinkResp
 			recorded.Usage = nil
-			if err := sess.AppendAssistantMessage(recorded, session.PhaseThinking); err != nil {
+			if err := sess.AppendAssistantMessage(recorded, session.PhaseThinking, models...); err != nil {
 				return false, err
 			}
+			models = nil
 			// 落盘成功后才上报思考正文；通道没实现 ThoughtReporter（或为 nil）就不报。
 			if tr, ok := reporter.(ThoughtReporter); ok {
 				tr.OnThought(ctx, thinkResp.Content)
@@ -350,36 +355,25 @@ func (e *AgentEngine) runTurn(
 
 	// 流式路径：provider 支持 Streaming 且 reporter 渲染 chunk 时边生成边显示。
 	// 事件日志不受影响——流结束后整条消息照常 AppendAssistantMessage 落盘（I1）。
-	var actionResp *schema.Message
-	var streamed bool
-	if sp, ok := e.provider.(provider.StreamingProvider); ok {
-		if cr, okReporter := reporter.(ChunkReporter); okReporter && reporter != nil {
-			resp, streamErr := sp.GenerateStream(ctx, contextHistory, availableTools, func(text string) {
-				cr.OnChunk(ctx, text)
-			})
-			if streamErr != nil {
-				return false, e.failTurn(ctx, sess, turn, session.PhaseAction, streamErr)
-			}
-			actionResp = resp
-			streamed = true
+	sp, canStream := e.provider.(provider.StreamingProvider)
+	cr, render := reporter.(ChunkReporter)
+	streamed := canStream && render && reporter != nil
+	actionResp, obs, callErr := e.measure(e.provider, turn, session.PhaseAction, streamed, func() (*schema.Message, error) {
+		if streamed {
+			return sp.GenerateStream(ctx, contextHistory, availableTools, func(text string) { cr.OnChunk(ctx, text) })
 		}
-	}
-	if !streamed {
-		var genErr error
-		actionResp, genErr = e.provider.Generate(ctx, contextHistory, availableTools)
-		if genErr != nil {
-			return false, e.failTurn(ctx, sess, turn, session.PhaseAction, genErr)
-		}
-	}
-	if actionResp == nil || (strings.TrimSpace(actionResp.Content) == "" && len(actionResp.ToolCalls) == 0) {
-		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, errors.New("模型未返回最终答复或工具调用"))
+		return e.provider.Generate(ctx, contextHistory, availableTools)
+	})
+	models = append(models, obs)
+	if callErr != nil {
+		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, callErr, models...)
 	}
 	actionResp.Usage, err = mergeUsage(actionResp.Usage, thinkingUsage)
 	if err != nil {
-		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, err)
+		return false, e.failTurn(ctx, sess, turn, session.PhaseAction, err, models...)
 	}
 
-	if err := sess.AppendAssistantMessage(*actionResp, session.PhaseAction); err != nil {
+	if err := sess.AppendAssistantMessage(*actionResp, session.PhaseAction, models...); err != nil {
 		return false, err
 	}
 
@@ -398,13 +392,13 @@ func (e *AgentEngine) runTurn(
 		appendEr error
 	)
 
-	record := func(res schema.ToolResult, name string, durMS int64) {
+	record := func(res schema.ToolResult, name string, obs session.ToolObservation) {
 		appendMu.Lock()
 		defer appendMu.Unlock()
 		if appendEr != nil {
 			return
 		}
-		appendEr = sess.AppendToolResult(res, name, durMS)
+		appendEr = sess.AppendMeasuredTool(res, name, obs.DurationMS, &obs)
 	}
 
 	recordPolicy := func(callID string, v policy.Verdict) {
@@ -416,7 +410,7 @@ func (e *AgentEngine) runTurn(
 		appendEr = sess.AppendPolicyDecision(callID, string(v.Decision), v.Reason)
 	}
 
-	for _, toolCall := range actionResp.ToolCalls {
+	for index, toolCall := range actionResp.ToolCalls {
 		wg.Add(1)
 
 		go func(call schema.ToolCall) {
@@ -433,11 +427,15 @@ func (e *AgentEngine) runTurn(
 			// 此时，传给 Registry 的 ctx 是带有当前 Turn 的上下文。
 			// 并且由于是并发执行，多个工具的 Span 会平行地挂在 Turn 节点下！
 			started := time.Now()
+			children := &session.Calls{}
 			result := deniedResult(call.ID, verdict)
 			if verdict.Decision == policy.Allow {
-				result = e.registry.Execute(ctx, call)
+				result = e.registry.Execute(context.WithValue(ctx, childKey{}, children), call)
 			}
-			durationMS := time.Since(started).Milliseconds()
+			obs := observeTool(started, turn, fmt.Sprintf("%d.%d", turn, index+1), e.registry, call.Name, result)
+			if len(children.Models)+len(children.Tools) > 0 {
+				obs.Children = children
+			}
 
 			// 同参连续失败计数：真实执行失败累加，成功清零；策略拒绝不算执行，不计。
 			// decide 下一轮读它，同参失败达到阈值即拒，理由走 policy/decision 而不是注入发言。
@@ -453,7 +451,7 @@ func (e *AgentEngine) runTurn(
 			}
 
 			// 落盘的就是回给模型的原文：派生不能凭空加工内容（I1）。
-			record(result, call.Name, durationMS)
+			record(result, call.Name, obs)
 
 			if reporter != nil {
 				displayOutput := result.Output
@@ -477,6 +475,10 @@ func (e *AgentEngine) runTurn(
 // 摘要模型优先用 summaryProvider（廉价专用模型），未装配时用主 provider。
 // 失败返回错误，由 CompactIfNeeded 降级为纯丢弃——摘要失败不能让任务崩。
 func (e *AgentEngine) summarize(ctx context.Context, msgs []schema.Message) (string, error) {
+	return e.summarizeMeasured(ctx, msgs, 0, new(session.ModelObservation))
+}
+
+func (e *AgentEngine) summarizeMeasured(ctx context.Context, msgs []schema.Message, turn int, obs *session.ModelObservation) (string, error) {
 	if len(msgs) == 0 {
 		return "", nil
 	}
@@ -484,7 +486,9 @@ func (e *AgentEngine) summarize(ctx context.Context, msgs []schema.Message) (str
 	if e.summaryProvider != nil {
 		p = e.summaryProvider
 	}
-	resp, err := p.Generate(ctx, session.SummaryMessages(summarySystemPrompt, renderForSummary(msgs)), nil)
+	input := session.SummaryMessages(summarySystemPrompt, renderForSummary(msgs))
+	resp, m, err := e.measure(p, turn, "summary", false, func() (*schema.Message, error) { return p.Generate(ctx, input, nil) })
+	*obs = m
 	if err != nil {
 		return "", err
 	}
@@ -603,12 +607,12 @@ func deniedResult(callID string, v policy.Verdict) schema.ToolResult {
 
 // failTurn 记录一次失败的模型调用并结束本轮。
 // 失败由预算到点造成时，turn/end 写 budget 而不是 error：同一个事实只有一种解释。
-func (e *AgentEngine) failTurn(ctx context.Context, sess *session.Session, turn int, phase string, cause error) error {
+func (e *AgentEngine) failTurn(ctx context.Context, sess *session.Session, turn int, phase string, cause error, models ...session.ModelObservation) error {
 	kind := errkind.Of(cause)
 	if !kind.Valid() {
 		kind = errkind.Internal
 	}
-	if err := sess.AppendAssistantError(turn, phase, kind, cause.Error()); err != nil {
+	if err := sess.AppendAssistantError(turn, phase, kind, "模型调用失败", models...); err != nil {
 		return err
 	}
 	reason := session.ReasonError
@@ -622,13 +626,13 @@ func (e *AgentEngine) failTurn(ctx context.Context, sess *session.Session, turn 
 	if err := e.endTurn(sess, turn, reason); err != nil {
 		return err
 	}
-	return fmt.Errorf("%s 阶段失败: %w", phase, cause)
+	return fmt.Errorf("%s 阶段失败: %w", phase, errors.Join(errModel, cause))
 }
 
 // budgetSpent 判断 token 或墙钟预算是否已耗尽。耗尽时返回可直接展示的原因，
 // 未耗尽返回空串；读取用量失败如实返回，不当作未超支——那会让预算在日志损坏时静默失效。
 func (e *AgentEngine) budgetSpent(ctx context.Context, sess *session.Session) (string, error) {
-	if e.maxDuration > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(context.Cause(ctx), errDuration) {
 		return fmt.Sprintf("墙钟预算 %s 已耗尽", e.maxDuration), nil
 	}
 	if e.maxTokens > 0 {
@@ -685,6 +689,10 @@ const subagentSystemPrompt = `你是一个专门负责深度探索的探路者 (
 // 让终端能看到子智能体的工作轨迹。
 func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyRegistry tools.Registry, reporter any) (string, error) {
 	r, _ := reporter.(Reporter)
+	child, _ := ctx.Value(childKey{}).(*session.Calls)
+	if child == nil {
+		child = &session.Calls{}
+	}
 
 	logDir, err := os.MkdirTemp("", "claw-sub-")
 	if err != nil {
@@ -718,13 +726,22 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 			}
 		}
 
-		msgs, _, err := sess.CompactIfNeeded(ctx, derive, e.compactPolicy, e.summarize, e.tokenCounter)
+		var summary session.ModelObservation
+		msgs, _, err := sess.CompactMeasured(ctx, derive, e.compactPolicy, func(ctx context.Context, in []schema.Message) (string, error) {
+			return e.summarizeMeasured(ctx, in, turn, &summary)
+		}, e.tokenCounter, &summary)
+		if summary.Phase != "" {
+			child.Models = append(child.Models, summary)
+		}
 		if err != nil {
 			return "", err
 		}
 
 		// 子智能体仅能获取传入的只读工具注册表。
-		actionResp, err := e.provider.Generate(ctx, msgs, readOnlyRegistry.GetAvailableTools())
+		actionResp, obs, err := e.measure(e.provider, turn, session.PhaseAction, false, func() (*schema.Message, error) {
+			return e.provider.Generate(ctx, msgs, readOnlyRegistry.GetAvailableTools())
+		})
+		child.Models = append(child.Models, obs)
 		if err != nil {
 			return "", fmt.Errorf("子智能体推理失败: %w", err)
 		}
@@ -741,9 +758,9 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 		}
 
 		type subResult struct {
-			res   schema.ToolResult
-			name  string
-			durMS int64
+			res  schema.ToolResult
+			name string
+			obs  session.ToolObservation
 		}
 		results := make([]subResult, len(actionResp.ToolCalls))
 		var wg sync.WaitGroup
@@ -756,7 +773,6 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 				}
 				started := time.Now()
 				out := readOnlyRegistry.Execute(ctx, c)
-				durMS := time.Since(started).Milliseconds()
 				results[idx] = subResult{
 					res: schema.ToolResult{
 						ToolCallID: out.ToolCallID,
@@ -764,8 +780,8 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 						IsError:    out.IsError,
 						ErrorKind:  out.ErrorKind,
 					},
-					name:  c.Name,
-					durMS: durMS,
+					name: c.Name,
+					obs:  observeTool(started, turn, fmt.Sprintf("%d.%d", turn, idx+1), readOnlyRegistry, c.Name, out),
 				}
 				if r != nil {
 					display := out.Output
@@ -779,7 +795,8 @@ func (e *AgentEngine) RunSub(ctx context.Context, taskPrompt string, readOnlyReg
 		wg.Wait()
 
 		for _, sr := range results {
-			if err := sess.AppendToolResult(sr.res, sr.name, sr.durMS); err != nil {
+			child.Tools = append(child.Tools, sr.obs)
+			if err := sess.AppendToolResult(sr.res, sr.name, sr.obs.DurationMS); err != nil {
 				return "", err
 			}
 		}

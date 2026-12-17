@@ -16,6 +16,8 @@ type ClaudeProvider struct {
 	model  string
 }
 
+func (p *ClaudeProvider) MetricIdentity() (string, string) { return "anthropic-compatible", p.model }
+
 func NewZhipuClaudeProvider(model string) *ClaudeProvider {
 	apiKey := os.Getenv("ZHIPU_API_KEY")
 	if apiKey == "" {
@@ -120,12 +122,23 @@ func (p *ClaudeProvider) Generate(ctx context.Context, msgs []schema.Message, av
 		Role: schema.RoleAssistant,
 	}
 
-	// 【新增】提取并封装 Token 消耗 (Claude 特有的 Usage 字段名)
-	if resp.Usage.InputTokens > 0 || resp.Usage.OutputTokens > 0 {
-		resultMsg.Usage = &schema.Usage{
-			PromptTokens:     int(resp.Usage.InputTokens),
-			CompletionTokens: int(resp.Usage.OutputTokens),
-		}
+	u := resp.Usage
+	setTokenCounts(resultMsg, tokenCount(u.InputTokens, u.JSON.InputTokens.Valid()),
+		tokenCount(u.OutputTokens, u.JSON.OutputTokens.Valid()))
+	resultMsg.CachedInput = tokenCount(u.CacheReadInputTokens, u.JSON.CacheReadInputTokens.Valid())
+	resultMsg.CacheWrite = tokenCount(u.CacheCreationInputTokens, u.JSON.CacheCreationInputTokens.Valid())
+
+	switch resp.StopReason {
+	case anthropic.StopReasonEndTurn, anthropic.StopReasonStopSequence:
+		resultMsg.Stop = "stop"
+	case anthropic.StopReasonToolUse:
+		resultMsg.Stop = "tool_calls"
+	case anthropic.StopReasonRefusal:
+		resultMsg.Stop = "refusal"
+		return resultMsg, nil
+	case anthropic.StopReasonMaxTokens, "model_context_window_exceeded":
+		resultMsg.Stop = "output_limit"
+		return resultMsg, nil
 	}
 
 	for _, block := range resp.Content {

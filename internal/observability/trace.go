@@ -16,6 +16,7 @@ import (
 
 // Span 是链路追踪中的一个时间跨度和操作节点。
 type Span struct {
+	Runs       []RunMetrics           `json:"runs,omitempty"`
 	Name       string                 `json:"name"`
 	StartTime  time.Time              `json:"start_time"`
 	EndTime    time.Time              `json:"end_time"`
@@ -28,10 +29,11 @@ type Span struct {
 //
 // 纯函数：只读事件，不读时钟、不写文件。各节点的时间区间这样得到：
 //   - Session / Turn：起止事件的 TS；
+//   - 新记录用实际调用区间；旧数据按以下规则回退。
 //   - LLM 调用：本条 assistant 事件 TS 减去前一条事件 TS（模型调用紧接在前一条事件之后）；
 //   - Tool 执行：tool/result 自带 duration_ms，区间为 [TS-duration, TS]。
 func DeriveTrace(events []session.Event) *Span {
-	root := &Span{Name: "Session", Attributes: map[string]interface{}{}}
+	root := &Span{Runs: DeriveRuns(events), Name: "Session", Attributes: map[string]interface{}{}}
 	if len(events) == 0 {
 		return root
 	}
@@ -62,9 +64,18 @@ func DeriveTrace(events []session.Event) *Span {
 				}
 				root.Children = append(root.Children, turn)
 			}
+		case session.TypeContextCompacted:
+			var d session.ContextCompacted
+			if ev.Decode(&d) == nil && turn != nil && d.Model != nil {
+				addModels(turn, *d.Model)
+			}
 		case session.TypeAssistantMessage:
 			var d session.AssistantMessage
 			if ev.Decode(&d) == nil && turn != nil {
+				if len(d.Models) > 0 {
+					addModels(turn, d.Models...)
+					break
+				}
 				span := &Span{
 					Name:       "LLM." + phaseLabel(d.Phase),
 					StartTime:  startOf(ev, prevTS, havePrev),
@@ -81,6 +92,10 @@ func DeriveTrace(events []session.Event) *Span {
 		case session.TypeAssistantError:
 			var d session.AssistantError
 			if ev.Decode(&d) == nil && turn != nil {
+				if len(d.Models) > 0 {
+					addModels(turn, d.Models...)
+					break
+				}
 				span := &Span{
 					Name:      "LLM." + phaseLabel(d.Phase),
 					StartTime: startOf(ev, prevTS, havePrev),
@@ -96,6 +111,9 @@ func DeriveTrace(events []session.Event) *Span {
 		case session.TypeToolResult:
 			var d session.ToolResult
 			if ev.Decode(&d) == nil && turn != nil {
+				if d.Observation != nil {
+					d.Name = d.Observation.Name
+				}
 				attrs := map[string]interface{}{
 					"tool_name": d.Name,
 					"is_error":  d.IsError,
@@ -109,6 +127,11 @@ func DeriveTrace(events []session.Event) *Span {
 					EndTime:    ev.TS,
 					DurationMs: d.DurationMS,
 					Attributes: attrs,
+				}
+				if o := d.Observation; o != nil {
+					span.StartTime, span.EndTime, span.DurationMs = o.Started, o.Ended, o.DurationMS
+					attrs["call_ref"] = o.Ref
+					attrs["status"] = o.Status
 				}
 				turn.Children = append(turn.Children, span)
 			}
@@ -127,6 +150,24 @@ func DeriveTrace(events []session.Event) *Span {
 	return root
 }
 
+func addModels(turn *Span, models ...session.ModelObservation) {
+	for _, m := range models {
+		attrs := map[string]any{"phase": m.Phase, "stop": m.Stop, "streaming": m.Stream}
+		if m.Error != "" {
+			attrs["error_kind"] = string(m.Error)
+		}
+		if u := m.Tokens; u != nil {
+			if u.Input != nil {
+				attrs["prompt_tokens"] = *u.Input
+			}
+			if u.Output != nil {
+				attrs["completion_tokens"] = *u.Output
+			}
+		}
+		turn.Children = append(turn.Children, &Span{Name: "LLM." + phaseLabel(m.Phase), StartTime: m.Started, EndTime: m.Ended, DurationMs: m.DurationMS, Attributes: attrs})
+	}
+}
+
 // startOf 返回 LLM 调用的起点：有前一条事件时取它的 TS，否则退化为本条事件（零时长）。
 func startOf(ev session.Event, prevTS time.Time, havePrev bool) time.Time {
 	if havePrev {
@@ -137,6 +178,9 @@ func startOf(ev session.Event, prevTS time.Time, havePrev bool) time.Time {
 
 // phaseLabel 把阶段值转成 Span 名后缀，保持与旧 trace 文件一致的命名。
 func phaseLabel(phase string) string {
+	if phase == "summary" {
+		return "Summary"
+	}
 	if phase == session.PhaseThinking {
 		return "Thinking"
 	}

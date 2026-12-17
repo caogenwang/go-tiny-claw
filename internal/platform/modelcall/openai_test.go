@@ -435,6 +435,9 @@ func TestOpenAIReplyUsageAndStrictFinishEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			data := strings.Replace(openAIStopFixture, `{"prompt_tokens":0,"completion_tokens":0}`, tc.usage, 1)
 			msg, complete, err := decodeOpenAIReply([]byte(data))
+			if tc.name == "partial" && (msg == nil || msg.Observed == nil || msg.Observed.Input == nil || *msg.Observed.Input != 1 || msg.Observed.Output != nil || msg.Stop != "stop") {
+				t.Fatal("missing partial evidence", msg)
+			}
 			if msg == nil || complete != tc.complete || (tc.want == nil && err != nil) || (tc.want != nil && !errors.Is(err, tc.want)) {
 				t.Fatal(msg, complete, err)
 			}
@@ -453,6 +456,11 @@ func TestOpenAIReplyUsageAndStrictFinishEvidence(t *testing.T) {
 	} {
 		if _, _, err := decodeOpenAIReply([]byte(data)); !errors.Is(err, ErrModelProtocol) {
 			t.Fatal("ambiguous reply accepted", err)
+		}
+	}
+	for _, refused := range []string{strings.Replace(openAIStopFixture, `"stop"`, `"content_filter"`, 1), strings.Replace(openAIStopFixture, `"role":"assistant"`, `"role":"assistant","refusal":"private"`, 1)} {
+		if m, _, err := decodeOpenAIReply([]byte(refused)); m != nil || !errors.Is(err, schema.ErrRefusal) || !errors.Is(err, ErrModelProtocol) {
+			t.Fatal("missing refusal", err)
 		}
 	}
 	toolReply := `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}}]}}]}`

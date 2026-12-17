@@ -148,6 +148,9 @@ func TestRunResumesSameSessionID(t *testing.T) {
 	}
 	defer second.Session.Close()
 
+	if first.Run == nil || second.Run == nil || first.Run.ID == second.Run.ID || second.Run.ModelCount != 1 {
+		t.Fatalf("run boundary: %+v, %+v", first.Run, second.Run)
+	}
 	if !second.Resumed {
 		t.Fatal("同一 SessionID 的第二次运行应为续跑")
 	}

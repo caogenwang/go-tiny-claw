@@ -43,3 +43,6 @@ internal/tools/spill.go
 internal/tools/subagent.go
 internal/tools/write_file.go
 internal/schema/tool.go
+internal/session/observations.go
+internal/engine/observations.go
+internal/observability/runs.go

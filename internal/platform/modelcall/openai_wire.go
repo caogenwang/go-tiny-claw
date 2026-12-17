@@ -173,6 +173,7 @@ var responseWireKeys = map[string]bool{
 	"role": true, "content": true, "tool_calls": true, "id": true, "type": true,
 	"function": true, "name": true, "arguments": true, "usage": true,
 	"prompt_tokens": true, "completion_tokens": true,
+	"refusal": true, "prompt_tokens_details": true, "cached_tokens": true,
 }
 
 func uniqueJSONDocument(data []byte, response bool) bool {
@@ -251,6 +252,7 @@ type replyChoice struct {
 	FinishReason string `json:"finish_reason"`
 	Message      struct {
 		Role      string       `json:"role"`
+		Refusal   string       `json:"refusal"`
 		Content   *string      `json:"content"`
 		ToolCalls []openAICall `json:"tool_calls"`
 	} `json:"message"`
@@ -265,7 +267,10 @@ func validateReply(choice replyChoice, rawUsage json.RawMessage) (*schema.Messag
 	if choice.FinishReason == "length" {
 		return nil, false, ErrOutputLimit
 	}
-	msg := &schema.Message{Role: schema.RoleAssistant}
+	if choice.FinishReason == "content_filter" || choice.Message.Refusal != "" {
+		return nil, false, errors.Join(ErrModelProtocol, schema.ErrRefusal)
+	}
+	msg := &schema.Message{Role: schema.RoleAssistant, Stop: choice.FinishReason}
 	if choice.Message.Content != nil {
 		msg.Content = *choice.Message.Content
 	}
@@ -283,11 +288,16 @@ func validateReply(choice replyChoice, rawUsage json.RawMessage) (*schema.Messag
 		var usage struct {
 			Prompt     *int `json:"prompt_tokens"`
 			Completion *int `json:"completion_tokens"`
+			Details    struct {
+				Cached *int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
 		}
 		if json.Unmarshal(rawUsage, &usage) != nil {
 			return msg, false, errors.Join(ErrModelProtocol, run.ErrCallUsage)
 		}
+		msg.CachedInput = usage.Details.Cached
 		if usage.Prompt != nil || usage.Completion != nil {
+			msg.Observed = &schema.TokenCounts{Input: usage.Prompt, Output: usage.Completion}
 			msg.Usage = &schema.Usage{}
 			if usage.Prompt != nil {
 				msg.Usage.PromptTokens = *usage.Prompt
@@ -307,7 +317,7 @@ func validateReply(choice replyChoice, rawUsage json.RawMessage) (*schema.Messag
 		if len(msg.ToolCalls) == 0 {
 			return msg, false, ErrModelProtocol
 		}
-	default: // Includes content_filter and deprecated function_call; no success.
+	default: // Unsupported finish reason.
 		return msg, false, ErrModelProtocol
 	}
 	return msg, complete, nil

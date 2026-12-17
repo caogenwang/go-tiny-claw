@@ -105,6 +105,11 @@ func PlanDropped(events []Event, retainTurns int) []int64 {
 // counter 为 nil 时用 EstimateTokens；传入真实 tokenizer 的 TokenCounter 即按真实 token
 // 计量触发阈值与 before/after，无需改动内核。
 func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, policy CompactPolicy, summarize Summarizer, counter TokenCounter) ([]schema.Message, bool, error) {
+	return s.CompactMeasured(ctx, opts, policy, summarize, counter, nil)
+}
+
+// CompactMeasured attaches the optional observation at the same prefix-checked append.
+func (s *Session) CompactMeasured(ctx context.Context, opts DeriveOptions, policy CompactPolicy, summarize Summarizer, counter TokenCounter, model *ModelObservation) ([]schema.Message, bool, error) {
 	if counter == nil {
 		counter = EstimateTokens
 	}
@@ -156,7 +161,10 @@ func (s *Session) CompactIfNeeded(ctx context.Context, opts DeriveOptions, polic
 		prefix = events[len(events)-1].Seq
 	}
 	s.mu.Lock()
-	err = s.appendAtLocked(TypeContextCompacted, ContextCompacted{
+	if model != nil && model.Phase == "" {
+		model = nil
+	}
+	err = s.appendAtLocked(TypeContextCompacted, ContextCompacted{Model: model,
 		BeforeTokens: before,
 		AfterTokens:  counter(after),
 		Dropped:      dropped,

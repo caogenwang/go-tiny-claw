@@ -98,6 +98,15 @@ type Event struct {
 
 **`assistant/error` 是独立事件**，不塞进 `assistant/message`。失败的尝试不是回复，混在一起会让 `deriveMessages` 需要判断"这条消息有效吗"，而这个判断正是 bug 的来源。
 
+### 2.2.1 任务级观测（2026-12-16）
+
+在 v1 的已有事件上增加可选字段，不新增事件类型。首轮 `turn/start.run_id` 标识执行区间；`session/end.run` 记录 ID、起止时间、实际耗时、`status` 和 `finish_reason`。首轮前被阻止的任务可以只有结束记录。原 `reason` 和累计 `usage` 不变，例如平台调用预算耗尽时旧 `reason=error`，新记录为 `limited / call_budget`。`completed / normal` 表示模型正常停止，不证明产物验收通过。
+
+- `assistant/message.models`、`assistant/error.models` 保存合并前的逐次 Provider 调用。空正文思考随同轮行动落盘；摘要随 `context/compacted.model` 落盘，摘要降级也保留尝试。计数单位是 Provider 方法调用，包括被预检拒绝的方法调用，不代表实际 HTTP 请求或重试次数。
+- `tool/result.observation` 用轮次与请求下标生成 `call_ref`，不依赖并发返回顺序。子调用嵌入父工具的 `children`，汇总次数和 Token 时只计一次；并行耗时不能直接相加。`tool_count` 统计请求，策略拒绝（`tool_denied`）、未注册且查找失败（`tool_not_executed`）与执行错误（`tool_errors`）分开计数。可恢复的工具错误不决定整个任务的终态。
+- `DeriveRuns` 只返回有结束证据的任务，旧事件仍可派生原会话指标。`provider` 表示每次都有输入与输出，`partial` 只汇总已知字段（仅有缓存计数也算部分用量），`unavailable` 表示无已知计数。仅在所有用量完整、价格已知且无未定价缓存用量时估算费用。会话预算、Web 区间统计与额度结算继续使用原口径。
+- 新增指标不复制正文、工具参数、原始调用 ID 或错误原文。原始 Session 仍含重放内容，整份本地 Trace 仍可能包含工作目录。Web 只使用可信执行绑定提供的 Run ID 作关联标签；归属、事件范围、资源关闭和最终状态由平台确认，公开历史与 SSE 不导出内部观测字段。
+
 ### 2.3 `deriveMessages` 的契约
 
 ```go
@@ -351,7 +360,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 - 依据：步骤 5 独立 TraceAllocator 已验证，但现有 harness 直接导出 trace、Registry 直接 spill，平台无法在写入前施加资源闸。只在既有 harness/tools 文件扩展通用资源装配，不新增内核模块或业务注册点；不改变事件/Store、DeriveMessages、ErrorKind 闭集、CLI 默认行为或内核文件集合。
 - `harness.Options.TraceOutput` 接收从已提交事件派生的 Span；非 nil 时完全替代默认文件导出，与非空 TraceDir 互斥，配置错误在打开 Session 前拒绝。读取/导出错误与 run error 合并，保留非空 Result/Session 的调用方关闭责任；不写第二份历史，不把 trace 成功作为 run 完成证明。未注入时保留旧 CLI best-effort 行为。
 - `harness.Options.SpillOutput` / `tools.OutputSink` 仅处理超过统一 inline 闸的工具全文；回调返回可记录的有限单行引用，格式/非空/长度核验。Registry 仍负责 UTF-8 预览和明确的全文/预览说明。保存失败标记工具结果错误（既有 internal/canceled/timeout 分类），不透传底层错误/路径，不回退默认写入或重试。平台 sink 必须另外锁存资源错误并阻断后续模型调用，单个 tool/result 错误不自动证明服务已停止。
-- 回调是可信资源操作，不是浏览器参数；平台身份、run ID、额度与清理协议仅存在外部闭包，不进入 Options 字段/事件。SpillOutput 接收执行 context；TraceOutput 接收去除运行取消的收尾 context，以便已取消任务仍可导出确认事件；可信适配器必须自行提供有限 I/O 期限，普通文件 Sync/不守约回调仍只能实际 join，不能起 goroutine 超时逃逸。
+- 回调是可信资源操作，不是浏览器参数；平台身份、额度与清理协议仅存在外部闭包，不进入 Options 字段/事件。可信装配可将 run ID 作为事件关联标签传入 Options，但它不赋予权限，也不替代平台归属、事件区间或最终状态判定。SpillOutput 接收执行 context；TraceOutput 接收去除运行取消的收尾 context，以便已取消任务仍可导出确认事件；可信适配器必须自行提供有限 I/O 期限，普通文件 Sync/不守约回调仍只能实际 join，不能起 goroutine 超时逃逸。
 - 这只是通用输出接入准备，不等于 TraceAllocator 已生产装配，也不保证物理磁盘/RSS 硬上限。引用可否被授权分页取回由外部适配器负责；不宣称已实现 Web 产物读取 API，不开放 Web bash/write/MCP。默认 CLI 原预览/相对路径/分页命令保持。
 - 测试须覆盖未注入默认行为、只调用外部 sink 且无默认目录、工具成功/失败的大输出、无效引用/保存错误、取消与并发调用、Trace 参数互斥、读取/导出错误合并及实际回调返回前 Run 不结束。既有 I1–I8/架构测试不放宽；编译/专项及全量 Go 回归另行记录。此通用演进的具体差异在阶段提交前独立审查，不混淆为纯平台零内核改动。
 - 实现后证据：用户另行完成五文件 gofmt、四包专项及全量 test/race/vet/diff/status；助手核验 brwv1gd7f.txt，新增 tools 4/harness 5 共 9 项全部 PASS，架构专项通过。详细耗时及边界见 [步骤 5 中央记录](web-durable-runs.md)；明确关闭 PG，不算真实 Web/模型/进程恢复或生产分配器装配验收。

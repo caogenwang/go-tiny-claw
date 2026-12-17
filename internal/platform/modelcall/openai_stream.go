@@ -16,6 +16,7 @@ type streamChunk struct {
 		Finish string `json:"finish_reason"`
 		Delta  *struct {
 			Role    string  `json:"role"`
+			Refusal string  `json:"refusal"`
 			Content *string `json:"content"`
 			Calls   []struct {
 				Index *int `json:"index"`
@@ -64,6 +65,9 @@ func (s *streamReply) consume(data []byte, onChunk func(string)) error {
 	s.choice.Index = c.Index
 	s.choice.FinishReason = c.Finish
 	d := c.Delta
+	if d.Refusal != "" {
+		s.choice.Message.Refusal = "present"
+	}
 	if d.Role != "" {
 		if d.Role != "assistant" {
 			return ErrModelProtocol

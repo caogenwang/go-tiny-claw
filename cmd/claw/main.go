@@ -14,7 +14,6 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/engine"
 	"github.com/caogenwang/go-tiny-claw/internal/harness"
 	"github.com/caogenwang/go-tiny-claw/internal/mcp"
-	"github.com/caogenwang/go-tiny-claw/internal/observability"
 	"github.com/caogenwang/go-tiny-claw/internal/provider"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/skills"
@@ -166,9 +165,23 @@ func main() {
 		fmt.Printf("💥 任务失败: %v。总耗时: %v\n", runErr, time.Since(start))
 	}
 	if res != nil {
-		cost := observability.CostCNY(ep.Model, res.Usage.PromptTokens, res.Usage.CompletionTokens)
-		fmt.Printf("💰 Session 累计消耗: ¥%.6f | Token: Input %d, Output %d\n",
-			cost, res.Usage.PromptTokens, res.Usage.CompletionTokens)
+		if r := res.Run; r != nil {
+			fmt.Printf("Run %s | %s (%s) | %d 轮，模型 %d 次，工具请求 %d 次（失败 %d，拒绝 %d，未执行 %d）\n", r.ID, r.Status, r.Reason, r.Turns, r.ModelCount, r.ToolCount, r.ToolErrors, r.Denied, r.ToolSkipped)
+			fmt.Printf("本次 Token: %s", r.Availability)
+			if r.Input != nil {
+				fmt.Printf(" | Input %d", *r.Input)
+			}
+			if r.Output != nil {
+				fmt.Printf(" | Output %d", *r.Output)
+			}
+			if r.Cost != nil {
+				fmt.Printf(" | 估算 ¥%.6f", *r.Cost)
+			}
+			fmt.Println()
+		}
+		if res.Usage.PromptTokens != 0 || res.Usage.CompletionTokens != 0 {
+			fmt.Printf("Session 累计已记录 Token: Input %d, Output %d\n", res.Usage.PromptTokens, res.Usage.CompletionTokens)
+		}
 	}
 	fmt.Println("==================================================")
 

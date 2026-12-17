@@ -2,9 +2,18 @@ package schema
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 	"github.com/caogenwang/go-tiny-claw/internal/skills"
+)
+
+// Portable stop signals; adapters preserve their own error identities as well.
+var (
+	ErrRefusal     = errors.New("model refused response")
+	ErrOutputLimit = errors.New("model output truncated")
+	ErrCallBudget  = errors.New("model call budget exhausted")
+	ErrToolFailure = errors.New("blocking tool failure")
 )
 
 type Role string
@@ -21,11 +30,22 @@ type Usage struct {
 	CompletionTokens int `json:"completion_tokens"` // 产生的 Token 数量
 }
 
+// TokenCounts preserves the distinction between an omitted counter and an explicit zero.
+type TokenCounts struct {
+	Input  *int `json:"prompt_tokens,omitempty"`
+	Output *int `json:"completion_tokens,omitempty"`
+}
+
 type Message struct {
-	Role       Role       `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// Provider evidence is local, never serialized as part of a model request.
+	Observed    *TokenCounts `json:"-"`
+	Stop        string       `json:"-"`
+	CachedInput *int         `json:"-"`
+	CacheWrite  *int         `json:"-"`
+	Role        Role         `json:"role"`
+	Content     string       `json:"content"`
+	ToolCalls   []ToolCall   `json:"tool_calls,omitempty"`
+	ToolCallID  string       `json:"tool_call_id,omitempty"`
 	// 【新增】如果这是大模型 (Assistant) 的回复，此字段存放本次调用的 Token 消耗
 	Usage *Usage `json:"usage,omitempty"`
 }
