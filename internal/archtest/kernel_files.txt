@@ -48,3 +48,8 @@ internal/session/observations.go
 internal/session/checkpoint.go
 internal/engine/observations.go
 internal/observability/runs.go
+internal/session/verification.go
+internal/engine/verification.go
+internal/harness/verification.go
+internal/tools/links_unix.go
+internal/tools/links_other.go

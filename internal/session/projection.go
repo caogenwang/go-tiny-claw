@@ -68,6 +68,9 @@ func (p *projection) apply(ev Event) error {
 		if err := ev.Decode(&d); err != nil {
 			return err
 		}
+		if err := d.checkVerification(); err != nil {
+			return err
+		}
 		if d.Checkpoint != nil {
 			if err := validateCheckpoint(*d.Checkpoint); err != nil {
 				return err

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/skills"
 )
 
@@ -138,15 +139,16 @@ type AssistantError struct {
 
 // ToolResult 是单次工具执行的结论，自带 name 以便单独统计。
 type ToolResult struct {
-	ArtifactRef string           `json:"artifact_ref,omitempty"`
-	Observation *ToolObservation `json:"observation,omitempty"`
-	Skills      []skills.Binding `json:"skills,omitempty"`
-	CallID      string           `json:"call_id"`
-	Name        string           `json:"name"`
-	Output      string           `json:"output"`
-	IsError     bool             `json:"is_error"`
-	ErrorKind   errkind.Kind     `json:"error_kind"`
-	DurationMS  int64            `json:"duration_ms"`
+	Image       *schema.ImageReceipt `json:"image,omitempty"`
+	ArtifactRef string               `json:"artifact_ref,omitempty"`
+	Observation *ToolObservation     `json:"observation,omitempty"`
+	Skills      []skills.Binding     `json:"skills,omitempty"`
+	CallID      string               `json:"call_id"`
+	Name        string               `json:"name"`
+	Output      string               `json:"output"`
+	IsError     bool                 `json:"is_error"`
+	ErrorKind   errkind.Kind         `json:"error_kind"`
+	DurationMS  int64                `json:"duration_ms"`
 }
 
 // PolicyDecision 记录一次策略判定，仅用于投影。
@@ -172,9 +174,10 @@ type ContextCompacted struct {
 
 // TurnEnd 标记一轮的结束及原因。历史被裁剪时可从 Checkpoint 恢复参考信息。
 type TurnEnd struct {
-	Turn       int             `json:"turn"`
-	Reason     string          `json:"reason"`
-	Checkpoint *TaskCheckpoint `json:"checkpoint,omitempty"`
+	Verification *Verification   `json:"verification,omitempty"`
+	Turn         int             `json:"turn"`
+	Reason       string          `json:"reason"`
+	Checkpoint   *TaskCheckpoint `json:"checkpoint,omitempty"`
 }
 
 // Usage 是一次会话的累计用量。

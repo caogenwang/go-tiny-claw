@@ -160,6 +160,8 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 		} else {
 			err = loadErr
 		}
+	} else if generator, ok := tool.(*GenerateImageTool); ok {
+		output, result.Image, err = generator.generate(ctx, call.Arguments)
 	} else {
 		output, err = tool.Execute(ctx, call.Arguments)
 	}

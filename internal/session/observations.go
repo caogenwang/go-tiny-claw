@@ -15,6 +15,8 @@ type Interval struct {
 }
 
 type RunOutcome struct {
+	Verification string `json:"verification,omitempty"`
+	Checks       int    `json:"checks,omitempty"`
 	Interval
 	ID     string `json:"run_id"`
 	Status string `json:"status"`

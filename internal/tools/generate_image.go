@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 )
 
 const maxImagePrompt = 8192
-const maxImageBytes = 10 << 20
+const MaxImageBytes = 10 << 20
+
+var imageID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 type GenerateImageTool struct {
 	provider imageprovider.Provider
@@ -59,31 +62,36 @@ type imageArgs struct {
 }
 
 func (t *GenerateImageTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
+	output, _, err := t.generate(ctx, raw)
+	return output, err
+}
+
+func (t *GenerateImageTool) generate(ctx context.Context, raw json.RawMessage) (string, *schema.ImageReceipt, error) {
 	var a imageArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
-		return "", errkind.Wrap(errkind.InvalidArgs, err)
+		return "", nil, errkind.Wrap(errkind.InvalidArgs, err)
 	}
 	if t.provider == nil {
-		return "", errkind.Wrap(errkind.Denied, imageprovider.ErrUnavailable)
+		return "", nil, errkind.Wrap(errkind.Denied, imageprovider.ErrUnavailable)
 	}
 	a.Prompt = strings.TrimSpace(a.Prompt)
 	if a.Prompt == "" || len(a.Prompt) > maxImagePrompt || a.AspectRatio != "16:9" || a.Resolution != "2K" || a.Format != "png" {
-		return "", errkind.Errorf(errkind.InvalidArgs, "图片参数不合法")
+		return "", nil, errkind.Errorf(errkind.InvalidArgs, "图片参数不合法")
 	}
 	var ref []byte
 	var err error
 	if a.ReferenceResource != "" {
 		if t.resource == nil {
-			return "", errkind.Errorf(errkind.Denied, "参考资源未授权")
+			return "", nil, errkind.Errorf(errkind.Denied, "参考资源未授权")
 		}
 		ref, err = t.resource(a.ReferenceResource)
 		if err != nil {
-			return "", errkind.Wrap(errkind.Denied, err)
+			return "", nil, errkind.Wrap(errkind.Denied, err)
 		}
 	}
 	if t.limit != nil {
 		if err := t.limit.acquire(ctx); err != nil {
-			return "", errkind.Wrap(errkind.Canceled, err)
+			return "", nil, errkind.Wrap(errkind.Canceled, err)
 		}
 		defer t.limit.release()
 	}
@@ -96,10 +104,11 @@ func (t *GenerateImageTool) Execute(ctx context.Context, raw json.RawMessage) (s
 		case errors.Is(err, context.Canceled):
 			kind = errkind.Canceled
 		}
-		return "", errkind.Wrap(kind, err)
+		return "", nil, errkind.Wrap(kind, err)
 	}
-	if artifact.Status != "completed" || artifact.Type != "image" || artifact.Format != "png" || artifact.Bytes <= 0 || artifact.Bytes > maxImageBytes || artifact.Width <= 0 || artifact.Height <= 0 {
-		return "", errkind.Errorf(errkind.Internal, "图片产物未通过完整性校验")
+	if artifact.Status != "completed" || artifact.Type != "image" || artifact.Format != "png" || artifact.Bytes <= 0 || artifact.Bytes > MaxImageBytes || !imageID.MatchString(artifact.ID) || artifact.Width <= 0 || artifact.Height <= 0 {
+		return "", nil, errkind.Errorf(errkind.Internal, "图片产物未通过完整性校验")
 	}
-	return fmt.Sprintf(`{"artifact_id":%q,"type":"image","format":"png","width":%d,"height":%d,"status":"completed"}`, artifact.ID, artifact.Width, artifact.Height), nil
+	receipt := &schema.ImageReceipt{ID: artifact.ID, Width: artifact.Width, Height: artifact.Height, Bytes: artifact.Bytes}
+	return fmt.Sprintf(`{"artifact_id":%q,"type":"image","format":"png","width":%d,"height":%d,"status":"completed"}`, artifact.ID, artifact.Width, artifact.Height), receipt, nil
 }

@@ -282,6 +282,7 @@ func (s *Session) AppendToolResult(res schema.ToolResult, name string, durationM
 func (s *Session) AppendMeasuredTool(res schema.ToolResult, name string, durationMS int64, obs *ToolObservation) error {
 	return s.append(TypeToolResult, ToolResult{Observation: obs,
 		ArtifactRef: res.ArtifactRef,
+		Image:       res.Image,
 		CallID:      res.ToolCallID,
 		Skills:      res.Skills,
 		Name:        name,

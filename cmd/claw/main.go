@@ -30,6 +30,9 @@ func main() {
 	promptPtr := flag.String("prompt", "", "要交给 Agent 执行的任务描述")
 	workDirPtr := flag.String("dir", ".", "Agent 运行的工作区目录路径 (默认为当前目录)")
 	sessionPtr := flag.String("session", "cli_default_session", "指定会话 ID，复用日志并开始新任务")
+	verify := flag.String("verify", "", "验收最终答复或指定文件：text、json、png（PNG 必须指定文件）")
+	verifyFile := flag.String("verify-file", "", "验收此工作区相对路径，不从模型输出推断")
+	repairs := flag.Int("verify-repairs", 0, "最终答复验证失败后允许的无工具修复轮数")
 	inspect := flag.Bool("inspect-task", false, "只读恢复最近任务的检查点与操作状态，不调用模型或工具")
 	baseURLPtr := flag.String("base-url", "", "OpenAI 兼容端点；留空则读 CLAW_BASE_URL，再缺省为智谱。本地 LM Studio 用 http://localhost:1234/v1")
 	modelPtr := flag.String("model", "", "模型名；留空则读 CLAW_MODEL，再缺省为 glm-4.5-air")
@@ -63,6 +66,13 @@ func main() {
 		log.Fatalf("解析工作区路径失败: %v", err)
 	}
 
+	var plan *harness.VerificationPlan
+	if *verify != "" || *verifyFile != "" || *repairs != 0 {
+		if *inspect || (*verify != "text" && *verify != "json" && *verify != "png") || *verify == "png" && *verifyFile == "" || *repairs < 0 || *verifyFile != "" && *repairs != 0 {
+			log.Fatal("产物验证参数不合法")
+		}
+		plan = &harness.VerificationPlan{Kind: *verify, File: *verifyFile, MaxRepairs: *repairs}
+	}
 	if *inspect {
 		if *promptPtr != "" || *mcpServerPtr != "" {
 			log.Fatal("只读检查不能同时指定 -prompt 或 -mcp-server")
@@ -150,6 +160,7 @@ func main() {
 		log.Printf("跳过无效技能: %v", issue)
 	}
 	res, runErr := harness.Run(context.Background(), clawBusiness(*planPtr, extraTools), harness.Options{
+		Verification:    plan,
 		Skills:          catalog,
 		EnableSkillTool: true,
 
@@ -192,6 +203,7 @@ func main() {
 	if res != nil {
 		if r := res.Run; r != nil {
 			fmt.Printf("Run %s | %s (%s) | %d 轮，模型 %d 次，工具请求 %d 次（失败 %d，拒绝 %d，未执行 %d）\n", r.ID, r.Status, r.Reason, r.Turns, r.ModelCount, r.ToolCount, r.ToolErrors, r.Denied, r.ToolSkipped)
+			fmt.Printf("产物验证: %s（%d 次）\n", r.Verification, r.Checks)
 			fmt.Printf("本次 Token: %s", r.Availability)
 			if r.Input != nil {
 				fmt.Printf(" | Input %d", *r.Input)

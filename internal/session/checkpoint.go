@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"unicode/utf8"
 
+	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/skills"
 )
 
@@ -55,18 +56,20 @@ type TaskCheckpoint struct {
 // RequestSeq + Index is unique even when later turns reuse the same call ID.
 // A result acknowledges the tool response, not a remote transaction commit.
 type TaskOperation struct {
-	RequestSeq    int64  `json:"request_seq"`
-	Index         int    `json:"index"`
-	Name          string `json:"name"`
-	ResultSeq     int64  `json:"result_seq,omitempty"`
-	Status        string `json:"status"`
-	EffectUnknown bool   `json:"effect_unknown,omitempty"`
-	ArtifactRef   string `json:"artifact_ref,omitempty"`
+	Image         *schema.ImageReceipt `json:"image,omitempty"`
+	RequestSeq    int64                `json:"request_seq"`
+	Index         int                  `json:"index"`
+	Name          string               `json:"name"`
+	ResultSeq     int64                `json:"result_seq,omitempty"`
+	Status        string               `json:"status"`
+	EffectUnknown bool                 `json:"effect_unknown,omitempty"`
+	ArtifactRef   string               `json:"artifact_ref,omitempty"`
 }
 
 // TaskState combines the last snapshot with ALL committed operations, including
 // the tail after that snapshot. Never execute a pending or failed operation here.
 type TaskState struct {
+	Verification  *Verification    `json:"verification,omitempty"`
 	RunID         string           `json:"run_id"`
 	Started       bool             `json:"started"`
 	Config        *RunConfig       `json:"config,omitempty"`
@@ -97,10 +100,11 @@ func (s TaskState) NeedsReview() bool {
 
 type taskProjection struct {
 	TaskState
-	turn      int
-	pending   map[string]int
-	sources   map[int64]bool
-	artifacts map[string]bool
+	turn        int
+	finalAction int64
+	pending     map[string]int
+	sources     map[int64]bool
+	artifacts   map[string]bool
 }
 
 var runLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
@@ -159,6 +163,26 @@ func (p *taskProjection) check(end TurnEnd) error {
 	if p.Ended || p.RunID != c.RunID || p.turn <= 0 || p.turn != end.Turn || !validTurnReason(end.Reason) {
 		return errors.New("checkpoint 不属于当前开放的 Run 和轮次")
 	}
+	if err := end.checkVerification(); err != nil {
+		return err
+	}
+	if v := end.Verification; v != nil {
+		if v.ActionSeq != p.finalAction {
+			return ErrCorrupt
+		}
+		if v.SourceSeq != 0 {
+			valid := false
+			for _, op := range p.Operations {
+				if op.ResultSeq == v.SourceSeq && op.Name == "generate_image" && op.Status == "success" && op.Image != nil {
+					valid = true
+					break
+				}
+			}
+			if !valid || v.Kind != "png" {
+				return ErrCorrupt
+			}
+		}
+	}
 	if len(p.pending) > 0 {
 		return errors.New("checkpoint 仍有未确认的工具结果")
 	}
@@ -209,6 +233,7 @@ func reduceTask(events []Event) (taskProjection, error) {
 				return taskProjection{}, ErrCorrupt
 			}
 			p.turn = start.Turn
+			p.finalAction = 0
 		case TypeSessionEnd:
 			var end SessionEnd
 			if err := ev.Decode(&end); err != nil {
@@ -231,6 +256,12 @@ func reduceTask(events []Event) (taskProjection, error) {
 			var end TurnEnd
 			if err := ev.Decode(&end); err != nil {
 				return taskProjection{}, err
+			}
+			if end.Verification != nil {
+				if end.Checkpoint == nil || end.Verification.ActionSeq != ev.Seq-1 {
+					return taskProjection{}, ErrCorrupt
+				}
+				p.Verification = end.Verification
 			}
 			if end.Checkpoint != nil {
 				if err := p.check(end); err != nil {
@@ -270,6 +301,10 @@ func (p *taskProjection) observe(ev Event) error {
 		if len(p.pending) > 0 {
 			return ErrCorrupt
 		}
+		p.finalAction = 0
+		if m.Phase == PhaseAction && len(m.ToolCalls) == 0 {
+			p.finalAction = ev.Seq
+		}
 		for i, c := range m.ToolCalls {
 			if _, dup := p.pending[c.ID]; dup {
 				return ErrCorrupt
@@ -289,6 +324,7 @@ func (p *taskProjection) observe(ev Event) error {
 		delete(p.pending, r.CallID)
 		op := &p.Operations[i]
 		op.ResultSeq = ev.Seq
+		op.Image = r.Image
 		if !r.IsError && r.ErrorKind == "" {
 			op.Status = "success"
 			p.sources[ev.Seq] = true
@@ -365,14 +401,19 @@ func (p *taskProjection) snapshot(reason string) TaskCheckpoint {
 // AppendTurnCheckpoint records a caller-verified snapshot. Sources are checked
 // against the same committed prefix as the append; no retry on ambiguous ACK.
 func (s *Session) AppendTurnCheckpoint(turn int, reason string, c TaskCheckpoint) error {
-	return s.recordCheckpoint(turn, reason, &c)
+	return s.recordCheckpoint(turn, reason, &c, nil)
 }
 
 func (s *Session) CheckpointTurn(turn int, reason string) error {
-	return s.recordCheckpoint(turn, reason, nil)
+	return s.recordCheckpoint(turn, reason, nil, nil)
 }
 
-func (s *Session) recordCheckpoint(turn int, reason string, c *TaskCheckpoint) error {
+// CheckpointVerification commits against the exact prefix examined outside the writer lock.
+func (s *Session) CheckpointVerification(turn int, reason string, v Verification) error {
+	return s.recordCheckpoint(turn, reason, nil, &v)
+}
+
+func (s *Session) recordCheckpoint(turn int, reason string, c *TaskCheckpoint, v *Verification) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.appendErr != nil {
@@ -388,6 +429,10 @@ func (s *Session) recordCheckpoint(turn int, reason string, c *TaskCheckpoint) e
 		s.appendErr = err
 		return err
 	}
+	if v != nil && v.ActionSeq != s.seq {
+		s.appendErr = ErrConflict
+		return ErrConflict
+	}
 	p, err := reduceTask(events)
 	if err != nil {
 		return err
@@ -396,7 +441,7 @@ func (s *Session) recordCheckpoint(turn int, reason string, c *TaskCheckpoint) e
 		auto := p.snapshot(reason)
 		c = &auto
 	}
-	end := TurnEnd{Turn: turn, Reason: reason, Checkpoint: c}
+	end := TurnEnd{Turn: turn, Reason: reason, Checkpoint: c, Verification: v}
 	if err := p.check(end); err != nil {
 		return err
 	}

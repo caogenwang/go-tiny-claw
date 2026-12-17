@@ -1,8 +1,8 @@
 # Harness 优化开发进度
 
-**快照日期：2026-12-17** · 分支：`feat/harness-runtime-quality` · 第 3 步开发基线：`f132bc0`
+**快照日期：2026-12-17** · 分支：`feat/harness-artifact-validation` · 第 4 步开发基线：`242aead`
 
-**前 3 / 6 个阶段已通过本地验收。** 第 3 步覆盖活跃任务上下文恢复、重启后的只读检查与副作用防重放，不包括原 Run 自动续跑。下一阶段是产物验证闭环。
+**前 3 / 6 个阶段已合入 main。** 第 4 步已通过本地验收，尚未合入 main。
 
 相关文档：[优化路线与验收指标](harness-optimization-roadmap.md) · [事件与恢复设计约束](00-design-constraints.md) · [评测体系](evaluation.md)
 
@@ -12,8 +12,8 @@
 | --- | --- | --- |
 | 1 | 任务级运行记录与可观测性 | 已验收并推送 `4c3db80` |
 | 2 | 工具超时、取消与执行契约 | 已验收并推送 `f132bc0` |
-| 3 | 任务检查点、事实证据与中断恢复 | 本地验收通过，交付以分支提交记录为准 |
-| 4 | 产物验证与有限修复 | 尚未开始 |
+| 3 | 任务检查点、事实证据与中断恢复 | 已推送 `fb75103`，前三步经 `242aead` 合入 main |
+| 4 | 产物验证与有限修复 | 本地验收通过 |
 | 5 | 固定任务评测集与可复现基线 | 未开始 |
 | 6 | 根据评测结果选择优化项 | 待基线数据，不预设实施项 |
 
@@ -82,10 +82,18 @@ go run ./cmd/claw -dir /path/to/workspace -session SESSION_ID -inspect-task
 
 **验证环境：** 原工作目录的综合测试曾被权限检查拦截。最终在单独导出的 Git 快照中运行，仅包含已跟踪文件及本阶段明确列入的新增文件。设置 `GOWORK=off`、`GOPROXY=off`、`GOTOOLCHAIN=local`、`CLAW_POSTGRES_TEST_DSN_FILE=''`。race 范围为 `cmd/claw`、`internal/{session,engine,harness,tools,observability}`、`internal/platform/{executor,session,replay,run,scheduler}`。
 
-## 四、后续验收目标
+## 四、第 4 步：产物验证与有限修复
 
-按阶段独立提交、普通推送并核对远端哈希，确认第 3 步交付后再进入第 4 步。
+CLI 通过 `-verify text` 或 `-verify json` 验收最终答复。追加 `-verify-file out.json` 则验收工作区中指定文件；`-verify png -verify-file out.png` 验收 PNG。`-verify-repairs` 仅用于最终答复，默认 0。配置验证后失败以非零退出码结束，未配置时原有正常停止不代表产物已通过。
 
-- **第 4 步：验证真实产物。** 先覆盖文本、JSON 和图片，检查存在性、格式、解码、尺寸与授权。分清通过、失败、不适用和无法验证；失败时反馈具体证据，限制修复次数。
+Harness 的 `VerificationPlan.RequiredKeys`、`Width/Height` 可进一步限定 JSON 顶层字段或图片尺寸。`Generated` 使用本次内置生图工具回执，必须另配 `ReadImage` 读取已授权字节。读取器需遵守 Context；超时后返回的内容不算通过。检查结果只描述当次读取，不担保文件后续不变或图意正确。
+
+- 已通过：6 包开发前基线；CLI 子进程和本机模型夹具、Session 来源与反馈、Harness 文件和生成图片、公开 replay 白名单 4 包专项。首次全仓的 Session 测试编译错误已修正并定向复测。
+- 最终回归通过：隔离 Git 快照的全仓测试、12 包 race（第 3 步范围加 `cmd/web`）、`go vet ./...`、格式与差异检查。真实服务、数据库、浏览器未运行。详细范围见[第 4 步验收记录](harness-optimization-roadmap.md)。
+
+## 五、后续验收目标
+
+第 4 步验收、独立提交、普通推送并核对远端哈希后，再进入第 5 步。
+
 - **第 5 步：建立可复现基线。** 复用 `cmd/bench`，首版约 30 个任务，覆盖简单、多工具、长任务、Skill、异常恢复、上下文恢复和产物验证，每类至少 4 个。先保存确定性逐例结果，再按单独授权采集真实模型的通过率、调用量、延迟和成本。
 - **第 6 步：按数据选择优化项。** 按基线瓶颈逐项评估记忆、延迟工具发现或子 Agent。建议初始门槛为目标子集通过率提升至少 5 个百分点，或单位成功成本/延迟改善至少 10%；全量通过率下降不超过 2 个百分点，授权违规为 0。证据不足则暂缓。

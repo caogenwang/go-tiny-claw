@@ -24,7 +24,8 @@ import (
 
 // Options 只含运行参数，不含业务语义。
 type Options struct {
-	RunID string // optional trusted host binding
+	Verification *VerificationPlan // nil: execution only, not a verified deliverable
+	RunID        string            // optional trusted host binding
 	// Skills is an already authorized snapshot. Nil disables all skill discovery.
 	Skills *skills.Registry
 	// EnableSkillTool separately opts into model-initiated loading.
@@ -102,6 +103,14 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		return nil, errors.New("组装失败：trace 输出资源不能同时指定目录和导出器")
 	}
 
+	var plan VerificationPlan
+	if opts.Verification != nil {
+		plan = *opts.Verification
+		plan.RequiredKeys = append([]string(nil), plan.RequiredKeys...)
+		if err := plan.validate(opts.OpenSession == nil && opts.SpillOutput == nil); err != nil {
+			return nil, err
+		}
+	}
 	var sess *session.Session
 	var resumed bool
 	var err error
@@ -188,6 +197,9 @@ func Run(ctx context.Context, b business.Business, opts Options) (*Result, error
 		engine.WithRunIdentity(opts.RunID, opts.Model),
 		// nil 策略不生效，引擎保留默认拒绝。
 		engine.WithPolicy(b.Policy),
+	}
+	if opts.Verification != nil {
+		engineOpts = append(engineOpts, engine.WithVerification(plan.verify, plan.MaxRepairs))
 	}
 	if opts.MaxTurns > 0 {
 		engineOpts = append(engineOpts, engine.WithMaxTurns(opts.MaxTurns))

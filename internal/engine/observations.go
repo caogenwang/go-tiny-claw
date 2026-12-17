@@ -68,6 +68,8 @@ func outcome(ctx context.Context, err error) (string, string, string) {
 		return session.ReasonError, "failed", "timeout"
 	case errors.Is(err, context.Canceled) || errkind.Of(err) == errkind.Canceled:
 		return session.ReasonError, "canceled", "canceled"
+	case errors.Is(err, ErrVerification):
+		return session.ReasonError, "failed", "verification_failed"
 	case errors.Is(err, errModel):
 		return session.ReasonError, "failed", "model_error"
 	default:

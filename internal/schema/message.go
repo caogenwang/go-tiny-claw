@@ -56,7 +56,16 @@ type ToolCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
+// ImageReceipt identifies provider output; it does not grant read access.
+type ImageReceipt struct {
+	ID     string `json:"id"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Bytes  int    `json:"bytes"`
+}
+
 type ToolResult struct {
+	Image         *ImageReceipt    `json:"-"`
 	ArtifactRef   string           `json:"-"` // Only the trusted output sink supplies this ACK.
 	EffectUnknown *bool            `json:"-"` // Dispatch evidence on failure; nil means no evidence.
 	Skills        []skills.Binding `json:"skills,omitempty"`

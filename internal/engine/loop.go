@@ -172,6 +172,8 @@ func WithInbox(in *Inbox) EngineOption {
 }
 
 type AgentEngine struct {
+	verify          verifier
+	maxRepairs      int
 	runID, model    string
 	provider        provider.LLMProvider
 	summaryProvider provider.LLMProvider // 可选：专用廉价摘要模型；nil 时用主 provider
@@ -222,17 +224,22 @@ func (e *AgentEngine) Run(ctx context.Context, sess *session.Session, userMessag
 		defer cancel()
 	}
 
-	id, start := e.identity(), time.Now()
-	runErr = e.run(ctx, sess, userMessage, reporter, id)
+	start := time.Now()
+	run := session.RunOutcome{ID: e.identity(), Verification: session.NotApplicable}
+	if e.verify != nil {
+		run.Verification = session.Unverifiable
+	}
+	runErr = e.run(ctx, sess, userMessage, reporter, &run)
 	reason, status, detail := outcome(ctx, runErr)
-	_, writeErr := sess.AppendRunEnd(reason, &session.RunOutcome{Interval: elapsed(start), ID: id, Status: status, Reason: detail})
+	run.Interval, run.Status, run.Reason = elapsed(start), status, detail
+	_, writeErr := sess.AppendRunEnd(reason, &run)
 	if writeErr != nil {
 		return errors.Join(runErr, writeErr)
 	}
 	return runErr
 }
 
-func (e *AgentEngine) run(ctx context.Context, sess *session.Session, userMessage string, reporter Reporter, id string) error {
+func (e *AgentEngine) run(ctx context.Context, sess *session.Session, userMessage string, reporter Reporter, run *session.RunOutcome) error {
 	systemMsg := ctxpkg.Compose(business.State{WorkDir: sess.WorkDir}, e.promptLayers)
 	if err := sess.AppendSystemPrompt(systemMsg.Content); err != nil {
 		return err
@@ -264,7 +271,7 @@ func (e *AgentEngine) run(ctx context.Context, sess *session.Session, userMessag
 		turn := lastTurn + used
 		if used == 1 {
 			config := &session.RunConfig{Model: e.model, Thinking: e.EnableThinking, MaxTurns: e.maxTurns, MaxTokens: e.maxTokens, MaxDurationNS: int64(e.maxDuration), Compact: e.compactPolicy}
-			err = sess.StartRun(turn, e.promptLayers.SkillBindings, id, config)
+			err = sess.StartRun(turn, e.promptLayers.SkillBindings, run.ID, config)
 		} else {
 			err = sess.AppendTurnStart(turn)
 		}
@@ -286,7 +293,7 @@ func (e *AgentEngine) run(ctx context.Context, sess *session.Session, userMessag
 				}
 			}
 		}
-		finished, err := e.runTurn(ctx, sess, reporter, turn)
+		finished, err := e.runTurn(ctx, sess, reporter, turn, run)
 		if err != nil {
 			// 预算到点会把当前轮取消，报上来的错误是「被取消」；真正的原因是预算，
 			// 结束原因要按预算写，否则一次可控的中止会被归成崩溃。
@@ -309,6 +316,7 @@ func (e *AgentEngine) runTurn(
 	sess *session.Session,
 	reporter Reporter,
 	turn int,
+	run *session.RunOutcome,
 ) (finished bool, err error) {
 	derive := session.DeriveOptions{IncludeSystemPrompt: true, MaxMessages: historyWindow, RestoreTask: true}
 	contextHistory, _, err := e.compact(ctx, sess, derive, turn)
@@ -358,12 +366,16 @@ func (e *AgentEngine) runTurn(
 
 	// Phase 2: Action
 	availableTools := e.registry.GetAvailableTools()
+	repairing := run.Checks > 0
+	if repairing {
+		availableTools = nil
+	}
 
 	// 流式路径：provider 支持 Streaming 且 reporter 渲染 chunk 时边生成边显示。
 	// 事件日志不受影响——流结束后整条消息照常 AppendAssistantMessage 落盘（I1）。
 	sp, canStream := e.provider.(provider.StreamingProvider)
 	cr, render := reporter.(ChunkReporter)
-	streamed := canStream && render && reporter != nil
+	streamed := canStream && render && reporter != nil && e.verify == nil
 	actionResp, obs, callErr := e.measure(e.provider, turn, session.PhaseAction, streamed, func() (*schema.Message, error) {
 		if streamed {
 			return sp.GenerateStream(ctx, contextHistory, availableTools, func(text string) { cr.OnChunk(ctx, text) })
@@ -383,8 +395,15 @@ func (e *AgentEngine) runTurn(
 		return false, err
 	}
 
+	if e.verify != nil && len(actionResp.ToolCalls) == 0 {
+		finished, err := e.checkAnswer(ctx, sess, turn, run, actionResp.Content)
+		if err == nil && finished && reporter != nil && actionResp.Content != "" {
+			reporter.OnMessage(ctx, actionResp.Content)
+		}
+		return finished, err
+	}
 	// 流式时 chunk 已经全部渲染过，OnMessage 再整段输出就是重播。
-	if actionResp.Content != "" && reporter != nil && !streamed {
+	if actionResp.Content != "" && reporter != nil && !streamed && !repairing {
 		reporter.OnMessage(ctx, actionResp.Content)
 	}
 
@@ -427,7 +446,10 @@ func (e *AgentEngine) runTurn(
 			}
 
 			// 策略判定在执行之前：拒绝的调用不会碰到工具实现，也不会产生副作用。
-			verdict := e.decide(ctx, call)
+			verdict := policy.Verdict{Decision: policy.Deny, Reason: "验证修复轮禁止调用工具"}
+			if !repairing {
+				verdict = e.decide(ctx, call)
+			}
 			recordPolicy(call.ID, verdict)
 
 			// 此时，传给 Registry 的 ctx 是带有当前 Turn 的上下文。
@@ -482,6 +504,9 @@ func (e *AgentEngine) runTurn(
 		return false, appendEr
 	}
 
+	if repairing {
+		return false, errors.Join(fmt.Errorf("%w：修复轮禁止调用工具", ErrVerification), e.endTurn(sess, turn, session.ReasonError))
+	}
 	return false, e.endTurn(sess, turn, session.ReasonContinue)
 }
 

@@ -72,6 +72,7 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 	var pins []pin
 	var runOffset int
 	var checkpoint, evicted bool
+	var feedback *Verification
 	var (
 		conv       []schema.Message
 		system     string
@@ -243,6 +244,12 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 			if !validTurnReason(d.Reason) {
 				return nil, fmt.Errorf("第 %d 条事件：turn/end 的 reason 非法（%q）", ev.Seq, d.Reason)
 			}
+			if err := d.checkVerification(); err != nil {
+				return nil, err
+			}
+			if opts.RestoreTask && runStart > 0 && ev.Seq > runStart && d.Reason == ReasonContinue {
+				feedback = d.Verification
+			}
 			if d.Checkpoint != nil {
 				if runStart > 0 && ev.Seq > runStart {
 					checkpoint = true
@@ -254,6 +261,7 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 
 		case TypeSessionEnd:
 			checkpoint = false
+			feedback = nil
 			var d SessionEnd
 			if err := ev.Decode(&d); err != nil {
 				return nil, err
@@ -283,6 +291,13 @@ func deriveMessages(events []Event, opts DeriveOptions, runStart int64, keep fun
 		conv = append(conv, schema.Message{Role: schema.RoleUser, Content: cue})
 	}
 	conv, cut := trimWindow(conv, opts.MaxMessages)
+	if feedback != nil {
+		raw, err := json.Marshal(feedback)
+		if err != nil {
+			return nil, err
+		}
+		conv = append(conv, schema.Message{Role: schema.RoleUser, Content: "[产物验证失败，仅修正最终答复，不调用工具] " + feedback.Hint() + "\n" + string(raw)})
+	}
 	// Restore evicted observations as user-level context, never as unpaired
 	// tool results or higher-priority system instructions.
 	var restored []schema.Message

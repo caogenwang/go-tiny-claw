@@ -213,6 +213,14 @@ jq -s --arg id 'RUN_ID' '[.[] | .runs[]? | select(.run_id == $id)] | last // emp
 
 **完成门槛：**至少覆盖当前已实现的文本与图片产物路径；每种验证类型有正向、负向和异常用例。
 
+#### 第 4 步开发验收（2026-12-17，本地验收通过）
+
+- 第 3 步提交 `fb75103` 已随 `242aead` 合入 main。第 4 步在 `feat/harness-artifact-validation` 开发，改造前 Session、Engine、Harness、Tools、架构、CLI 6 包基线通过。
+- `VerificationPlan` 支持最终文本、JSON 单值及必需顶层字段、本地指定普通文件、PNG 完整解码与可选长宽匹配。读取限制 10 MiB，PNG 解码前限制 16 Mi 像素。检查的是内容快照，不证明文件由本次任务新建，不实现完整 JSON Schema 或语义判分。
+- 验证通过、失败、无法验证、不适用分别记录；失败保留来源和候选，默认不修复。只有最终答复可由调用方设置 `MaxRepairs`，受原 Run 轮次、Token 和时间预算约束，修复轮不能使用工具。不存在默认评审模型或自动重发生图请求。
+- `TestVerification*` 与 `TestSafeFieldsOnly` 在 CLI、Session、Harness、平台 replay 四包通过。覆盖使用本机 HTTP 夹具的 CLI 退出码、真实临时工作区写入与受限读取、元数据不足、非法 ID、授权拒绝、截断 PNG、超时迟到、取消、读取器异常、来源冲突和修复预算。
+- 首次全仓回归中新增 Session 测试错误使用 `AppendSessionEnd` 的双返回值，已更正并通过定向复测。在隔离 Git 快照重跑全仓 `go test -count=1 -timeout 120s ./...`、12 包 `-race`、`go vet ./...`、格式和差异检查均通过。未运行真实模型、付费图片服务、浏览器、PostgreSQL 或数据库迁移；图片授权由注入夹具模拟，没有开通 Web 生图或在线读取未封存产物。
+
 ### 第 5 步：建立固定任务集并记录基线
 
 **目标：**形成可以比较 Harness 策略变化的稳定评测集，而不是凭单次演示判断提升。

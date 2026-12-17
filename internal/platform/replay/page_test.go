@@ -47,10 +47,10 @@ func TestSafeFieldsOnly(t *testing.T) {
 		{"assistant/message", `{"phase":"thinking","content":"thought","usage":{"private":"secret"}}`, `{"content":"thought","phase":"thinking"}`},
 		{"assistant/message", `{"phase":"action","content":"ok","usage":{"private":"secret"}}`, `{"content":"ok","phase":"action","tool_calls":[]}`},
 		{"assistant/message", `{"phase":"action","content":"","tool_calls":[{"id":"call1","name":"secret","arguments":{"path":"secret"}}]}`, `{"content":"","phase":"action","tool_calls":[{"call_id":"call1","name":"unknown","status":"requested"}]}`},
-		{"tool/result", `{"call_id":"call1","name":"read_file","is_error":false,"output":"secret","duration_ms":99}`, `{"call_id":"call1","error_kind":null,"name":"read_file","status":"succeeded"}`},
+		{"tool/result", `{"call_id":"call1","name":"read_file","is_error":false,"output":"secret","image":{"id":"secret"},"duration_ms":99}`, `{"call_id":"call1","error_kind":null,"name":"read_file","status":"succeeded"}`},
 		{"tool/result", `{"call_id":"call1","name":"glob","is_error":true,"error_kind":"denied","output":"secret"}`, `{"call_id":"call1","error_kind":"denied","name":"glob","status":"failed"}`},
 		{"assistant/error", `{"error_kind":"secret","error":"secret"}`, `{"error_kind":"internal","message":"模型调用失败"}`},
-		{"turn/start", `{"turn":1,"private":"secret"}`, `{"turn":1}`}, {"turn/end", `{"turn":2,"reason":"continue","checkpoint":{"goal":"secret"}}`, `{"reason":"continue","turn":2}`},
+		{"turn/start", `{"turn":1,"private":"secret"}`, `{"turn":1}`}, {"turn/end", `{"turn":2,"reason":"continue","checkpoint":{"goal":"secret"},"verification":{"field":"secret"}}`, `{"reason":"continue","turn":2}`},
 	}
 	for _, tc := range cases {
 		p, w, e := Scan(sid, 1, 2, 5, []Row{row(2, tc.typ, tc.raw)})

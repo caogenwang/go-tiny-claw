@@ -1,14 +1,15 @@
 package session
 
 import (
-	"errors"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
-var ErrUnsafePath = errors.New("workspace path denied")
+var ErrUnsafePath = tools.ErrUnsafePath
 
 // RelativeReadPath refuses absolute paths, links and platform directories before
 // any tool read. os.Root then also confines the actual open at the syscall layer.
@@ -30,41 +31,16 @@ func RelativeReadPath(name string) (string, error) {
 	return filepath.FromSlash(name), nil
 }
 
-// OpenRegularRead performs a no-link component check, checks the opened inode,
-// and refuses multiply-linked files. os.Root prevents escapes even if a trusted
-// host process races the check. This is NOT an OS sandbox against host writers.
+// Paths are normalized by the platform before the shared confined open.
 func OpenRegularRead(root *os.Root, name string) (*os.File, error) {
 	rel, err := RelativeReadPath(name)
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	current := ""
-	var before os.FileInfo
-	for i, part := range parts {
-		current = filepath.Join(current, part)
-		before, err = root.Lstat(current)
-		if err != nil {
-			return nil, err
-		}
-		if before.Mode()&os.ModeSymlink != 0 || i < len(parts)-1 && !before.IsDir() {
-			return nil, ErrUnsafePath
-		}
-	}
-	if !before.Mode().IsRegular() || !singleLink(before) {
-		return nil, ErrUnsafePath
-	}
-	file, err := root.Open(rel)
-	if err != nil {
-		return nil, err
-	}
-	after, err := file.Stat()
-	if err != nil || !after.Mode().IsRegular() || !singleLink(after) || !os.SameFile(before, after) {
-		file.Close()
-		return nil, ErrUnsafePath
-	}
-	return file, nil
+	return tools.OpenRegularRead(root, rel)
 }
+
+func singleLink(info os.FileInfo) bool { return tools.SingleLink(info) }
 
 func forbiddenCorpusPath(name string) bool {
 	for _, part := range strings.Split(strings.ToLower(filepath.ToSlash(name)), "/") {

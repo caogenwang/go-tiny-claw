@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,4 +65,42 @@ func rejectSymlinkComponent(root, rel string) error {
 		}
 	}
 	return nil
+}
+
+var ErrUnsafePath = errors.New("workspace path denied")
+
+// OpenRegularRead performs a no-link component check, checks the opened inode,
+// and refuses multiply-linked files. os.Root prevents escapes even if a trusted
+// host process races the check. This is NOT an OS sandbox against host writers.
+func OpenRegularRead(root *os.Root, rel string) (*os.File, error) {
+	if rel == "." || !filepath.IsLocal(rel) || !fs.ValidPath(filepath.ToSlash(rel)) {
+		return nil, ErrUnsafePath
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	current := ""
+	var before os.FileInfo
+	var err error
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		before, err = root.Lstat(current)
+		if err != nil {
+			return nil, err
+		}
+		if before.Mode()&os.ModeSymlink != 0 || i < len(parts)-1 && !before.IsDir() {
+			return nil, ErrUnsafePath
+		}
+	}
+	if !before.Mode().IsRegular() || !SingleLink(before) {
+		return nil, ErrUnsafePath
+	}
+	file, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	after, err := file.Stat()
+	if err != nil || !after.Mode().IsRegular() || !SingleLink(after) || !os.SameFile(before, after) {
+		file.Close()
+		return nil, ErrUnsafePath
+	}
+	return file, nil
 }
