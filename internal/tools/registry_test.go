@@ -6,6 +6,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
 
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 )
@@ -15,6 +19,7 @@ type stubTool struct {
 	output     string
 	err        error
 	sideEffect bool
+	timeout    time.Duration
 }
 
 func (s *stubTool) Name() string { return s.name }
@@ -28,7 +33,7 @@ func (s *stubTool) Spec() ToolSpec {
 }
 
 func (s *stubTool) Meta() schema.ToolMeta {
-	return schema.ToolMeta{SideEffect: schema.SideEffectNone}
+	return schema.ToolMeta{SideEffect: schema.SideEffectNone, Timeout: s.timeout}
 }
 
 func (s *stubTool) Execute(context.Context, json.RawMessage) (string, error) {
@@ -70,8 +75,8 @@ func TestRegistryReRegisterKeepsOrder(t *testing.T) {
 func TestRegistryUnknownTool(t *testing.T) {
 	r := NewRegistry(t.TempDir())
 	res := r.Execute(context.Background(), schema.ToolCall{ID: "1", Name: "nope"})
-	if !res.IsError {
-		t.Fatal("调用未注册的工具应返回 IsError")
+	if !res.IsError || res.ErrorKind == "" {
+		t.Fatal("调用未注册的工具应返回可分类错误")
 	}
 }
 
@@ -111,6 +116,50 @@ func TestRegistryPreservesOutputOnError(t *testing.T) {
 	if !strings.Contains(res.Output, "退出码 127") {
 		t.Fatalf("错误原因丢失: %q", res.Output)
 	}
+}
+
+type waitingTool struct {
+	stubTool
+	started chan struct{}
+}
+
+func (s *waitingTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
+	close(s.started)
+	<-ctx.Done()
+	return "partial-output", nil
+}
+
+func TestRegistryMetaTimeoutAndParentCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRegistry(t.TempDir())
+		tool := &waitingTool{stubTool: stubTool{name: "wait", timeout: time.Second}, started: make(chan struct{})}
+		r.Register(tool)
+		doneTimeout := make(chan schema.ToolResult, 1)
+		go func() { doneTimeout <- r.Execute(context.Background(), schema.ToolCall{ID: "call", Name: "wait"}) }()
+		synctest.Wait()
+		res := <-doneTimeout
+		select {
+		case <-tool.started:
+		default:
+			t.Fatal("tool implementation was not invoked")
+		}
+		if !res.IsError || res.ErrorKind != errkind.Timeout || !strings.Contains(res.Output, "partial-output") {
+			t.Fatalf("timeout result lost status or partial output: %+v", res)
+		}
+
+		parent, cancel := context.WithCancel(context.Background())
+		tool2 := &waitingTool{stubTool: stubTool{name: "parent", timeout: time.Hour}, started: make(chan struct{})}
+		r.Register(tool2)
+		done := make(chan schema.ToolResult, 1)
+		go func() { done <- r.Execute(parent, schema.ToolCall{ID: "parent-call", Name: "parent"}) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		got := <-done
+		if !got.IsError || got.ErrorKind != errkind.Canceled || !strings.Contains(got.Output, "partial-output") {
+			t.Fatalf("parent cancellation result: %+v", got)
+		}
+	})
 }
 
 func names(defs []schema.ToolDefinition) []string {

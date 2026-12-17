@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caogenwang/go-tiny-claw/internal/errkind"
+
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
@@ -97,18 +99,16 @@ func TestSubagentExecuteSuccess(t *testing.T) {
 	}
 }
 
-// TestSubagentExecuteRunnerError 验证 runner 失败时 Execute 返回可读的错误字符串（而不是 error）。
+// TestSubagentExecuteRunnerError verifies failures remain errors, not successful summaries.
 func TestSubagentExecuteRunnerError(t *testing.T) {
-	runner := &stubRunner{returnErr: errors.New("子任务超时")}
+	cause := errkind.Wrap(errkind.Timeout, errors.New("child-timeout"))
+	runner := &stubRunner{returnErr: cause}
 	tool := newSubagent(runner)
 
 	args, _ := json.Marshal(map[string]string{"task_prompt": "任意任务"})
 	result, err := tool.Execute(context.Background(), args)
-	if err != nil {
-		t.Fatalf("Execute should absorb runner errors into result, got err: %v", err)
-	}
-	if result == "" {
-		t.Error("result should contain the error description")
+	if result != "" || !errors.Is(err, cause) || errkind.Of(err) != errkind.Timeout {
+		t.Fatalf("runner failure was hidden: result=%q err=%v", result, err)
 	}
 }
 

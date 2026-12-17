@@ -117,6 +117,14 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 		}
 	}
 
+	// ToolMeta.Timeout is enforced at the registry boundary. Implementations must
+	// honor ctx; this boundary never detaches tool work into a goroutine.
+	if timeout := tool.Meta().Timeout; timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
 	// 2. 【核心防御】在执行底层逻辑前，依次运行所有的 Middleware
 	for _, mw := range r.middlewares {
 		allowed, reason := mw(ctx, call)
@@ -140,13 +148,25 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 	if loader, ok := tool.(*LoadSkillTool); ok {
 		load, loadErr := loader.load(ctx, call.Arguments)
 		if loadErr == nil {
-			result.Output = load.Body
-			result.Skills = load.Bindings
-			return result
+			err = ctx.Err()
+			if err == nil {
+				result.Output = load.Body
+				result.Skills = load.Bindings
+				return result
+			}
+		} else {
+			err = loadErr
 		}
-		err = loadErr
 	} else {
 		output, err = tool.Execute(ctx, call.Arguments)
+	}
+	if err == nil {
+		switch ctx.Err() {
+		case context.DeadlineExceeded:
+			err = errkind.Wrap(errkind.Timeout, ctx.Err())
+		case context.Canceled:
+			err = errkind.Wrap(errkind.Canceled, ctx.Err())
+		}
 	}
 	if err != nil {
 		// Keep captured output (e.g. stderr) along with the tool's failure.
@@ -170,9 +190,9 @@ func (r *registryImpl) Execute(ctx context.Context, call schema.ToolCall) schema
 		result.IsError = true
 		result.ErrorKind = errkind.Internal
 		switch {
-		case errors.Is(outputErr, context.Canceled):
+		case errors.Is(outputErr, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
 			result.ErrorKind = errkind.Canceled
-		case errors.Is(outputErr, context.DeadlineExceeded):
+		case errors.Is(outputErr, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
 			result.ErrorKind = errkind.Timeout
 		}
 	}

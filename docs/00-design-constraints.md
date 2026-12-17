@@ -244,7 +244,7 @@ func Run(ctx context.Context, b Business, opts Options) (*Result, error)
 | `schema/message.go` | 44 | **保留**，补字段 | 加 `Usage`；`Message` 加轮次字段便于投影 |
 | `provider/interface.go` | 14 | **保留** | 单方法接口是最干净的设计，无需改动 |
 | `provider/{claude,openai}.go` | 284 | **保留**，补用量归一 | 两个实现正好证明接口够用；重试上移到独立层，不放 provider 内 |
-| `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；已补 `Spec().SideEffect` 与输出上限；`Timeout` 仍是各工具字段（bash 已有），没有再抽一层 |
+| `tools/registry.go` | 135 | **保留**，补契约 | 接口与中间件链形状正确；通过执行边界把正值 `ToolMeta.Timeout` 变成继承父 Context 的 deadline，工具实现须遵守 Context；已补 `Spec().SideEffect` 与输出上限 |
 | `tools/paths.go` | 64 | **保留** | 路径收敛是内核级安全不变量，与业务无关 |
 | `tools/{bash,read_file,write_file,edit_file}.go` | 410 | **保留实现**，改造契约 | 补 `ErrorKind`；bash 截断改按 rune + 全文落盘；`read_file` 的字节截断同样处理 |
 | `tools/subagent.go` | 75 | **保留接口**，降级为示例 | 只留一个入口，不做多实现；`RunSub` 已改为独立事件会话，上下文由 `DeriveMessages` 派生（I2） |
