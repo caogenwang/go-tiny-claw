@@ -1,4 +1,4 @@
-// travel-demo demonstrates one read-only travel flow with synthetic data.
+// travel-demo demonstrates read-only travel flows with synthetic data.
 package main
 
 import (
@@ -35,23 +35,29 @@ func main() {
 func execute(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("travel-demo", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
-	flow := fs.String("flow", "hotel", "只读业务：hotel")
-	scenario := fs.String("scenario", "recommend", "模拟场景：recommend、clarify、empty、partial、unavailable")
+	flow := fs.String("flow", "hotel", "只读业务：hotel 或 expense")
+	scenario := fs.String("scenario", "", "酒店：recommend（默认）、clarify、empty、partial、unavailable；报销：draft（默认）、missing、ambiguous、materials-unavailable、rules-unavailable、model-error")
 	model := fs.String("model", "", "可选：本地 LM Studio 模型 ID（默认用离线脚本）")
 	prompt := fs.String("prompt", "", "本地模型使用的自定义提示；离线脚本使用固定场景")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *flow != "hotel" {
-		return errors.New("当前仅支持 -flow hotel，不接收位置参数")
+	if fs.NArg() != 0 || (*flow != "hotel" && *flow != "expense") {
+		return errors.New("仅支持 -flow hotel 或 -flow expense，不接收位置参数")
+	}
+	if len(*prompt) > 4096 || (*model == "" && *prompt != "") {
+		return errors.New("自定义提示仅用于本地模型，并且不能超过 4096 字节")
+	}
+	if *flow == "expense" {
+		return executeExpense(ctx, *scenario, *model, *prompt, out)
+	}
+	if *scenario == "" {
+		*scenario = "recommend"
 	}
 	switch *scenario {
 	case "recommend", "clarify", "empty", "partial", "unavailable":
 	default:
-		return errors.New("未知模拟场景")
-	}
-	if len(*prompt) > 4096 || (*model == "" && *prompt != "") {
-		return errors.New("自定义提示仅用于本地模型，并且不能超过 4096 字节")
+		return errors.New("未知酒店模拟场景")
 	}
 	q := hotel.SearchQuery{City: "北京", Area: "国贸", CheckIn: "2027-01-12", CheckOut: "2027-01-14", Guests: 2, NightlyBudgetFen: 60_000, FreeCancel: true}
 	now := time.Date(2027, 1, 5, 9, 0, 0, 0, time.FixedZone("UTC+08:00", 8*3600))
@@ -78,11 +84,14 @@ func execute(ctx context.Context, args []string, out, diagnostics io.Writer) err
 	if err != nil {
 		return err
 	}
-	display := struct {
+	return writeOutcome(out, struct {
 		Mock bool `json:"mock"`
 		hotel.Outcome
-	}{true, result}
+	}{true, result})
+}
+
+func writeOutcome(out io.Writer, outcome any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
-	return enc.Encode(display)
+	return enc.Encode(outcome)
 }

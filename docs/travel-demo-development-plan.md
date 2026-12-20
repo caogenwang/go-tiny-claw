@@ -1,6 +1,6 @@
 # Mock 双业务 MVP 开发计划
 
-**状态：第 0 项已提交推送；第 1 项已完成离线验收，用户要求合入 `main` 后开始第 2 项。** 以 [接入设计第 13 节](vertical-agent-workflow-design.md#13-mock-双业务-mvp实施方案与迁移验收) 为准。先做酒店推荐，再接报销预审。两条业务使用同一个 `harness.Run`；Mock 只替代业务数据源和离线模型响应，工具执行、回执回填和业务校验都走真实代码。
+**状态：第 0 项已提交；第 1 项已快进合入远端 `main`（`fd5dda5`）；第 2 项已完成离线验证，本次交付报销预审；第 3 项待验证。** 以 [接入设计第 13 节](vertical-agent-workflow-design.md#13-mock-双业务-mvp实施方案与迁移验收) 为准。先做酒店推荐，再接报销预审。两条业务使用同一个 `harness.Run`；Mock 只替代业务数据源和离线模型响应，工具执行、回执回填和业务校验都走真实代码。
 
 **首版边界：**只做仓内 CLI 和只读数据。不做持久业务状态机、确认、下单、送审、支付、Web 挂载或运行库迁移，不连接真实业务系统。以后需要确认和模拟提交时，按领域分别增加状态机，不在首版预建通用 Workflow、DSL 或 DAG 平台。
 
@@ -41,14 +41,35 @@ GOPROXY=off go run ./cmd/travel-demo -flow hotel -scenario unavailable
 
 离线脚本按 Session 内部契约读取带 `ToolCallID` 的用户角色消息；Provider 再负责转换对外协议，未改内核。脚本固定输入但不固定推荐：替换报价后，集成测试验证了推荐变为 `replacement`、含税总价 `85300` 分。演示日期与价格均为合成数据。CLI 提供显式 `-model` 选项用于本地 LM Studio，本阶段未调用模型服务。
 
-**第 1 项验收记录：**定向测试、垂类 `-race`、垂类 `go vet` 和全仓 `go test ./... -count=1 -timeout 120s` 均通过；五个离线 CLI 场景已实跑。相对固定基线，内核、文件清单和 Web 执行器无改动。第 2 项留待本项验收后开始。
+**第 1 项验收记录：**定向测试、垂类 `-race`、垂类 `go vet` 和全仓 `go test ./... -count=1 -timeout 120s` 均通过；五个离线 CLI 场景已实跑。相对固定基线，内核、文件清单和 Web 执行器无改动。酒店提交 `fd5dda5` 已推送并核验快进合入远端 `main`。
 
 ## 2. 报销：用非结构化材料证明接入价值
 
-- [ ] 在 `internal/travel/expense` 定义 `MaterialSource`、`RuleSource` 和预审规则；新增 `-flow expense`，不改酒店领域代码或内核。宿主绑定单据、材料版本和适用规则版本，不由模型选择租户、单据范围或文件路径。
-- [ ] `get_expense_materials` 返回带稳定行号和材料引用的模拟 OCR 文本，而非预提取的发票字段；`get_expense_rules` 返回明确版本的模拟规则。独立真值只在测试侧保存，不进入工具、提示词或运行时校验器。至少有有据可核、明确缺审批号、文本含歧义三类样本。
-- [ ] 模型只产出候选金额、币种、审批号及证据位置。业务代码核对同一 Run 和版本的成功回执、原文位置、规范化字段及规则；例如按证据行核对明确标注的含税总额，不因某个数字在别处出现便认定为金额。高置信度不是证据；无法核实转 `needs_review`，只有材料清单或可核实来源能证明缺项才返回 `needs_materials`；数据源或模型执行错误另行报告。
-- [ ] 用函数式 Provider 在同一轮发出两项只读请求，并在后续请求中分别按调用 ID 关联，而非假设完成顺序。测试正确 OCR 草稿、缺审批号、歧义文本、错金额/币种、错误行号、跨单据/跨版本引用、错规则版本、模型或来源失败；验证两条业务看不到对方的工具。运行 race 和基线检查。
+- [x] 在 `internal/travel/expense` 定义 `MaterialSource`、`RuleSource` 和预审规则；新增 `-flow expense`，不改酒店领域代码或内核。宿主绑定单据、材料版本和适用规则版本，两只读工具只接受 `{}`，不由模型选择租户、单据范围或文件路径。Mock 范围绑定不等同于生产鉴权。
+- [x] `get_expense_materials` 返回材料引用、一基行号对应的模拟 OCR 原文以及审批材料清单，不提供预提取字段；`get_expense_rules` 返回明确版本的模拟规则。独立真值只用于测试断言。
+- [x] 模型只产出候选金额、币种、审批号及证据位置。宿主核对同一 Run 的成功回执及版本、明确标注的价税合计、审批号原文和适用规则。无法核实转 `needs_review`，只有权威材料清单明确缺项且原文无冲突才返回 `needs_materials`。缺失成功回执或模型执行失败时，不输出业务结论。
+- [x] 离线 Provider 同一轮发出两项只读请求，按调用 ID 关联工具回执。集成测试用同步屏障证明并发，交换工具消息顺序后候选不变。回归覆盖错金额、币种、行号、审批号、单据、材料和规则版本、限额、来源/模型故障、不得由模型改变工具范围及双业务工具隔离。
+
+**验收入口（默认离线，不需要 LM Studio）：**
+
+```bash
+GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario draft
+GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario missing
+GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario ambiguous
+GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario materials-unavailable
+GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario rules-unavailable
+GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario model-error
+```
+
+| 场景 | 实际结果 |
+| --- | --- |
+| `draft`（报销默认） | 退出 `0`；`precheck_draft`，含税 `128560` 分（1,285.60 元，`mock-invoice-1` 第 4 行），审批号 `TR-4107`（`mock-trip-1` 第 2 行） |
+| `missing` | 退出 `0`；`needs_materials`，仅列需补 `approval_number` |
+| `ambiguous` | 退出 `0`；`needs_review`，`amount_unverifiable`，不会把 OCR 中的 `128S.60` 猜成金额 |
+| `materials-unavailable` / `rules-unavailable` | 退出 `1`；提示未取得完整材料或规则回执，stdout 无业务 JSON |
+| `model-error` | 退出 `1`；报告模拟模型调用失败，stdout 无业务 JSON |
+
+**第 2 项验证记录：**上述六个场景、报销默认场景及酒店默认推荐均已实跑。定向测试、垂类 `-race`、垂类 `go vet` 和全仓 `go test ./... -count=1 -timeout 120s` 通过。对照固定基线，内核、内核文件清单、Web 执行器及 Web 入口无差异；酒店领域和共用运行适配器也未改动。未运行 LM Studio 或真实业务系统；这里验证的是 Mock 数据上的 Loop、工具及证据闭环，不代表真实模型抽取准确率。
 
 ## 3. 迁移与验收
 
