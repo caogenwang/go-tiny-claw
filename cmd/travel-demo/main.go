@@ -1,4 +1,4 @@
-// travel-demo demonstrates read-only travel flows with synthetic data.
+// travel-demo demonstrates travel flows with synthetic data.
 package main
 
 import (
@@ -33,8 +33,15 @@ func main() {
 }
 
 func execute(ctx context.Context, args []string, out, diagnostics io.Writer) error {
+	if len(args) > 0 && args[0] == "workflow" {
+		return executeWorkflow(ctx, args[1:], out, diagnostics)
+	}
 	fs := flag.NewFlagSet("travel-demo", flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
+	fs.Usage = func() {
+		fmt.Fprintln(diagnostics, "用法：travel-demo [只读参数] 或 travel-demo workflow <操作> [参数]")
+		fs.PrintDefaults()
+	}
 	flow := fs.String("flow", "hotel", "只读业务：hotel 或 expense")
 	scenario := fs.String("scenario", "", "酒店：recommend（默认）、clarify、empty、partial、unavailable；报销：draft（默认）、missing、ambiguous、materials-unavailable、rules-unavailable、model-error")
 	model := fs.String("model", "", "可选：本地 LM Studio 模型 ID（默认用离线脚本）")

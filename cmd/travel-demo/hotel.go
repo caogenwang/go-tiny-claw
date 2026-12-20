@@ -15,6 +15,9 @@ import (
 type mockHotelSource struct {
 	scenario string
 	now      time.Time
+	// The read-only demo keeps its historical fixture dates. A durable
+	// workflow sets its own synthetic dates relative to the real clock.
+	checkIn, checkOut string
 }
 
 func (s mockHotelSource) Search(ctx context.Context, q hotel.SearchQuery) (hotel.SearchResult, error) {
@@ -24,7 +27,14 @@ func (s mockHotelSource) Search(ctx context.Context, q hotel.SearchQuery) (hotel
 	if s.scenario == "unavailable" {
 		return hotel.SearchResult{}, hotel.ErrSearchUnavailable
 	}
-	if q.City != "北京" || (q.Area != "" && q.Area != "国贸") || q.CheckIn != "2027-01-12" || q.CheckOut != "2027-01-14" {
+	checkIn, checkOut := s.checkIn, s.checkOut
+	freeUntil := time.Date(2027, 1, 11, 18, 0, 0, 0, s.now.Location())
+	if checkIn == "" {
+		checkIn, checkOut = "2027-01-12", "2027-01-14"
+	} else if date, err := time.ParseInLocation(time.DateOnly, checkIn, s.now.Location()); err == nil {
+		freeUntil = date.AddDate(0, 0, -1).Add(18 * time.Hour)
+	}
+	if q.City != "北京" || (q.Area != "" && q.Area != "国贸") || q.CheckIn != checkIn || q.CheckOut != checkOut {
 		return hotel.SearchResult{}, nil // This fixture cannot speak for other searches.
 	}
 	if s.scenario == "empty" {
@@ -35,7 +45,7 @@ func (s mockHotelSource) Search(ctx context.Context, q hotel.SearchQuery) (hotel
 			ID: id, Hotel: name, Room: room, City: "北京", Area: "国贸",
 			CheckIn: q.CheckIn, CheckOut: q.CheckOut, Capacity: 2,
 			TotalFen: total, Currency: "CNY", CancelTerms: "入住前一日 18:00（UTC+08:00）前免费取消",
-			FreeCancelUntil: time.Date(2027, 1, 11, 18, 0, 0, 0, s.now.Location()),
+			FreeCancelUntil: freeUntil,
 			ExpiresAt:       s.now.Add(time.Hour),
 		}
 	}

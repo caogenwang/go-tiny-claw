@@ -75,7 +75,7 @@ GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario model-error
 
 - [x] 将独立的内存目录、OCR 归档与规则源分别注入 `OfferSource`、`MaterialSource`、`RuleSource`，仍使用相同脚本、业务装配、`travelrun.Execute` 与校验器。对照 Provider 实际收到的工具清单，名称、说明和参数 schema 均未变化。
 - [x] 复跑第 1、2 项中列出的全部 11 个 CLI 场景，核对结构化结果、失败诊断和退出码。默认酒店输入为北京国贸入住两晚、两人、平均每晚 600 元以内且可免费取消；默认报销输入为预审宿主绑定的模拟单据 `EXP-1001`，核对价税合计和出差审批号。LM Studio 未运行，未测不同自然语言问法或真实模型抽取质量。
-- [ ] 后续另行评估 Mock 确认：冻结报价或材料版本、持久化确认和提交意图、处理重复确认和结果未知。不属于本次只读 MVP 验收范围。
+- Mock 确认不属于本次只读 MVP 验收范围；后续独立实现与验收见第 4 节。
 
 | 替换项 | 契约测试结果 |
 | --- | --- |
@@ -89,6 +89,34 @@ GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go vet ./cmd/travel-demo ./internal/tr
 ```
 
 **第 3 项验证记录：**迁移契约测试、下方三组回归测试、垂类 `go vet` 和全部 11 个 CLI 场景均通过。对照固定基线，内核、文件清单及 Web 执行器无改动。此处验证仓内适配器替换，不代表接入真实系统。
+
+## 4. Mock 持久确认与提交（独立于只读 MVP）
+
+酒店和报销分别拥有业务状态。`prepare` 复用只读 Agent Run，只把核验通过的酒店推荐或报销草稿保存为待确认快照；`show`、`confirm`、`submit` 与 `reconcile` 不调用模型。确认入口要求实例 ID、版本和快照标识一起匹配。改版须按原版本重新运行只读核验，且只能在创建提交意图之前进行。酒店确认和发送前都检查报价及取消条件的有效期；若已确认但未发送的报价失效，本实例不会提交，可重新准备新实例。
+
+确认与唯一提交意图同一次本地提交。执行先持久化 `submission_unknown`，再写独立的 Mock 回执；有匹配回执才进入 `mock_booked` 或 `mock_submitted`。`reconcile` 只按原意图查回执；没有回执或回执不匹配时不会补发。这里的成功仅指模拟预订或模拟送单，不表示真实下单、审批或支付。
+
+从仓库根目录运行（Linux/macOS，`-dir` 须为当前用户拥有的本地目录绝对路径，权限为 `0700`；下面需要 `jq`）：
+
+```bash
+export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
+state_dir=$(mktemp -d)
+flow=hotel  # 也可以改为 expense 后从 prepare 重跑
+wf() { local action=$1; shift; go run ./cmd/travel-demo workflow "$action" -dir "$state_dir" -flow "$flow" "$@"; }
+prepared=$(wf prepare)
+id=$(printf '%s\n' "$prepared" | jq -r '.meta.ref.id')
+version=$(printf '%s\n' "$prepared" | jq -r '.meta.ref.version')
+snapshot=$(printf '%s\n' "$prepared" | jq -r '.meta.ref.snapshot')
+wf show -id "$id"
+wf confirm -id "$id" -version "$version" -snapshot "$snapshot"
+wf confirm -id "$id" -version "$version" -snapshot "$snapshot"  # 沿用原意图
+wf submit -id "$id" -lose-response  # 有意非零退出，状态为 submission_unknown
+wf reconcile -id "$id"            # 查回原回执，不重发
+```
+
+正常提交使用 `wf submit -id "$id"`（不带故障开关）。本机有效 OS 用户和私有目录是演示隔离，不是生产鉴权；目录和文件必须由宿主控制，不应给模型或其他主体直接写入。提交记录不依赖 Agent Session，不接 Web、运行库或真实系统。
+
+**实跑结果：**酒店与报销各完成一次正常提交及一次丢响应后跨进程对账，分别得到 `mock_booked` 和 `mock_submitted`，重复确认与提交未创建新意图。原只读 CLI 的 11 个场景全部通过。集成测试覆盖并发确认和发送、旧快照拒绝、持久化发送标记失败不发送、回写失败按原意图恢复、无回执或载荷不一致不推进。固定基线核验确认内核及 Web 未改动。
 
 ### 验证命令
 
