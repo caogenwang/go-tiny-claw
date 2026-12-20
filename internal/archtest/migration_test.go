@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,7 +21,7 @@ import (
 
 // kernelPackages 是内核目录。业务只能通过三个注册点接入，这些目录里不允许出现
 // 业务词汇，也不允许导入业务入口或连接器。
-// internal/eval 与 internal/feishu 不在此列：前者是跑分工具，后者是业务连接器。
+// 评测工具和业务包（例如 internal/eval、internal/feishu、internal/travel）不属于内核。
 var kernelPackages = []string{
 	"internal/business",
 	"internal/context",
@@ -37,7 +39,70 @@ var kernelPackages = []string{
 }
 
 // businessVocabulary 是业务词汇。内核不认识它们；认识它们的是业务。
-var businessVocabulary = []string{"运维", "工单", "报告", "飞书", "lark", "feishu", "值班", "告警"}
+var businessVocabulary = []string{"运维", "工单", "报告", "飞书", "lark", "feishu", "值班", "告警", "酒店", "报销", "差旅"}
+
+var (
+	camelBoundary   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	acronymBoundary = regexp.MustCompile(`([A-Z])([A-Z][a-z])`)
+	travelWord      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(hotels?|expenses?|reimbursements?)(?:$|[^a-z0-9])`)
+)
+
+// travelVocabulary matches words in prose and components of snake_case and CamelCase names.
+func travelVocabulary(text string) string {
+	text = acronymBoundary.ReplaceAllString(text, `${1} ${2}`)
+	text = camelBoundary.ReplaceAllString(text, `${1} ${2}`)
+	if m := travelWord.FindStringSubmatch(text); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func forbiddenBusinessImport(path string) bool {
+	const travel = "github.com/caogenwang/go-tiny-claw/internal/travel"
+	return strings.HasSuffix(path, "/internal/feishu") || path == travel || strings.HasPrefix(path, travel+"/")
+}
+
+func TestForbiddenBusinessImportBoundaries(t *testing.T) {
+	const module = "github.com/caogenwang/go-tiny-claw/"
+	for _, tt := range []struct {
+		path string
+		want bool
+	}{
+		{module + "internal/feishu", true},
+		{module + "internal/travel", true},
+		{module + "internal/travel/hotel", true},
+		{module + "internal/travel/expense/fixture", true},
+		{module + "internal/travelkit", false},
+		{module + "internal/travel_demo/hotel", false},
+		{module + "internal/tools", false},
+		{"example.com/independent/internal/travel", false},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			if got := forbiddenBusinessImport(tt.path); got != tt.want {
+				t.Fatalf("forbiddenBusinessImport(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTravelVocabularyBoundaries(t *testing.T) {
+	for _, tt := range []struct{ text, want string }{
+		{"return a hotel offer", "hotel"},
+		{"get_expense_status", "expense"},
+		{"getExpenseStatus", "Expense"},
+		{"OCRReimbursementRules", "Reimbursement"},
+		{"available HOTELS", "HOTELS"},
+		{"hotelier", ""},
+		{"ExpensiveOperation", ""},
+		{"myreimbursementsystem", ""},
+	} {
+		t.Run(tt.text, func(t *testing.T) {
+			if got := travelVocabulary(tt.text); got != tt.want {
+				t.Fatalf("travelVocabulary(%q) = %q, want %q", tt.text, got, tt.want)
+			}
+		})
+	}
+}
 
 // repoRoot 从测试文件位置回推仓库根目录。
 func repoRoot(t *testing.T) string {
@@ -89,15 +154,19 @@ func TestKernelHasNoBusinessVocabulary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		text := string(raw)
 		for _, word := range businessVocabulary {
-			if strings.Contains(string(raw), word) {
+			if strings.Contains(text, word) {
 				t.Errorf("%s 含业务词汇 %q", rel(t, root, file), word)
 			}
+		}
+		if word := travelVocabulary(text); word != "" {
+			t.Errorf("%s 含业务词汇 %q", rel(t, root, file), word)
 		}
 	}
 }
 
-// 迁移判据 2、6：内核不导入业务连接器（internal/feishu）。
+// 迁移判据 2、6：内核不导入业务包。
 func TestKernelImportsNoBusinessPackages(t *testing.T) {
 	root := repoRoot(t)
 	fset := token.NewFileSet()
@@ -107,9 +176,12 @@ func TestKernelImportsNoBusinessPackages(t *testing.T) {
 			t.Fatalf("解析 %s: %v", file, err)
 		}
 		for _, imp := range parsed.Imports {
-			path := strings.Trim(imp.Path.Value, `"`)
-			if strings.HasSuffix(path, "/internal/feishu") {
-				t.Errorf("%s 导入了业务连接器 %q", rel(t, root, file), path)
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Fatalf("解析 %s 的导入路径 %s: %v", rel(t, root, file), imp.Path.Value, err)
+			}
+			if forbiddenBusinessImport(path) {
+				t.Errorf("%s 导入了业务包 %q", rel(t, root, file), path)
 			}
 		}
 	}
@@ -125,6 +197,9 @@ func TestHarnessOptionsHaveNoBusinessFields(t *testing.T) {
 			if strings.Contains(lower, strings.ToLower(word)) {
 				t.Errorf("harness.Options 字段 %q 含业务词汇 %q", name, word)
 			}
+		}
+		if word := travelVocabulary(name); word != "" {
+			t.Errorf("harness.Options 字段 %q 含业务词汇 %q", name, word)
 		}
 	}
 }
