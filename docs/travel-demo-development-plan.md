@@ -1,6 +1,6 @@
 # Mock 双业务 MVP 开发计划
 
-**状态：第 0 项已提交；第 1 项已快进合入远端 `main`（`fd5dda5`）；第 2 项已完成离线验证，本次交付报销预审；第 3 项待验证。** 以 [接入设计第 13 节](vertical-agent-workflow-design.md#13-mock-双业务-mvp实施方案与迁移验收) 为准。先做酒店推荐，再接报销预审。两条业务使用同一个 `harness.Run`；Mock 只替代业务数据源和离线模型响应，工具执行、回执回填和业务校验都走真实代码。
+**状态：第 0 项已提交；第 1 项已快进合入远端 `main`（`fd5dda5`）；第 2 项已推送到远端开发分支（`5422679`）；第 3 项离线迁移验证已完成，待用户验收。** 以 [接入设计第 13 节](vertical-agent-workflow-design.md#13-mock-双业务-mvp实施方案与迁移验收) 为准。先做酒店推荐，再接报销预审。两条业务使用同一个 `harness.Run`；Mock 只替代业务数据源和离线模型响应，工具执行、回执回填和业务校验都走真实代码。
 
 **首版边界：**只做仓内 CLI 和只读数据。不做持久业务状态机、确认、下单、送审、支付、Web 挂载或运行库迁移，不连接真实业务系统。以后需要确认和模拟提交时，按领域分别增加状态机，不在首版预建通用 Workflow、DSL 或 DAG 平台。
 
@@ -73,9 +73,22 @@ GOPROXY=off go run ./cmd/travel-demo -flow expense -scenario model-error
 
 ## 3. 迁移与验收
 
-- [ ] 用不同实现注入同一 `OfferSource`、`MaterialSource`、`RuleSource`，验证领域结果随输入变化、工具契约不变。替换数据源不改 Loop；新增第二条业务只增加领域代码、测试及薄装配。端口契约验证在本地完成，不冒充已对接真实系统。
-- [ ] 分别记录酒店和报销的离线演示输入、结构化输出、失败原因与实际测试命令。若另行运行 LM Studio，只换 Provider，保持 Mock 数据不变；核对不同问法、缺项追问和解释，把本地模型体验与离线链路结果分开记录。未执行则标明跳过。
-- [ ] 上述全部完成后，再评估独立的 Mock 确认阶段：冻结报价或材料版本、保持确认事件与提交意图、验证重复确认不双写和结果未知时按原引用对账。该阶段不计入首版完成标准。
+- [x] 将独立的内存目录、OCR 归档与规则源分别注入 `OfferSource`、`MaterialSource`、`RuleSource`，仍使用相同脚本、业务装配、`travelrun.Execute` 与校验器。对照 Provider 实际收到的工具清单，名称、说明和参数 schema 均未变化。
+- [x] 复跑第 1、2 项中列出的全部 11 个 CLI 场景，核对结构化结果、失败诊断和退出码。默认酒店输入为北京国贸入住两晚、两人、平均每晚 600 元以内且可免费取消；默认报销输入为预审宿主绑定的模拟单据 `EXP-1001`，核对价税合计和出差审批号。LM Studio 未运行，未测不同自然语言问法或真实模型抽取质量。
+- [ ] 后续另行评估 Mock 确认：冻结报价或材料版本、持久化确认和提交意图、处理重复确认和结果未知。不属于本次只读 MVP 验收范围。
+
+| 替换项 | 契约测试结果 |
+| --- | --- |
+| 酒店目录 | 同一查询由推荐 `mock-basic`、总价 `98000` 分，变为 `catalog-twin`、`86420` 分；取消条款也来自新回执 |
+| 报销 OCR 归档 | 规则保持不变，金额由 `128560` 分变为 `91025` 分，审批号变为 `TR-92350`，证据改为 `archive-export` 第 1、3 行 |
+| 报销规则 | 保持新归档 OCR 不变，切换到限额 `90000` 分的新规则，结果由草稿变为 `needs_review` / `rule_not_satisfied` |
+
+```bash
+GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./cmd/travel-demo -run '^TestTravelMigration' -count=1 -v
+GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go vet ./cmd/travel-demo ./internal/travel/...
+```
+
+**第 3 项验证记录：**迁移契约测试、下方三组回归测试、垂类 `go vet` 和全部 11 个 CLI 场景均通过。对照固定基线，内核、文件清单及 Web 执行器无改动。此处验证仓内适配器替换，不代表接入真实系统。
 
 ### 验证命令
 
