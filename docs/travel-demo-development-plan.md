@@ -1,6 +1,6 @@
 # Mock 双业务 MVP 开发计划
 
-**状态：第 0 项已验证，待用户验收；第 1 项尚未开始。** 以 [接入设计第 13 节](vertical-agent-workflow-design.md#13-mock-双业务-mvp实施方案与迁移验收) 为准。先做酒店推荐，再接报销预审。两条业务使用同一个 `harness.Run`；Mock 只替代业务数据源和离线模型响应，工具执行、回执回填和业务校验都走真实代码。
+**状态：第 0 项已提交推送；第 1 项已完成离线验收，用户要求合入 `main` 后开始第 2 项。** 以 [接入设计第 13 节](vertical-agent-workflow-design.md#13-mock-双业务-mvp实施方案与迁移验收) 为准。先做酒店推荐，再接报销预审。两条业务使用同一个 `harness.Run`；Mock 只替代业务数据源和离线模型响应，工具执行、回执回填和业务校验都走真实代码。
 
 **首版边界：**只做仓内 CLI 和只读数据。不做持久业务状态机、确认、下单、送审、支付、Web 挂载或运行库迁移，不连接真实业务系统。以后需要确认和模拟提交时，按领域分别增加状态机，不在首版预建通用 Workflow、DSL 或 DAG 平台。
 
@@ -10,16 +10,38 @@
 - [x] 扩展 `internal/archtest/migration_test.go`：内核不得导入 `internal/travel` 本包或任一子包，按路径边界匹配，保留原有飞书限制；补充酒店、报销相关词汇，英文按词或标识符边界检查，避免误报。新增拒绝路径及近似名称的回归用例。文件清单检查继续保留，但不把它当作内容零改动的证明。
 - [x] 跑 `./internal/archtest` 及下文基线检查。业务分支不修改内核源文件、内核文件清单或现有 Web 白名单。
 
-**验收记录：**`GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./internal/archtest -count=1 -v` 通过（6 项顶层测试，新增 16 个边界子用例）。固定基线检查通过：内核、文件清单及 Web 执行器无跟踪文件差异，无非忽略的新增未跟踪文件。未运行全量测试或模型；酒店实现尚未开始。
+**第 0 项验收记录：**`GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go test ./internal/archtest -count=1 -v` 通过（6 项顶层测试，新增 16 个边界子用例）。固定基线检查通过：内核、文件清单及 Web 执行器无跟踪文件差异，无非忽略的新增未跟踪文件。已核验远端开发分支包含提交 `19dc90c`。
 
 ## 1. 酒店：先跑通回执驱动的离线闭环
 
-- [ ] 在 `internal/travel/hotel` 定义 `SearchQuery`、`Offer`、`OfferSource` 和查询约束。使用固定日期、时区、时钟和 Mock 报价；金额使用最小货币单位，明确每晚预算与含税总价的口径。入住/离店日期、人数等未给足时先补问，不擅自填默认值；工具参数不合法时不调用数据源。
-- [ ] 注册 `search_hotel_offers`。回执含本次搜索引用、报价 ID、报价条件和有效期；区分成功空结果、部分结果与查询失败。推荐绑定同一个搜索引用及其中的报价 ID，验证约束与有效期；展示取自回执的事实，不使用模型复述的价格。部分结果不能被解释成「没有合适酒店」。
-- [ ] 在 `cmd/travel-demo` 装配 `-flow hotel`、场景和 Provider。使用专用临时 `WorkDir`、独立 Session 和 RunID，明确轮数、时长、输出预算；先消费结果、再关闭 Session、最后清理临时目录。测试用 `t.TempDir()`。每个工具同时声明 `Spec().SideEffect == false` 和 `Meta().SideEffect == schema.SideEffectRead`，Policy 只放行白名单中已知的无副作用工具；关闭子 Agent、Skill 加载和通用 CLI 工具。
-- [ ] 先装配 `VerificationPlan{Kind: "json", RequiredKeys: ..., MaxRepairs: 1}`，最终结构用 `kind` 区分推荐、补问和无候选，业务解码再验证各分支所需字段。只在 `harness.Run` 无错返回、当前 Run 已提交 `completed/passed` 后，从 `session.DeriveTaskState` 取得同一 Run 的 `Verification.ActionSeq`，查找对应无工具调用的行动消息。拒绝缺失、错 Run、未结束、格式修复耗尽或业务语义不成立的候选；不从 Reporter 或历史消息猜最终结果。验证修复轮禁止工具调用，不承担业务重试。
-- [ ] 从该 Run 的已提交事件派生证据，按请求与结果配对，仅接收候选前成功返回的完整领域回执。保持工具输出小于内联限制；对超限、截断、超时或失败的回执不认作证据。优先在 Run 结束后扫描事件，不在并发工具中共享可变索引；若确需在工具侧缓存，必须按 Run 隔离并同步，且以 Session 成功结果为准。
-- [ ] 在垂类集成测试中实现函数式 Provider：第一轮发工具调用，下一轮按调用 ID 读取实际工具消息，再生成候选。**只换一组报价，推荐 ID 和展示价格必须都随回执变化。** 覆盖缺参数不查询、成功为空、来源不可用、虚构/过期/跨查询报价、返回了结果却在 Registry 被判超时、中间文字不能成为最终结果、一次结构修复成功及修复耗尽。显式检查无越权工具执行。若 CLI 需要免模型演示，确定性 Provider 放在 demo 装配侧而非 `internal/provider`，同样从实际回执生成候选。
+- [x] 在 `internal/travel/hotel` 定义 `SearchQuery`、`Offer`、`OfferSource` 和查询约束。使用固定日期、时区、时钟和 Mock 报价；金额使用最小货币单位，明确每晚预算与含税总价的口径。入住/离店日期、人数等未给足时先补问，不擅自填默认值；工具参数不合法时不调用数据源。
+- [x] 注册 `search_hotel_offers`。回执含本次搜索引用、报价 ID、报价条件和有效期；区分成功空结果、部分结果与查询失败。推荐绑定同一个搜索引用及其中的报价 ID，验证约束与有效期；展示取自回执的事实，不使用模型复述的价格。部分结果不能被解释成「没有合适酒店」。
+- [x] 在 `cmd/travel-demo` 装配 `-flow hotel`、场景和 Provider。使用专用临时 `WorkDir`、独立 Session 和 RunID，明确轮数、时长、输出预算；先消费结果、再关闭 Session、最后清理临时目录。测试用 `t.TempDir()`。每个工具同时声明 `Spec().SideEffect == false` 和 `Meta().SideEffect == schema.SideEffectRead`，Policy 只放行白名单中已知的无副作用工具；关闭子 Agent、Skill 加载和通用 CLI 工具。
+- [x] 先装配 `VerificationPlan{Kind: "json", RequiredKeys: ..., MaxRepairs: 1}`，最终结构用 `kind` 区分推荐、补问和无候选，业务解码再验证各分支所需字段。只在 `harness.Run` 无错返回、当前 Run 已提交 `completed/passed` 后，从 `session.DeriveTaskState` 取得同一 Run 的 `Verification.ActionSeq`，查找对应无工具调用的行动消息。拒绝缺失、错 Run、未结束、格式修复耗尽或业务语义不成立的候选；不从 Reporter 或历史消息猜最终结果。验证修复轮禁止工具调用，不承担业务重试。
+- [x] 从该 Run 的已提交事件派生证据，按请求与结果配对，仅接收候选前成功返回的完整领域回执。保持工具输出小于内联限制；对超限、截断、超时或失败的回执不认作证据。优先在 Run 结束后扫描事件，不在并发工具中共享可变索引；若确需在工具侧缓存，必须按 Run 隔离并同步，且以 Session 成功结果为准。
+- [x] 在垂类集成测试中实现函数式 Provider：第一轮发工具调用，下一轮按调用 ID 读取实际工具消息，再生成候选。**只换一组报价，推荐 ID 和展示价格必须都随回执变化。** 覆盖缺参数不查询、成功为空、来源不可用、虚构/过期/跨查询报价、返回了结果却在 Registry 被判超时、中间文字不能成为最终结果、一次结构修复成功及修复耗尽。显式检查无越权工具执行。若 CLI 需要免模型演示，确定性 Provider 放在 demo 装配侧而非 `internal/provider`，同样从实际回执生成候选。
+
+**验收入口（默认离线，不需要 LM Studio）：**
+
+```bash
+GOPROXY=off go run ./cmd/travel-demo -flow hotel -scenario recommend
+GOPROXY=off go run ./cmd/travel-demo -flow hotel -scenario clarify
+GOPROXY=off go run ./cmd/travel-demo -flow hotel -scenario empty
+GOPROXY=off go run ./cmd/travel-demo -flow hotel -scenario partial
+GOPROXY=off go run ./cmd/travel-demo -flow hotel -scenario unavailable
+```
+
+| 场景 | 预期 |
+| --- | --- |
+| `recommend` | 只读推荐 `mock-basic`；两晚含税总价 `98000` 分（980 元），取消条款来自实际回执 |
+| `clarify` | 缺 `guests`，不查询报价 |
+| `empty` | 完整查询成功但没有候选，返回 `no_offers` |
+| `partial` | 可推荐符合条件的已知报价，同时返回 `partial: true`，不声称搜索完整 |
+| `unavailable` | 非零退出；不输出无候选或推荐 JSON |
+
+离线脚本按 Session 内部契约读取带 `ToolCallID` 的用户角色消息；Provider 再负责转换对外协议，未改内核。脚本固定输入但不固定推荐：替换报价后，集成测试验证了推荐变为 `replacement`、含税总价 `85300` 分。演示日期与价格均为合成数据。CLI 提供显式 `-model` 选项用于本地 LM Studio，本阶段未调用模型服务。
+
+**第 1 项验收记录：**定向测试、垂类 `-race`、垂类 `go vet` 和全仓 `go test ./... -count=1 -timeout 120s` 均通过；五个离线 CLI 场景已实跑。相对固定基线，内核、文件清单和 Web 执行器无改动。第 2 项留待本项验收后开始。
 
 ## 2. 报销：用非结构化材料证明接入价值
 
