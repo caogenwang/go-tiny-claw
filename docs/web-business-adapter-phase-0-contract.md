@@ -70,8 +70,8 @@ Finalize(ctx context.Context, claim ClaimedRun, evidence run.CompletionEvidence,
 | --- | --- |
 | 工具与真实 Harness | **离线通过。** [执行器探针](../internal/platform/executor/business_phase0_test.go)覆盖零工具路由、双只读工具实例、不合规的工具与参数、父子 Run 的真实事件和独立计量、下一轮不继承历史。使用脚本 Provider 与内存 Store，不是生产工具准入或 HTTP/存储路径。 |
 | trace 与普通聊天 | **离线通过。** 父、子 Run 分别使用私有 trace 目录；禁写的 trace/spill 不落盘。用夹具模拟业务目录槽位耗尽，以真实普通授权器和 `TraceAllocator` 执行一次普通 `read_file` Run；不据此判定生产配额和启动恢复已通过。 |
-| PostgreSQL 容量与起始序号 | **已编译，未执行。** [SQL 探针](../internal/platform/storage/business_phase0_integration_test.go)使用连接级临时表，验证普通计数不含业务、业务达到夹具上限（40，非 §4 拟定值）后的有界活动盘点，以及父子领取写入的 `before_seq` 与取证区间。新事务模拟启动时的盘点；不验证实际重连、并发准入、持久化或 Web 重启。 |
-| PostgreSQL 授权并发 | **已编译，未执行。** 在独立库预置探针源码注释列出的 `phase0_lock_fixture.lock_rows` 后，可用两个实际连接观察终态等待授权行，验证撤权/改版先提交后不会发布旧绑定。缺表会显示 `SKIP`，不能视为通过；不代替生产事务或公开读取的回归。 |
+| PostgreSQL 容量与起始序号 | **隔离库实测通过。** [SQL 探针](../internal/platform/storage/business_phase0_integration_test.go)使用连接级临时表，验证普通计数不含业务、业务达到夹具上限（40，非 §4 拟定值）后的有界活动盘点，以及父子领取写入的 `before_seq` 与取证区间。新事务模拟启动时的盘点；不验证实际重连、并发准入、持久化或 Web 重启。 |
+| PostgreSQL 授权并发 | **隔离库实测通过。** 在独立库预置 `phase0_lock_fixture.lock_rows` 后，用两个实际连接观察到终态等待授权行；撤权和改版两种情形均验证了授权变更先提交时不发布旧绑定。该结果不代替生产事务或公开读取的回归。 |
 | 契约确认 | **待人工确认。** 核对 §1–4 的迁移与回退范围、有限启动扫描、锁序、安全结果码和容量。阶段 0 没有可点击的业务入口。 |
 
 离线复跑（显式禁用数据库和 Web 进程集成测试；预期执行器三项 `PASS`、数据库三项 `SKIP`）：
@@ -87,4 +87,6 @@ env CLAW_POSTGRES_TEST_DSN_FILE= CLAW_BUSINESS_PHASE0_TEST_DSN_FILE= CLAW_WEB_PR
 
 数据库项需要单独批准，并只用可丢弃的本机 PostgreSQL 17 库、专用库名及登录角色 `claw_business_phase0`、独立回环端口和临时口令。探针仅接受权限为 `0600` 的私有 DSN 文件，见源码中的连接约束；不接受当前运行服务的配置。获准且夹具就绪后，用上述同一命令的存储包，将 `CLAW_BUSINESS_PHASE0_TEST_DSN_FILE` 指向这份文件；三项均实际执行并通过才计入数据库验收。
 
-**阶段门槛尚未通过。** 数据库测试未连接，人工验收未完成。实际 Web 重启、生产代码下的队列/取消竞争、事务发布和迁移回退仍待相应阶段验证，不能以探针结果替代。隔离库的夹具测试许可不等于迁移许可；未经人工验收，不开启业务模式或进入阶段 1。
+**人工复跑记录（2026-12-21）：** 执行器离线竞态测试三项通过；随后在隔离 PostgreSQL 17.12 上运行存储探针，三项通过、无跳过（含撤权和改版子用例）。
+
+**技术验收已通过，契约签收待确认。** 实际 Web 重启、生产代码下的队列/取消竞争、事务发布和迁移回退仍待后续阶段验证，不能用探针结果替代。隔离库的夹具测试许可不等于迁移许可；在契约确认和隔离库迁移单独获批前，不执行迁移或开启业务模式。

@@ -81,7 +81,86 @@ func Execute(ctx context.Context, b business.Business, p provider.LLMProvider, m
 	if err != nil {
 		return out, err
 	}
-	return committedResult(events, runID)
+	return VerifyInterval(events, 0, runID)
+}
+
+// VerifyInterval extracts the final JSON action and successful inline receipts
+// from exactly one committed run. The caller must establish storage ownership
+// and the end boundary; before is the exclusive starting sequence.
+func VerifyInterval(events []session.Event, before int64, runID string) (Result, error) {
+	if before < 0 || len(events) == 0 || runID == "" {
+		return Result{}, ErrUnverified
+	}
+	started := false
+	for i, ev := range events {
+		if ev.Seq <= before || ev.Seq-before != int64(i)+1 {
+			return Result{}, ErrUnverified
+		}
+		switch ev.Type {
+		case session.TypeSessionStart:
+			if before != 0 || i != 0 {
+				return Result{}, ErrUnverified
+			}
+		case session.TypeTurnStart:
+			var start session.TurnStart
+			if ev.Decode(&start) != nil || (!started && (!start.RunStart || start.RunID != runID)) ||
+				(started && (start.RunStart || start.RunID != "" && start.RunID != runID)) {
+				return Result{}, ErrUnverified
+			}
+			started = true
+		case session.TypeSessionEnd:
+			if i != len(events)-1 {
+				return Result{}, ErrUnverified
+			}
+		}
+	}
+	if !started {
+		return Result{}, ErrUnverified
+	}
+	if before == 0 {
+		return committedResult(events, runID)
+	}
+	// The kernel reducer takes a contiguous prefix starting at 1. Rebase a
+	// private copy and all references it validates, never stitching in old data.
+	rebased := make([]session.Event, len(events))
+	local := func(seq *int64) bool {
+		if *seq == 0 { // Optional reference is absent.
+			return true
+		}
+		if *seq <= before || *seq-before > int64(len(events)) {
+			return false
+		}
+		*seq -= before
+		return true
+	}
+	for i, ev := range events {
+		ev.Seq -= before
+		if ev.Type == session.TypeTurnEnd {
+			var end session.TurnEnd
+			if ev.Decode(&end) != nil {
+				return Result{}, ErrUnverified
+			}
+			if v := end.Verification; v != nil && (!local(&v.ActionSeq) || !local(&v.SourceSeq)) {
+				return Result{}, ErrUnverified
+			}
+			if c := end.Checkpoint; c != nil {
+				for _, fact := range c.Facts {
+					for j := range fact.Evidence {
+						if !local(&fact.Evidence[j].EventSeq) {
+							return Result{}, ErrUnverified
+						}
+					}
+				}
+			}
+			var err error
+			ev.Data, err = json.Marshal(end)
+			if err != nil {
+				return Result{}, ErrUnverified
+			}
+		}
+		rebased[i] = ev
+	}
+	return committedResult(rebased, runID)
 }
 
 func committedResult(events []session.Event, runID string) (Result, error) {

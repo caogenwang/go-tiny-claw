@@ -57,6 +57,13 @@ func (r *PostgresRepository) OpenBound(ctx context.Context, c storage.ClaimedRun
 	} // Avoid a non-nil typed-nil Store interface.
 	return store, err
 }
+
+// ReadClaimedEvidence is the bounded private read for business precomputation.
+// The ordinary executor path does not call it or change its terminal protocol.
+func (r *PostgresRepository) ReadClaimedEvidence(ctx context.Context, c storage.ClaimedRun) (storage.ClaimedEvidence, error) {
+	return r.db.ReadClaimedEvidence(ctx, r.permit, c)
+}
+
 func (r *PostgresRepository) Finalize(ctx context.Context, c storage.ClaimedRun, evidence run.CompletionEvidence) (run.Snapshot, error) {
 	return r.db.FinalizeRun(ctx, r.permit, c.Owner, c.SessionID, c.Binding, evidence)
 }

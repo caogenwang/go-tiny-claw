@@ -27,6 +27,7 @@ type ClaimedRun struct {
 	Model     string
 	Prompt    string
 	Binding   RunBinding
+	BeforeSeq int64 // Locked session head persisted in the same claim transaction.
 }
 
 // ClaimNext durably claims at most one task. Tenant service turns persist in the
@@ -77,9 +78,10 @@ func (d *DB) ClaimNext(ctx context.Context, permit *scheduler.Permit, limits Exe
 		if s.recovery {
 			return ErrRecoveryRequired
 		}
-		if s.head == math.MaxInt64 {
+		if s.head < 1 || s.head == math.MaxInt64 {
 			return session.ErrCorrupt
 		}
+		c.BeforeSeq = s.head
 		var raw []byte
 		var version int64
 		if err := tx.QueryRowContext(ctx, `SELECT prompt,version FROM `+d.schema+`.web_runs WHERE id=$1 AND status='queued' FOR UPDATE`, c.Binding.RunID).Scan(&raw, &version); err != nil {
@@ -90,7 +92,7 @@ func (d *DB) ClaimNext(ctx context.Context, permit *scheduler.Permit, limits Exe
 		}
 		c.Prompt, c.WorkDir, c.Model = string(raw), s.workdir, s.model
 		c.Binding.DeploymentID, c.Binding.InstanceID, c.Binding.Generation = id.DeploymentID, id.InstanceID, id.Generation
-		if err := changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_runs SET status='running',instance_id=$2,generation=$3,before_seq=$4,started_at=clock_timestamp(),version=version+1 WHERE id=$1 AND status='queued' AND version=$5`, c.Binding.RunID, id.InstanceID, id.Generation, s.head, version)); err != nil {
+		if err := changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_runs SET status='running',instance_id=$2,generation=$3,before_seq=$4,started_at=clock_timestamp(),version=version+1 WHERE id=$1 AND status='queued' AND version=$5`, c.Binding.RunID, id.InstanceID, id.Generation, c.BeforeSeq, version)); err != nil {
 			return err
 		}
 		if err := changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_queue_guard SET turn=$1 WHERE singleton=true AND turn=$2`, turn+1, turn)); err != nil {

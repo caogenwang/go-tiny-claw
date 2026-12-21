@@ -11,6 +11,7 @@ import (
 
 	"github.com/caogenwang/go-tiny-claw/internal/business"
 	"github.com/caogenwang/go-tiny-claw/internal/errkind"
+	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 	travelrun "github.com/caogenwang/go-tiny-claw/internal/travel/run"
@@ -41,15 +42,51 @@ func Business(source OfferSource, now func() time.Time) business.Business {
 	}
 }
 
+// BoundBusiness uses a host-validated query for a single read-only run. The
+// model may trigger that query, but cannot change it through tool arguments.
+func BoundBusiness(source OfferSource, now func() time.Time, query SearchQuery) (business.Business, error) {
+	if source == nil || now == nil {
+		return business.Business{}, ErrSearchUnavailable
+	}
+	if err := query.validate(now()); err != nil {
+		return business.Business{}, err
+	}
+	return business.Business{
+		Name: "travel-hotel-bound",
+		Tools: func(string) []tools.BaseTool {
+			return []tools.BaseTool{searchTool{source: source, now: now, timeout: 2 * time.Second, bound: &query}}
+		},
+		Policy: func(ctx context.Context, call policy.Call) policy.Verdict {
+			if ctx.Err() == nil && call.Known && !call.SideEffect && call.Tool == SearchTool && emptySearchArguments(call.Arguments) {
+				return policy.Verdict{Decision: policy.Allow}
+			}
+			return policy.Verdict{Decision: policy.Deny, Reason: "宿主绑定查询只允许调用只读查询并传空对象"}
+		},
+		Prompt: business.PromptLayers{
+			Role: "你是只读酒店推荐助手，没有下单或支付权限。",
+			Playbook: `使用 {} 调用酒店查询工具，查询条件由宿主固定。不要补问、改写条件或自行填写价格和条款。
+只从本次成功回执选择，返回 {"kind":"recommend","search_ref":"...","offer_id":"..."}。
+只有回执 complete=true 且 offers 为空才返回 {"kind":"no_offers","search_ref":"..."}；查询失败或仅有部分空结果返回 {"kind":"unavailable"}。最终只写 JSON 对象。`,
+		},
+	}, nil
+}
+
 type searchTool struct {
 	source  OfferSource
 	now     func() time.Time
 	timeout time.Duration
+	bound   *SearchQuery // Non-nil only for the host-bound, empty-arguments tool.
 }
 
 func (searchTool) Name() string { return SearchTool }
 
-func (searchTool) Definition() schema.ToolDefinition {
+func (t searchTool) Definition() schema.ToolDefinition {
+	if t.bound != nil {
+		return schema.ToolDefinition{
+			Name: SearchTool, Description: "按宿主绑定的条件查询模拟酒店报价；没有下单能力",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		}
+	}
 	return schema.ToolDefinition{
 		Name: SearchTool, Description: "按约束查询模拟酒店报价；没有下单能力",
 		InputSchema: map[string]any{
@@ -79,7 +116,12 @@ func (t searchTool) Execute(ctx context.Context, args json.RawMessage) (string, 
 		return "", errkind.Errorf(errkind.InvalidArgs, "查询参数过长")
 	}
 	var q SearchQuery
-	if err := travelrun.DecodeObject(string(args), &q); err != nil {
+	if t.bound != nil {
+		if !emptySearchArguments(args) {
+			return "", errkind.Errorf(errkind.InvalidArgs, "宿主绑定查询只接受空对象")
+		}
+		q = *t.bound
+	} else if err := travelrun.DecodeObject(string(args), &q); err != nil {
 		return "", errkind.Errorf(errkind.InvalidArgs, "酒店查询参数格式错误")
 	}
 	if err := q.validate(t.now()); err != nil {
@@ -116,6 +158,11 @@ func (t searchTool) Execute(ctx context.Context, args json.RawMessage) (string, 
 	return string(body), nil
 }
 
+func emptySearchArguments(args json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	return len(args) <= 1024 && travelrun.DecodeObject(string(args), &fields) == nil && len(fields) == 0
+}
+
 func contextKind(err error) errkind.Kind {
 	if err == context.DeadlineExceeded {
 		return errkind.Timeout
@@ -126,12 +173,28 @@ func contextKind(err error) errkind.Kind {
 // Validate accepts only an action backed by this run's normalized query and
 // successful receipt. It never accepts a price or cancellation policy from the model.
 func Validate(result travelrun.Result, now time.Time) (Outcome, error) {
+	return validate(result, now, nil)
+}
+
+// ValidateBound verifies the receipt against the host's saved query rather than
+// trusting model-supplied arguments as the source of query conditions.
+func ValidateBound(result travelrun.Result, now time.Time, query SearchQuery) (Outcome, error) {
+	if query.validate(now) != nil {
+		return Outcome{}, invalidCandidate("宿主绑定查询已失效")
+	}
+	return validate(result, now, &query)
+}
+
+func validate(result travelrun.Result, now time.Time, bound *SearchQuery) (Outcome, error) {
 	var candidate Candidate
 	if len(result.Candidate) > 1024 || travelrun.DecodeObject(result.Candidate, &candidate) != nil {
 		return Outcome{}, invalidCandidate("不是预期的候选 JSON")
 	}
 	switch candidate.Kind {
 	case "clarify":
+		if bound != nil {
+			return Outcome{}, invalidCandidate("绑定查询不能由推荐阶段补问")
+		}
 		if candidate.SearchRef != "" || candidate.OfferID != "" || len(candidate.Missing) == 0 || len(result.Receipts) != 0 {
 			return Outcome{}, invalidCandidate("补问与查询结果冲突或没有缺项")
 		}
@@ -168,8 +231,14 @@ func Validate(result travelrun.Result, now time.Time) (Outcome, error) {
 			continue
 		}
 		var query SearchQuery
+		var validArgs bool
+		if bound != nil {
+			query, validArgs = *bound, emptySearchArguments(r.Arguments)
+		} else {
+			validArgs = travelrun.DecodeObject(string(r.Arguments), &query) == nil
+		}
 		if matched != nil || receipt.Offers == nil || !strings.HasPrefix(receipt.Ref, "search_") ||
-			travelrun.DecodeObject(string(r.Arguments), &query) != nil || receipt.Query != query || query.validate(now) != nil {
+			!validArgs || receipt.Query != query || query.validate(now) != nil {
 			return Outcome{}, invalidCandidate("回执与原查询不一致")
 		}
 		matched = &receipt

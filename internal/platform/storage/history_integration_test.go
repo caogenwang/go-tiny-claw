@@ -44,6 +44,13 @@ func TestPostgresHistoryPage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var persistedBefore int64
+		if err = d.pool.QueryRowContext(ctx, `SELECT before_seq FROM `+d.schema+`.web_runs WHERE id=$1`, c.Binding.RunID).Scan(&persistedBefore); err != nil {
+			t.Fatal(err)
+		}
+		if want := int64(1 + (i-1)*4); c.BeforeSeq != want || c.BeforeSeq != before || c.BeforeSeq != persistedBefore {
+			t.Fatalf("claim before_seq=%d, persisted=%d, head=%d; want %d", c.BeforeSeq, persistedBefore, before, want)
+		}
 		seq := before
 		for _, v := range []struct {
 			typ  string
@@ -57,6 +64,18 @@ func TestPostgresHistoryPage(t *testing.T) {
 			seq, err = store.Append(ctx, seq, v.typ, v.body)
 			if err != nil {
 				t.Fatal(err)
+			}
+		}
+		evidence, err := d.ReadClaimedEvidence(ctx, permit, *c)
+		if err != nil || evidence.EndSeq != seq || len(evidence.Events) != 4 || evidence.Events[0].Seq != before+1 || evidence.Events[3].Seq != seq {
+			t.Fatalf("unexpected committed evidence: end=%d events=%d err=%v", evidence.EndSeq, len(evidence.Events), err)
+		}
+		for _, wrong := range []ClaimedRun{
+			{Owner: c.Owner, SessionID: sid, Binding: c.Binding, BeforeSeq: before + 1},
+			{Owner: auth.Principal{TenantID: pgOwner.TenantID, UserID: "other"}, SessionID: sid, Binding: c.Binding, BeforeSeq: before},
+		} {
+			if got, err := d.ReadClaimedEvidence(ctx, permit, wrong); err == nil || got.Events != nil || got.EndSeq != 0 {
+				t.Fatalf("evidence returned for an invalid claim: err=%v", err)
 			}
 		}
 		if err := store.Close(); err != nil {

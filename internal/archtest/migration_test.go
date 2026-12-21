@@ -7,6 +7,7 @@ package archtest
 import (
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -169,8 +170,35 @@ func TestKernelHasNoBusinessVocabulary(t *testing.T) {
 // 迁移判据 2、6：内核不导入业务包。
 func TestKernelImportsNoBusinessPackages(t *testing.T) {
 	root := repoRoot(t)
+	assertNoBusinessImports(t, root, kernelSourceFiles(t, root))
+}
+
+// The platform exposes generic seams. Only the application assembly may bind
+// them to a concrete business adapter.
+func TestPlatformImportsNoBusinessPackages(t *testing.T) {
+	root := repoRoot(t)
+	var files []string
+	if err := filepath.WalkDir(filepath.Join(root, "internal/platform"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && entry.Name() == "testdata" {
+			return filepath.SkipDir
+		}
+		if !entry.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+			files = append(files, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoBusinessImports(t, root, files)
+}
+
+func assertNoBusinessImports(t *testing.T, root string, files []string) {
+	t.Helper()
 	fset := token.NewFileSet()
-	for _, file := range kernelSourceFiles(t, root) {
+	for _, file := range files {
 		parsed, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatalf("解析 %s: %v", file, err)
