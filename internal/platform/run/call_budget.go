@@ -27,8 +27,10 @@ type CallBudget struct {
 	blocked         bool
 }
 
+const maxBudgetCalls = 10000
+
 func NewCallBudget(tokens, maxCalls int) (*CallBudget, error) {
-	if tokens < 1 || maxCalls < 1 || maxCalls > 10000 {
+	if tokens < 1 || maxCalls < 1 || maxCalls > maxBudgetCalls {
 		return nil, ErrCallBound
 	}
 	return &CallBudget{limit: tokens, maxCalls: maxCalls}, nil

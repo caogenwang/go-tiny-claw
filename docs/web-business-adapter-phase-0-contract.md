@@ -4,6 +4,8 @@
 
 ## 1. 阶段 1 迁移草案（待审，不执行）
 
+字段、约束、领取与回退的细化见[阶段 1 存储评审稿](web-business-adapter-phase-1-storage-review.md)。
+
 | 位置 | 拟新增或复用 | 约束 |
 | --- | --- | --- |
 | `web_sessions`、创建幂等 | 新增 `kind`（`chat` / `business`）、可空 `conversation_id`；按类型区分创建记录 | 旧行默认 `chat`，沿用 workspace journal、术语和指纹；`business` 不生成普通 journal 或挂载语料。会话、对话和主体必须同租户同用户；服务端决定类型和目录。轻量创建的结果与幂等索引同事务持久提交，不伪造普通 journal。 |
@@ -33,6 +35,7 @@ Finalize(ctx context.Context, claim ClaimedRun, evidence run.CompletionEvidence,
 - `PendingBusiness` 是受信执行器提交的有界数据：绑定主体、会话、Run/执行代际和 `(before_seq, end_seq]`，业务候选仅允许已校验的 DTO / 草稿 / 派生描述，或固定的平台诊断，不携带原始事件。Harness 返回后、关闭 Session 前计算；已耗尽预计算时限不得开始第二轮计算。
 - 在事务中重新验证归属、区间和 `end_seq == head`、授权、取消及队列条件；存储层用真正的关闭证据和 `Completion` 判定。只有符合条件的 `Succeeded` 才发布业务内容；其他终态不写结果。状态/绑定或提交 ACK 不可靠按现有停止领取/恢复规则处理，不生成 `unavailable` 掩盖。
 - 正常工具路径不变；零工具路由，有版本的子 Run 只从可信工厂创建一次协商好的只读实例，不接受另传 `Business.Tools`。`TraceDir` 用于私有路径校验，Harness 用 `TraceOutput` 不写盘、`SpillOutput` 拒绝溢写；仍须保存真实事件。公开回放按服务端的 Run 阶段过滤，真实用户发言保留，派生提示、业务 assistant 正文与私有输出不公开。父子可以看同一轮会话，下一轮只带受信草稿。
+- **阶段 1 本地规则（尚未接入队列或终态事务）。** [根预算](../internal/platform/run/business_budget.go)从首次持久接收的时间计算绝对截止，预分配互不借用的父子 token 和调用次数；子 Run 不因父 Run 的报告用量少或未知而增加额度。派生与领取都要检查截止，已到期不得启动模型；排队过期后的存储收尾仍待接入，不能补造 Harness 事件。[发布判定](../internal/platform/run/business_publication.go)只在锁内确认绑定、事件区间及 `Completion` 之后使用；它不读取授权记录、不写结果或派生 Run，也不替代授权与事务验证。
 
 ## 3. 对外增量
 

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"math"
 
 	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
@@ -28,60 +29,19 @@ func (d *DB) FinalizeRun(ctx context.Context, permit *scheduler.Permit, p auth.P
 	operation, cancel := d.operation(ctx)
 	defer cancel()
 	err := permit.Use(operation, func(id scheduler.Identity) error {
-		if binding.DeploymentID != id.DeploymentID || binding.InstanceID != id.InstanceID || binding.Generation != id.Generation {
-			return ErrExecution
-		}
 		tx, err := d.pool.BeginTx(operation, nil)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
-		if _, err := d.queueGuard(operation, tx); err != nil {
-			return err
-		}
-		if err := d.checkInstance(operation, tx, id); err != nil {
-			return err
-		}
-		s, err := d.lockOwnedSession(operation, tx, p, sid)
+		locked, err := d.lockCompletion(operation, tx, id, p, sid, binding, evidence)
 		if err != nil {
 			return err
 		}
-		store := &EventStore{db: d, owner: p, sid: sid, binding: &binding}
-		version, err := store.checkRun(operation, tx, s.head, true)
-		if err != nil {
+		if err := changed(tx.ExecContext(operation, `UPDATE `+d.schema+`.web_runs SET status=$2,reason=$3,finished_at=clock_timestamp(),version=version+1 WHERE id=$1 AND version=$4 AND status=$5`, binding.RunID, locked.terminal, locked.reason, locked.version, locked.current)); err != nil {
 			return err
 		}
-		if version == math.MaxInt64 {
-			return session.ErrCorrupt
-		}
-		var before int64
-		var current string
-		if err := tx.QueryRowContext(operation, `SELECT status,before_seq FROM `+d.schema+`.web_runs WHERE id=$1`, binding.RunID).Scan(&current, &before); err != nil {
-			return err
-		}
-		after := s.head - 2
-		if after < before {
-			after = before
-		}
-		tail, err := d.readEvents(operation, tx, sid, after, s.head, 2)
-		if err != nil {
-			return err
-		}
-		// This also verifies attribution and checked usage over the full run range.
-		if _, err := d.runUsage(operation, tx, p, binding.RunID); err != nil {
-			return err
-		}
-		status, reason, err := platformrun.Completion(current, before, s.head, tail, evidence)
-		if err != nil {
-			return err
-		}
-		if !platformrun.CanTransition(current, status) {
-			return ErrExecution
-		}
-		if err := changed(tx.ExecContext(operation, `UPDATE `+d.schema+`.web_runs SET status=$2,reason=$3,finished_at=clock_timestamp(),version=version+1 WHERE id=$1 AND version=$4 AND status=$5`, binding.RunID, status, reason, version, current)); err != nil {
-			return err
-		}
-		if status == platformrun.Interrupted {
+		if locked.terminal == platformrun.Interrupted {
 			if err := changed(tx.ExecContext(operation, `UPDATE `+d.schema+`.web_sessions SET recovery_required=true WHERE id=$1`, sid)); err != nil {
 				return err
 			}
@@ -92,4 +52,61 @@ func (d *DB) FinalizeRun(ctx context.Context, permit *scheduler.Permit, p auth.P
 		return platformrun.Snapshot{}, err
 	}
 	return d.GetRun(operation, p, binding.RunID)
+}
+
+type lockedCompletion struct {
+	owner                     auth.Principal
+	sessionID                 string
+	binding                   RunBinding
+	version, before, head     int64
+	current, terminal, reason string
+}
+
+// lockCompletion is shared by ordinary completion and the future business
+// transaction. Its evidence is only valid while this transaction holds the
+// queue, owned-session and run locks. Any grant lock must follow those locks.
+func (d *DB) lockCompletion(ctx context.Context, tx *sql.Tx, id scheduler.Identity, p auth.Principal, sid string, binding RunBinding, evidence platformrun.CompletionEvidence) (lockedCompletion, error) {
+	var locked lockedCompletion
+	if binding.DeploymentID != id.DeploymentID || binding.InstanceID != id.InstanceID || binding.Generation != id.Generation {
+		return locked, ErrExecution
+	}
+	if _, err := d.queueGuard(ctx, tx); err != nil {
+		return locked, err
+	}
+	if err := d.checkInstance(ctx, tx, id); err != nil {
+		return locked, err
+	}
+	s, err := d.lockOwnedSession(ctx, tx, p, sid)
+	if err != nil {
+		return locked, err
+	}
+	store := EventStore{db: d, owner: p, sid: sid, binding: &binding}
+	version, err := store.checkRun(ctx, tx, s.head, true)
+	if err != nil {
+		return locked, err
+	}
+	if version == math.MaxInt64 {
+		return locked, session.ErrCorrupt
+	}
+	var before int64
+	var current string
+	if err := tx.QueryRowContext(ctx, `SELECT status,before_seq FROM `+d.schema+`.web_runs WHERE id=$1`, binding.RunID).Scan(&current, &before); err != nil {
+		return locked, err
+	}
+	tail, err := d.readEvents(ctx, tx, sid, max(before, s.head-2), s.head, 2)
+	if err != nil {
+		return locked, err
+	}
+	// This also verifies attribution and checked usage over the full run range.
+	if _, err := d.runUsage(ctx, tx, p, binding.RunID); err != nil {
+		return locked, err
+	}
+	status, reason, err := platformrun.Completion(current, before, s.head, tail, evidence)
+	if err != nil {
+		return locked, err
+	}
+	if !platformrun.CanTransition(current, status) {
+		return locked, ErrExecution
+	}
+	return lockedCompletion{owner: p, sessionID: sid, binding: binding, version: version, before: before, head: s.head, current: current, terminal: status, reason: reason}, nil
 }
