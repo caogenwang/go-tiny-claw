@@ -50,6 +50,54 @@ corpora、workspaces、state 使用分离目录。Web read 放行前额外拒绝
 
 新会话使用原固定快照（或原空工作区来源），不复制原对话、内部日志或运行产生的文件，不自动重提交任务。新会话记录 restart_from_run_id 作为平台审计事实。原会话保持 recovery_required，既有 queued 任务仍可查询/取消，但不继续调度。
 
+### 差旅 Mock：只读业务会话
+
+部署配置 `business_mock:true` 后，`GET /auth/session` 返回 `business_auto:true`。这只开放入口，不授予单据权限。普通聊天与业务会话隔离。所有写请求都沿用身份、Origin、CSRF 和幂等校验。
+
+1. `GET /api/v1/travel/expense-cases` 不接受查询参数，返回 `{"items":[{"selection_ref":"expense.0123456789012345678901234567890123456789012","display_name":"差旅报销单 A"}]}`。示例引用仅示意格式。列表按稳定资源键排序，从当前主体前 64 条允许的授权中筛选可用版本。不缓存，无授权返回空数组；入口关闭或存储不可用返回 503。酒店查询不需要选单。
+2. `POST /api/v1/sessions` 提交 `{"mode":"business_auto"}` 得到轻量会话和 `conversation_id`。对该会话 `POST /api/v1/sessions/{sid}/runs`，提交 `{"mode":"business_auto","prompt":"预审选中的报销单","selection_ref":"expense.0123456789012345678901234567890123456789012"}`。正文最多 2048 UTF-8 字节。不接受单据 ID、身份、材料或规则版本。无法确认响应时，按创建、提交各自的原键重试原正文。
+3. 未选单的明确预审请求返回 `needs_input`，`missing` 为 `["selection_ref"]`。在原分组新建轻量会话，提交新的明确预审请求、选单引用和 `context_version`；草稿已消费或引用与草稿不匹配返回 `409 business_context_stale`。服务端在接收时冻结选单，不从对话推断单据。
+4. `GET /api/v1/runs/{rid}` 读取 `business_result`；父任务 `routed` 时再读取 `data.child_run_id`。`expense_precheck` 的 `data.outcome` 为 `precheck_draft`（已核验金额、审批号及各自引用和从 1 开始的行号）、`needs_materials`（已证实缺件）或 `needs_review`（仅复核原因）。卡片均有 `mock:true`。不返回原始材料，不送审、审批或付款。
+5. 撤权或版本变化后，旧引用不能恢复。`unavailable` 的原因分为 `authorization_changed`、`precheck_failed`、`canceled`；实际失败、中断或取消看任务终态，不当作缺件或无房。刷新只读，不重跑。
+
+**隔离测试数据**：仅在另行授权的测试库，由管理员为指定测试主体准备 `web_business_grants` 记录，列为 `tenant_id`、`user_id`、`capability=expense`、`resource_key`、`allowed=true`、正整数 `grant_version`、`resource_version=mock-materials-v1`、`policy_version=mock-rules-v1`。`EXP-1001`、`EXP-1002`、`EXP-1003` 分别代表完整、缺审批号、金额有歧义。版本变更或撤销、重新授权均须递增 `grant_version`。应用不会自动写入授权，也不以模拟数据作为访问名单。
+
+Web 业务默认使用脚本模型。本机模型仅能通过受信部署配置选择，客户端不能指定模型。切换业务模型后，如旧会话尚未受理请求且模型标识不匹配，首次提交返回 `409 business_context_stale`，请新建业务会话。已受理请求仍可按原幂等键及原始输入重放。配置和分层测试状态见[验收记录](travel-local-model-acceptance.md#web)。
+
+### 酒店 Mock 预订（v8）
+
+`runtime.hotel_booking` 默认关闭，仅可与 `business_mock:true` 一起开启。开启时 `/auth/session` 增加 `hotel_booking:true`。只模拟下单，不接供应商、支付、审批或模型工具。以下路径以 `/api/v1/travel/hotel-bookings/{rid}` 为前缀，`rid` 是成功推荐的酒店子任务 ID。仅限原租户、原用户、原部署，跨主体或不支持的来源统一 404。全部禁止查询参数；POST 要求同源、CSRF、JSON 对象。
+
+| 操作 | 输入与结果 |
+| --- | --- |
+| `GET` 根路径 | 只读。未准备为 `not_prepared`；无私有快照的历史卡片为 `unavailable`。不创建实例，不应用回执。 |
+| `POST /prepare` | `{}`。每个子任务至多一个实例。比对可信私有快照与推荐字段，复核日期、价格和取消条件。返回 `awaiting_confirmation`、`ref`、`offer` 和 `guests`。 |
+| `POST /confirm` | 直接提交上一步 `ref` 对象，只有 `id`、`version`、`snapshot` 三个字段。确认价格、房型、人数、日期与取消条件后，原子保存 `confirmed` 和唯一意图。 |
+| `POST /submit` | 同一 `ref`。复核有效期，先提交 `submission_unknown`，只有该次提交得到明确确认才写独立 Mock 账本。匹配回执后返回 `mock_booked` 和 `number`。 |
+| `POST /reconcile` | 同一 `ref`。只核对既有意图、实例与冻结载荷；无匹配回执保持未知，绝不补发。已发生的交易可在报价过期后核对。 |
+
+自然幂等键是子任务和冻结引用，客户端不需要另传 `Idempotency-Key`。重放返回当前状态，不替换意图。`409 booking_conflict` 表示引用不符、状态不允许、报价失效或缺少准备依据。响应丢失或 503 后先 GET；未知时只允许核对。提交记录成功但尚未发送即中断时可能一直未知，不能据此认定交易未发生。
+
+记录独立于业务证据。源任务退役后仍可按原子任务 ID 查询和对账；新建预订时回收源任务已退役且最后一次状态更新超过 30 天的非未知记录及其回执。未知记录不自动回收。单主体最多 1920 条，每部署最多 2560 条，满额拒绝新准备，不影响已有预订的处理。
+
+### 报销 Mock 提交与对账（v9）
+
+显式迁移到 [009](../internal/platform/storage/migrations/009.sql) 后，只有同时启用 `runtime.business_mock` 和 `runtime.expense_submission` 才开放。后者默认关闭，与酒店开关独立，开启时 `/auth/session` 返回 `expense_submission:true`。仅处理本地合成材料，不调用真实费控、审批、支付或模型写工具。
+
+路径前缀 `/api/v1/travel/expense-submissions/{rid}`，`rid` 为报销预审的**子任务** ID。拒绝查询参数，POST 要求同源、CSRF、严格 JSON。每次读写均校验原部署、租户、用户、资源、授权代次、材料及规则版本。所有写事务持有授权行共享锁直至提交，独立记账和应用回执也分别复核。撤权、重新授权、版本变化或跨主体统一 404；页面再次查询收到拒绝就清除原金额、审批号与操作引用。没有实时撤权推送。
+
+| 操作 | 输入与结果 |
+| --- | --- |
+| `GET` 根路径 | 不接受正文。不创建实例、不发送、不应用回执。未准备为 `not_prepared`；没有私有快照为 `unavailable`。 |
+| `POST /prepare` | `{}`。只接受已核验草稿。按原版本材料和规则重建并比对私有快照和公开投影。返回 `awaiting_confirmation`、`ref`、`display_name`、`amount` 与 `approval`。金额单位为分，币种 CNY；金额和审批号各带证据引用和行号。 |
+| `POST /confirm` | 直接提交 `ref`，仅含 `id`（`ex_` 前缀）、`version` 和 `snapshot`。不接受单据 ID、金额或审批号。确认和唯一意图同事务保存，返回 `confirmed`。 |
+| `POST /submit` | 同一 `ref`。先将 `submission_unknown` 与材料发送指纹原子提交，收到明确提交确认后仅该次请求可以写 Mock 账本。成功应用匹配回执后返回 `mock_submitted` 和 `number`。 |
+| `POST /reconcile` | 同一 `ref`。只核对原意图、实例及冻结载荷。缺少或不匹配的回执保持未知，重启也不补发。 |
+
+不需要另传 `Idempotency-Key`。同一子任务重复操作不会新建意图或重复发送；缺少依据、旧引用、状态不允许或另一预审已占用同一材料版本时返回 `409 submission_conflict`。响应丢失或 503 后先 GET；若未知，只对账。已提交未知但尚未记账时中断，可能永久未知。撤权后即使重新授权也不能操作原实例。
+
+工作流与酒店共用容量和回收规则。源任务退役后，已准备实例可在原授权仍有效时凭原子任务 ID 走 API；工作台不再从已退役历史找回。`web_mock_submission_keys` 仅保存部署、租户、用户、能力、资源键和材料版本的 32 字节指纹，不含原文、规则或授权代次。指纹不随归档、实例回收、规则变更或重新授权释放，当前没有回收期，每个进入未知的不同材料版本占一行。
+
 ## 3. HTTP、错误与幂等
 
 所有 POST 请求体最多 **65536 字节**；有请求体必须是 UTF-8 `application/json`，拒绝压缩 Content-Encoding。先限流、限大小，再严格解码一份 JSON，拒绝重复 JSON 字段、未知字段、尾随 JSON、重复查询参数、非 UTF-8、非法 ID 和游标。prompt 最多 16384 个 Unicode 字符，至少包含一个非 Unicode 空白字符；不裁切原正文来改变幂等指纹。空取消体或 `{}` 均可。
@@ -82,7 +130,11 @@ corpora、workspaces、state 使用分离目录。Web read 放行前额外拒绝
 
 所有源 seq、run version 通过 **十进制 int64 字符串**传递（最大 9223372036854775807），前端按 BigInt/十进制比较，不按字典序或 JavaScript Number 比较。拒绝负数、前导零、溢出和伪造范围；数字不是身份授权。
 
-历史 after_seq 默认 `"0"`，排他读取。limit 默认 100、最大 500，限制**扫描的原始事件数**。响应 items 是允许展示的子集；next_seq 是已安全扫描到的位置，high_water_seq 是该次读取持久高水位；`has_more = next_seq < high_water_seq`。公开序号可跳号。所有事件被过滤时仍推进 next_seq；不能以 items 为空停止读取。里程碑 A 不裁剪持久历史；超高水位游标是 400 cursor_out_of_range，不是静默回退。
+历史 after_seq 默认 `"0"`，排他读取。limit 默认 100、最大 500，限制**扫描的原始事件数**。响应 items 是允许展示的子集；next_seq 是已安全扫描到的位置，high_water_seq 是该次读取持久高水位；`has_more = next_seq < high_water_seq`。公开序号可跳号。所有事件被过滤时仍推进 next_seq；不能以 items 为空停止读取。普通聊天不裁剪持久历史；超高水位游标是 400 cursor_out_of_range，不是静默回退。
+
+**业务归档（v7，默认关闭）。** 归属校验优先，非本人返回 404。已归档业务会话的 `/events` 和 `/stream` 握手对合法游标（包括 0、旧检查点及原 head）返回 `410 evidence_expired`，超过原 head 仍为 `400 cursor_out_of_range`。已建立的流发送一次无 id 的 `stream_error`（`error.code=evidence_expired`）后关闭。EventSource 握手失败时通过历史 GET 判别。过期后停止重连、移除正文与预览，重新查询任务和授权卡片，不沿用旧补问版本。
+
+历史过期不改变任务版本、区间或记录用量。已受理的相同请求在资源可见时仍可幂等重放；归档空会话不再接受首次提交。整轮退役后详情返回 404，旧创建键在去重期内同指纹返回 404、不同指纹返回 409。私有准备依据不属于公开 API。
 
 ### SSE 帧
 
@@ -162,7 +214,7 @@ Run 返回 nil error **不足以成功**；不能用上一段 session/end 解释
 
 ## 8. 本步验证与后续交付
 
-静态测试使用 Go 标准库，检查 JSON 解析、引用、9 个 operation 的基本结构、认证/CSRF/幂等声明、Schema 案例、int64 字符串、枚举与终态原因映射、两个 run 的声明式用量例子、SSE frame 定义和公开字段白名单。它实现的是当前契约使用到的 Schema 子集，**不替代标准 OpenAPI 3.1 元 Schema 校验，也不测试 HTTP/投影/调度实现**。
+静态测试使用 Go 标准库，检查 JSON 解析、引用、23 个 operation 的基本结构、认证/CSRF/幂等声明、Schema 案例、int64 字符串、枚举与终态原因映射、两个 run 的声明式用量例子、SSE frame 定义和公开字段白名单。它实现的是当前契约使用到的 Schema 子集，**不替代标准 OpenAPI 3.1 元 Schema 校验，也不测试 HTTP/投影/调度实现**。
 
 后续 HTTP 验收案例包括 ownership、目录拒绝、内字段过滤、幂等竞争、恢复阻断与重开失败，保存在案例文件。步骤 3/5/6 必须将其变为真实实现测试，不能把本步 Schema 通过当作隔离或恢复通过。
 

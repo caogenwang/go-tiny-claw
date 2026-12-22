@@ -1,6 +1,6 @@
 # Web 差旅助手：酒店推荐、报销预审与 Mock 确认方案
 
-**状态：已按[第一轮](web-travel-intent-development-plan-review.md)、[第二轮](web-travel-intent-development-plan-review-2.md)与[第三轮评审](web-travel-intent-development-plan-review-3.md)修订，尚未实现。** [Web 业务适配器计划](web-business-adapter-development-plan.md)是通用契约、阶段 **0–4**、接入边界与验收清单的唯一来源；本文只定义酒店和报销的行为与业务用例。首版用合成数据，不接真实供应商、费控、审批或支付。
+**进度：酒店预订和报销提交均通过 Mock 联合验收。** [本机模型验收](travel-local-model-acceptance.md)记录 CLI 复测 7/7、SDK 兼容性诊断 6/6、Web 受控 Qwen 原始补全 14/14。原始补全在本地限制完整提示，Chat Completions 仍未满足服务端输入硬上限要求。阶段划分和验收清单见 [Web 业务适配器计划](web-business-adapter-development-plan.md)。不接真实供应商、费控、审批或支付。
 
 ## 1. 用户流程
 
@@ -32,7 +32,7 @@
 
 ## 3. 复用通用契约与页面
 
-请求、父子 Run、终态、额度及结果持久化遵循[通用方案](web-business-adapter-development-plan.md)，不引入第二套差旅契约。首次 `POST /api/v1/sessions` 传 `{"mode":"business_auto"}`；从创建响应记住会话 ID 和服务端生成的 `conversation_id`，再向 `/api/v1/sessions/{sid}/runs` 提交。示例省略认证、CSRF、幂等头和既有 Run 字段；均为设计示例，接口尚未实现。
+请求、父子 Run、终态、额度及结果持久化遵循[通用方案](web-business-adapter-development-plan.md)。首次 `POST /api/v1/sessions` 传 `{"mode":"business_auto"}`；从创建响应记住会话 ID 和服务端生成的 `conversation_id`，再向 `/api/v1/sessions/{sid}/runs` 提交。以下示例简写了标识符，省略认证、CSRF、幂等头和既有 Run 字段；完整格式见 [OpenAPI](web-openapi.json)。
 
 ```json
 {"prompt":"下周二到周四在北京国贸，每晚 600 以内","mode":"business_auto"}
@@ -46,11 +46,11 @@
 
 派生 Run 使用按能力版本固定的服务端中性提示，不复制用户原文，也不在公开回放中显示为用户消息。子模型仍可能从本轮 Session 看到真实用户发言，但酒店查询和报销范围只取宿主绑定。路由真实用户发言照常显示；服务端屏蔽路由和业务 assistant 正文、流式预览和相关附件旁路。执行器在事务外只按本 Run 的已提交区间预计算，只有通用终态事务确认 `Succeeded` 且绑定和授权仍有效时才发布结果或派生。`Succeeded` 但没有可发布内容时，页面使用通用 `unavailable` 的 `data.reason`：核验未完成（`precheck_failed`）、权限或版本变化（`authorization_changed`）、取消先于发布（`canceled`），均不生成酒店/报销卡片或派生任务，也不自动重试。不要把它渲染成无房或缺件；实际失败、中断或取消仍用既有运行状态。
 
-阶段 1 仍需只读接入迁移；阶段 0–3 保留数据库原始事件，授权复核只读原 Run 区间，用量不切换到快照。证据 TTL、归档及清理后的历史读取延至阶段 3 后、阶段 4 前，按通用方案统一评审与验收。
+只读接入由 v6 引入。v7 支持可选归档，默认保留原始事件；启用归档后的授权、用量快照和历史读取规则见[证据生命周期评审](web-business-evidence-lifecycle-review.md)。
 
 ## 4. 阶段 4：独立的浏览器确认和 Mock 提交
 
-只读验收及阶段 3 后的证据生命周期评审、验收通过后再开始。复用 `hotel.Booking`、`expense.Submission` 的纯状态规则和 CLI 已验证的提交语义，不复用 OS UID 文件存储。Web 业务表按服务端认证的租户和用户隔离。
+酒店复用 `hotel.Booking`，报销复用 `expense.Submission`，均通过[隔离专项](web-business-evidence-lifecycle-review.md)。需开启 `runtime.business_mock`，并分别启用默认关闭的 `runtime.hotel_booking` 或 `runtime.expense_submission`。Web 业务表按部署及服务端认证的租户、用户隔离，不复用 OS UID 文件存储。报销冻结金额与审批证据，每次复核原授权；重复预审同一材料版本不产生新的发送资格。详见[操作契约](web-api-contract.md#报销-mock-提交与对账v9)。
 
 - **准备与确认：** 只从已通过核验的卡片准备快照；重查归属、报价有效期或材料版本。用户看到冻结载荷后显式确认，携带业务实例、版本、快照标识；确认与唯一提交意图同事务落盘。旧快照不推进；重复请求不建新意图。
 - **提交与对账：** 独立 `submit` 先保存 `submission_unknown` 再授予一次发送资格。只有匹配原意图及冻结载荷的回执才能标记 `mock_booked` / `mock_submitted`。丢响应后查询状态，显式对账只查原意图，缺回执或不匹配时不补发。改变状态的操作使用独立 `POST` 和 CSRF 校验，`GET` 不推进状态。
@@ -63,7 +63,7 @@
 | 0 | 先通过通用容量、独立 trace 及重启门槛，再以酒店和双工具报销验证工具准入。同一页面分组的后续请求不读上轮私有材料；生成提示不显示为用户消息。无产物分配器时也按领取区间取证，终态失败不产出卡片或派生。不启用未验证的业务模式。 |
 | 1 | 验证只读迁移及回退后，验收酒店的完整需求、缺项补问、旧补问、歧义日期、空对象查询、错查询回执、过期与部分空结果；原 CLI 行为不变。 |
 | 2 | 用同库授权覆盖选单、撤权和材料/规则错版本；已撤权不再读取材料，预计算后撤权不发布卡片。核验超时不冒充缺件；按通用清单用第三个仅测试的适配器验证低耦合。 |
-| 3 | 独立测试 Web 与测试库，验证双业务卡片和三种 `unavailable` 提示的刷新恢复、跨用户、取消及幂等；有明确授权才用本机模型测分类、工具调用和最终核验。历史 CLI 的 LM Studio 0/7 不能算 Web 结果。 |
+| 3 | 独立测试 Web 与测试库，验证双业务卡片和三种 `unavailable` 提示的刷新恢复、跨用户、取消及幂等；有明确授权且核实对应后端的输入上界和服务端输出限制后，用 Web 受控调用组测分类、工具调用和最终核验。CLI 和 SDK 兼容性诊断均不替代该验收。 |
 | 4 | 两条业务均覆盖显式确认、旧版本、并发提交、丢响应对账及未知不重发；页面明确区分 Mock 和真实操作。 |
 
 本文不授权执行数据库迁移、重启现有服务、调用外部/付费模型或提交推送。

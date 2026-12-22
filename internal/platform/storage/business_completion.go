@@ -32,15 +32,7 @@ func (c lockedCompletion) checkBusinessEvidence(ref businessEvidenceRef) error {
 // be resolved with authorization. Later grants cannot revive that selection.
 type businessSelection struct {
 	requested bool
-	grant     *businessGrantBinding
-}
-
-type businessGrantBinding struct {
-	capability      string
-	resourceKey     string
-	grantVersion    int64
-	resourceVersion string
-	policyVersion   string
+	grant     *BusinessGrant
 }
 
 var (
@@ -48,9 +40,9 @@ var (
 	businessGrantPart = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 )
 
-func (b businessGrantBinding) valid() bool {
-	return b.grantVersion > 0 && businessNamespace.MatchString(b.capability) && businessGrantPart.MatchString(b.resourceKey) &&
-		businessGrantPart.MatchString(b.resourceVersion) && businessGrantPart.MatchString(b.policyVersion)
+func (b BusinessGrant) valid() bool {
+	return b.GrantVersion > 0 && businessNamespace.MatchString(b.Capability) && businessGrantPart.MatchString(b.ResourceKey) &&
+		businessGrantPart.MatchString(b.ResourceVersion) && businessGrantPart.MatchString(b.PolicyVersion)
 }
 
 type businessGrantState struct {
@@ -60,8 +52,8 @@ type businessGrantState struct {
 	policyVersion   string
 }
 
-func (b businessGrantBinding) compare(current businessGrantState) platformrun.BusinessAuthorization {
-	if !current.allowed || current.grantVersion != b.grantVersion || current.resourceVersion != b.resourceVersion || current.policyVersion != b.policyVersion {
+func (b BusinessGrant) compare(current businessGrantState) platformrun.BusinessAuthorization {
+	if !current.allowed || current.grantVersion != b.GrantVersion || current.resourceVersion != b.ResourceVersion || current.policyVersion != b.PolicyVersion {
 		return platformrun.BusinessAuthorizationChanged
 	}
 	return platformrun.BusinessAuthorizationCurrent
@@ -82,7 +74,7 @@ func (d *DB) lockBusinessAuthorization(ctx context.Context, tx *sql.Tx, c locked
 	var current businessGrantState
 	err := tx.QueryRowContext(ctx, `SELECT allowed,grant_version,resource_version,policy_version
 		FROM `+d.schema+`.web_business_grants WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND resource_key=$4 FOR UPDATE`,
-		c.owner.TenantID, c.owner.UserID, b.capability, b.resourceKey).
+		c.owner.TenantID, c.owner.UserID, b.Capability, b.ResourceKey).
 		Scan(&current.allowed, &current.grantVersion, &current.resourceVersion, &current.policyVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return platformrun.BusinessAuthorizationChanged, nil

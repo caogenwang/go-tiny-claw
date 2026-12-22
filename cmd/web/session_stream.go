@@ -68,6 +68,8 @@ func streamFailure(err error) (int, string, string) {
 		return 401, "unauthenticated", "请先登录"
 	case errors.Is(err, workspace.ErrNotFound):
 		return 404, "not_found", "资源不存在或不可访问"
+	case errors.Is(err, replay.ErrEvidenceExpired):
+		return 410, "evidence_expired", "本轮原始记录已过期"
 	case errors.Is(err, replay.ErrCursorAhead):
 		return 400, "cursor_out_of_range", "事件游标超过当前会话高水位"
 	case errors.Is(err, session.ErrCorrupt), errors.Is(err, workspace.ErrReconcile):
@@ -112,6 +114,14 @@ func (p *webPlatform) serveSessionStream(w http.ResponseWriter, r *http.Request,
 		cursor = seq
 	}
 	after, _ := strconv.ParseInt(cursor, 10, 64) // both syntaxes already validated
+	if source.ArchivedHead != 0 {
+		if after > source.ArchivedHead {
+			streamHTTPError(w, replay.ErrCursorAhead)
+		} else {
+			streamHTTPError(w, replay.ErrEvidenceExpired)
+		}
+		return
+	}
 	sub, err := p.streams.hub.Subscribe(id.Principal, sid, after)
 	if err != nil {
 		streamHTTPError(w, err)
@@ -131,6 +141,16 @@ func (p *webPlatform) serveSessionStream(w http.ResponseWriter, r *http.Request,
 		now := time.Now()
 		if err != nil || current.Principal != id.Principal || current.CSRFToken != id.CSRFToken || !now.Before(id.ExpiresAt) || !now.Before(current.ExpiresAt) {
 			return auth.ErrUnauthenticated
+		}
+		// An old cached batch cannot outlive the business evidence it projects.
+		if source.Business {
+			live, err := p.history.source(ctx, id.Principal, sid)
+			if err != nil {
+				return err
+			}
+			if live.ArchivedHead != 0 {
+				return replay.ErrEvidenceExpired
+			}
 		}
 		return p.history.grant(id.Principal, source)
 	}

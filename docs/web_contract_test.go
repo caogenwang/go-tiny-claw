@@ -125,7 +125,7 @@ func TestWebOpenAPIStructure(t *testing.T) {
 		t.Fatal("all operations must inherit verified session authentication")
 	}
 	operations := contractOperations(t, root)
-	want := []string{"cancelRun", "createSession", "deleteEmptySession", "downloadRunOutput", "getAuthSession", "getRun", "listCorpora", "listEvents", "listRuns", "listSessions", "streamSession", "submitRun"}
+	want := []string{"cancelRun", "confirmExpenseSubmission", "confirmHotelBooking", "createSession", "deleteEmptySession", "downloadRunOutput", "getAuthSession", "getExpenseSubmission", "getHotelBooking", "getRun", "listCorpora", "listEvents", "listExpenseCases", "listRuns", "listSessions", "prepareExpenseSubmission", "prepareHotelBooking", "reconcileExpenseSubmission", "reconcileHotelBooking", "streamSession", "submitExpenseSubmission", "submitHotelBooking", "submitRun"}
 	var got []string
 	for id, operation := range operations {
 		got = append(got, id)
@@ -142,7 +142,8 @@ func TestWebOpenAPIStructure(t *testing.T) {
 		if _, overrides := operation["security"]; overrides {
 			t.Errorf("%s must not override global authentication", id)
 		}
-		if id == "createSession" || id == "submitRun" || id == "cancelRun" || id == "deleteEmptySession" {
+		mockWrite := (strings.HasSuffix(id, "HotelBooking") || strings.HasSuffix(id, "ExpenseSubmission")) && !strings.HasPrefix(id, "get")
+		if id == "createSession" || id == "submitRun" || id == "cancelRun" || id == "deleteEmptySession" || mockWrite {
 			parameters := contractArray(t, operation["parameters"])
 			if !hasContractParameter(t, root, parameters, "X-CSRF-Token") {
 				t.Errorf("%s missing required CSRF", id)
@@ -440,14 +441,17 @@ func contractBounds(schema map[string]any, value float64, minimum, maximum strin
 func TestWebContractPublicFieldsAndStates(t *testing.T) {
 	root := loadContractJSON(t, "web-openapi.json")
 	fields := map[string][]string{
-		"Session":        {"conversation_id", "corpus", "created_at", "id", "mode", "recovery_required", "restart_from_run_id"},
-		"AuthSession":    {"business_auto", "csrf_token"},
-		"BusinessResult": {"capability", "capability_version", "data", "kind", "schema_version"},
-		"Run":            {"created_at", "event_range", "finished_at", "id", "reason", "recorded_usage", "session_id", "started_at", "status", "version"},
-		"ToolCall":       {"call_id", "name", "status"},
-		"ToolResultData": {"call_id", "error_kind", "name", "status"},
-		"PublicEvent":    {"data", "run_id", "seq", "ts", "type"},
-		"Checkpoint":     {"next_seq"},
+		"Session":         {"conversation_id", "corpus", "created_at", "id", "mode", "recovery_required", "restart_from_run_id"},
+		"AuthSession":     {"business_auto", "csrf_token", "expense_submission", "hotel_booking"},
+		"SubmissionRef":   {"id", "snapshot", "version"},
+		"BusinessResult":  {"capability", "capability_version", "data", "kind", "schema_version"},
+		"ExpenseCase":     {"display_name", "selection_ref"},
+		"ExpenseEvidence": {"line", "ref"},
+		"Run":             {"created_at", "event_range", "finished_at", "id", "reason", "recorded_usage", "session_id", "started_at", "status", "version"},
+		"ToolCall":        {"call_id", "name", "status"},
+		"ToolResultData":  {"call_id", "error_kind", "name", "status"},
+		"PublicEvent":     {"data", "run_id", "seq", "ts", "type"},
+		"Checkpoint":      {"next_seq"},
 	}
 	for name, want := range fields {
 		schema, err := resolveContractRef(root, "#/components/schemas/"+name)
@@ -538,7 +542,7 @@ func TestWebContractHTTPAcceptanceInputs(t *testing.T) {
 		}
 	}
 	// This verifies fixture consistency only; it does not send HTTP requests.
-	for _, required := range []string{"cross_user_history", "private_artifact_denial", "download_owned_output", "download_expired", "download_revoked", "download_changed_snapshot", "download_quota", "raw_metadata_filtered", "recovery_blocks_new_key", "restart_missing_snapshot", "end_event_waits_for_finalization"} {
+	for _, required := range []string{"submission_revoked", "submission_legacy", "submission_amount", "submission_duplicate", "submission_unknown", "booking_legacy", "booking_stale", "booking_unknown", "booking_no_receipt", "booking_owner", "cross_user_history", "archived_history", "archived_stream", "private_artifact_denial", "download_owned_output", "download_expired", "download_revoked", "download_changed_snapshot", "download_quota", "raw_metadata_filtered", "recovery_blocks_new_key", "restart_missing_snapshot", "end_event_waits_for_finalization"} {
 		if !seen[required] {
 			t.Errorf("missing required acceptance case %s", required)
 		}

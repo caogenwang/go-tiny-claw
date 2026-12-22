@@ -333,6 +333,83 @@ func TestWorkerDeadlineStopsAdmissionButJoinsUnconfirmedClaim(t *testing.T) {
 	}
 }
 
+func TestQueueTransitionShutdownDuringCommit(t *testing.T) {
+	for _, commitErr := range []error{nil, errors.New("unconfirmed fixture commit")} {
+		ctx, cancel := context.WithCancel(context.Background())
+		// No pump, model, database or process: cancel synchronously inside the transaction.
+		w := &Worker{ctx: ctx, cancel: cancel, done: make(chan struct{}), config: workerConfigFixture(),
+			executor: &Executor{done: make(chan struct{})}}
+		err := w.queueTransition(ErrClaimUnconfirmed, func(op context.Context) error {
+			cancel()
+			if _, bounded := op.Deadline(); !bounded {
+				t.Error("unbounded queue operation")
+			}
+			if op.Err() != nil {
+				t.Error("shutdown canceled an in-flight transaction")
+			}
+			return commitErr
+		})
+		cancel()
+		if err != commitErr || errors.Is(w.stopErr, ErrClaimUnconfirmed) != (commitErr != nil) {
+			t.Fatalf("commit=%v transition=%v stop=%v", commitErr, err, w.stopErr)
+		}
+		if err := w.queueTransition(ErrClaimUnconfirmed, func(context.Context) error {
+			t.Fatal("started another transaction after shutdown")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWorkerShutdownJoinsStartedClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"confirmed", nil},
+		{"unconfirmed", errors.New("claim commit failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &backendFixture{}
+			e, r, _ := executorFixture(t, backend, nil)
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			q := &queueFixture{attempt: func(ctx context.Context, _ storage.ExecutionLimits) (*storage.ClaimedRun, error) {
+				close(entered)
+				<-release
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return &r.claim, tc.err
+			}}
+			w, err := NewWorker(t.Context(), e, q, workerConfigFixture())
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFixture(t, entered)
+			closing := make(chan error, 1)
+			go func() { closing <- w.Close() }()
+			waitFixture(t, w.Done())
+			w.Notify()
+			select {
+			case err := <-closing:
+				t.Fatal("close returned before claim", err)
+			default:
+			}
+			unblock()
+			err = workerErrorFixture(t, closing)
+			if !errors.Is(err, tc.err) || errors.Is(err, ErrClaimUnconfirmed) != (tc.err != nil) || errors.Is(err, ErrStopService) != (tc.err != nil) {
+				t.Fatalf("commit=%v close=%v", tc.err, err)
+			}
+			if q.calls.Load() != 1 || r.opens.Load() != 0 || backend.calls.Load() != 0 || r.finals.Load() != 0 {
+				t.Fatal("shutdown retried, executed or finalized a claim")
+			}
+		})
+	}
+}
+
 func TestWorkerServiceContextCancellationDoesNotMeanUserCancel(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once

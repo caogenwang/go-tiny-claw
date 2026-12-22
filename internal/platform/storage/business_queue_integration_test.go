@@ -10,8 +10,113 @@ import (
 	"testing"
 
 	"github.com/caogenwang/go-tiny-claw/internal/platform/run"
+	"github.com/caogenwang/go-tiny-claw/internal/platform/scheduler"
+	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 )
+
+func TestPostgresBusinessSelectionRegrant(t *testing.T) {
+	ctx := t.Context()
+	d := postgresFixture(t)
+	permit, root := startedFixture(t, d)
+	g := BusinessGrant{Capability: "receipt", ResourceKey: "case.1", GrantVersion: 1, ResourceVersion: "v1", PolicyVersion: "p1"}
+	if _, err := d.pool.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_business_grants
+ (tenant_id,user_id,capability,resource_key,allowed,grant_version,resource_version,policy_version)
+ VALUES ($1,$2,$3,$4,true,$5,$6,$7)`, pgOwner.TenantID, pgOwner.UserID, g.Capability, g.ResourceKey, g.GrantVersion, g.ResourceVersion, g.PolicyVersion); err != nil {
+		t.Fatal(err)
+	}
+	other := pgOwner
+	other.UserID = "fixture_other"
+	if list, err := d.ListBusinessGrants(ctx, other, g.Capability); err != nil || len(list) != 0 {
+		t.Fatal("cross-user list", err)
+	}
+	list, err := d.ListBusinessGrants(ctx, pgOwner, g.Capability)
+	if err != nil || len(list) != 1 || list[0] != g {
+		t.Fatal("missing grant", err)
+	}
+	key := strings.Repeat("k", 16)
+	s, err := d.CreateBusinessSession(ctx, permit, pgOwner, key, "", root, "fixture-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept := func(ref string) (AcceptedRun, error) {
+		return d.AcceptBusinessRun(ctx, permit, pgOwner, s.ID, key, "fixture", ref, "", "fixture-model", QueueLimits{1, 1, 1, 1})
+	}
+	ref := g.Reference(pgOwner)
+	if _, err := d.AcceptBusinessRun(ctx, permit, pgOwner, s.ID, key, "fixture", ref, "", "different-model", QueueLimits{1, 1, 1, 1}); !errors.Is(err, ErrBusinessContext) {
+		t.Fatal("unused session changed model", err)
+	}
+	a, err := accept(ref)
+	if err != nil || a.Replayed {
+		t.Fatal("not accepted", err)
+	}
+	for _, allowed := range []bool{false, true} {
+		if err := changed(d.pool.ExecContext(ctx, `UPDATE `+d.schema+`.web_business_grants SET allowed=$1,grant_version=grant_version+1 WHERE tenant_id=$2 AND user_id=$3 AND capability=$4 AND resource_key=$5`, allowed, pgOwner.TenantID, pgOwner.UserID, g.Capability, g.ResourceKey)); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := d.BusinessGrantCurrent(ctx, pgOwner, g); err != nil || ok {
+			t.Fatal("old grant revived", err)
+		}
+		if replay, err := accept(ref); err != nil || !replay.Replayed || replay.RunID != a.RunID || !bytes.Equal(replay.Response, a.Response) {
+			t.Fatal("replay changed", err)
+		}
+	}
+	list, err = d.ListBusinessGrants(ctx, pgOwner, g.Capability)
+	if err != nil || len(list) != 1 || list[0].Reference(pgOwner) == ref {
+		t.Fatal("regrant did not rotate reference", err)
+	}
+	if _, err := accept(list[0].Reference(pgOwner)); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatal("changed request replayed", err)
+	}
+	claim, err := d.ClaimNextWithBusiness(ctx, permit, ExecutionLimits{1, 1})
+	if err != nil || claim == nil || claim.Business == nil || claim.Business.Authorized || claim.Business.Grant != g || !claim.Business.SelectionRequested {
+		t.Fatal("frozen grant not preserved", err)
+	}
+}
+
+func TestPostgresBusinessRestartRequiresReconciliation(t *testing.T) {
+	ctx := t.Context()
+	d := postgresFixture(t)
+	permit, root := startedFixture(t, d)
+	const key, model = "fixture-restart-key", "fixture-model"
+	s, err := d.CreateBusinessSession(ctx, permit, pgOwner, key, "", root, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := d.AcceptBusinessRun(ctx, permit, pgOwner, s.ID, key, "fixture", "", "", model, fixtureQueueLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.BusinessStartup(ctx, permit, root, model, true); err != nil {
+		t.Fatal("queued work should be resumable", err)
+	}
+	c, err := d.ClaimNextWithBusiness(ctx, permit, ExecutionLimits{1, 1})
+	if err != nil || c == nil || c.Business == nil || c.Binding.RunID != a.RunID {
+		t.Fatal("missing claimed business run", err)
+	}
+	// Simulate losing the instance before the executor confirms cleanup.
+	if err := permit.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := scheduler.Acquire(root, "fixture-deployment", "fixture-machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := d.StartInstance(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.BusinessStartup(ctx, next, root, model, true); !errors.Is(err, workspace.ErrReconcile) {
+		t.Fatal("startup must refuse unresolved allocations", err)
+	}
+	var retained bool
+	err = d.pool.QueryRowContext(ctx, `SELECT r.status='interrupted' AND r.reason='executor_lost' AND s.recovery_required
+		FROM `+d.schema+`.web_business_allocations a JOIN `+d.schema+`.web_runs r ON r.id=a.run_id
+		JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE a.id=$1 AND r.id=$2`, c.Business.AllocationID, a.RunID).Scan(&retained)
+	if err != nil || !retained {
+		t.Fatal("missing interruption or retained allocation", err)
+	}
+}
 
 func TestPostgresBusinessQueueExpiry(t *testing.T) {
 	for _, mode := range []string{"disabled intake", "claim", "cancel first"} {
@@ -26,7 +131,7 @@ func TestPostgresBusinessQueueExpiry(t *testing.T) {
 				t.Fatal(err)
 			}
 			accept := func() (AcceptedRun, error) {
-				return d.AcceptBusinessRun(ctx, permit, pgOwner, s.ID, key, "fixture", "", "", limits)
+				return d.AcceptBusinessRun(ctx, permit, pgOwner, s.ID, key, "fixture", "", "", "fixture-model", limits)
 			}
 			a, err := accept()
 			if err != nil {
@@ -92,6 +197,31 @@ func TestPostgresBusinessQueueExpiry(t *testing.T) {
 			}
 			if replay, err := accept(); err != nil || !replay.Replayed || !bytes.Equal(replay.Response, a.Response) {
 				t.Fatal("original queued acceptance lost", err)
+			}
+			// Age the full timeline together: a queue timeout cannot predate its deadline.
+			if err := changed(d.pool.ExecContext(ctx, `WITH b AS (
+			 UPDATE `+d.schema+`.web_business_budgets SET accepted_at=accepted_at-interval '25 hours',deadline=deadline-interval '25 hours' WHERE session_id=$1 RETURNING deadline)
+			 UPDATE `+d.schema+`.web_runs SET created_at=created_at-interval '25 hours',finished_at=finished_at-interval '25 hours',business_deadline=b.deadline FROM b WHERE id=$2`, s.ID, a.RunID)); err != nil {
+				t.Fatal(err)
+			}
+			want, err := d.GetRun(ctx, pgOwner, a.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id, err := d.ArchiveBusiness(ctx, permit); err != nil || id != s.ID {
+				t.Fatal("unclaimed archival", err)
+			}
+			if got, err := d.GetRun(ctx, pgOwner, a.RunID); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal("archived unclaimed result changed", err)
+			}
+			if err := changed(d.pool.ExecContext(ctx, `UPDATE `+d.schema+`.web_business_usage SET run_version=run_version+1 WHERE run_id=$1`, a.RunID)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := d.ListRuns(ctx, pgOwner, s.ID, nil, 10); !errors.Is(err, session.ErrCorrupt) {
+				t.Fatal("list ignored invalid frozen usage", err)
+			}
+			if _, err := d.RunWindow(ctx, pgOwner, s.ID, nil); !errors.Is(err, session.ErrCorrupt) {
+				t.Fatal("window ignored invalid frozen usage", err)
 			}
 			if err := chat(); err != nil {
 				t.Fatal("terminal task did not release shared capacity", err)

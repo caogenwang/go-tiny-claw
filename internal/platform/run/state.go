@@ -139,14 +139,18 @@ func (s Snapshot) Validate() error {
 			return bad
 		}
 	}
-	u := s.RecordedUsage
+	return s.RecordedUsage.Validate(r.StartSeq != nil)
+}
+
+func (u RecordedUsage) Validate(hasEvents bool) error {
+	bad := errors.New("invalid recorded usage")
 	switch u.Completeness {
 	case "unknown":
 		if u.PromptTokens != nil || u.CompletionTokens != nil {
 			return bad
 		}
 	case "partial":
-		if r.StartSeq == nil {
+		if !hasEvents {
 			return bad
 		}
 		if u.PromptTokens == nil || u.CompletionTokens == nil || *u.PromptTokens < 0 || *u.CompletionTokens < 0 || *u.PromptTokens > maxPublicTokens || *u.CompletionTokens > maxPublicTokens {

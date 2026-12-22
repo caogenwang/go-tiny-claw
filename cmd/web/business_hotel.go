@@ -21,6 +21,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/platform/storage"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
 	"github.com/caogenwang/go-tiny-claw/internal/session"
+	"github.com/caogenwang/go-tiny-claw/internal/travel/expense"
 	"github.com/caogenwang/go-tiny-claw/internal/travel/hotel"
 	travelrun "github.com/caogenwang/go-tiny-claw/internal/travel/run"
 )
@@ -38,8 +39,29 @@ func newWebHotelBusiness() (*executor.BusinessConfig, error) {
 }
 
 func webHotelBusinessWithClock(clock func() time.Time) (*executor.BusinessConfig, error) {
+	return webTravelBusiness(clock, nil)
+}
+
+func webTravelBusiness(clock func() time.Time, grants grantReader) (*executor.BusinessConfig, error) {
+	return (&webRuntimeConfig{BusinessMock: true}).travelBusiness(clock, grants)
+}
+
+func (c *webRuntimeConfig) travelBusiness(clock func() time.Time, grants grantReader) (*executor.BusinessConfig, error) {
+	spec, err := c.businessModelSpec()
+	if err != nil {
+		return nil, err
+	}
+	return travelBusinessWithSpec(clock, grants, spec, c.BusinessLocalModel != nil)
+}
+
+func travelBusinessWithSpec(clock func() time.Time, grants grantReader, spec modelcall.Spec, checkHotelInput bool) (*executor.BusinessConfig, error) {
+	return travelBusinessWithAdapters(clock, grants, spec, checkHotelInput)
+}
+
+func travelBusinessWithAdapters(clock func() time.Time, grants grantReader, spec modelcall.Spec, checkHotelInput bool, extra ...webBusinessAdapter) (*executor.BusinessConfig, error) {
+	extra = slices.Clone(extra)
 	now := func() time.Time { return clock().In(webHotelZone) }
-	registry, err := executor.NewBusinessRegistry([]executor.BusinessRegistration{{
+	entries := []executor.BusinessRegistration{{
 		Capability: executor.Capability{Name: webHotelCapability, Version: webHotelVersion},
 		ToolNames:  []string{hotel.SearchTool},
 		Factory: func(ctx context.Context, _ auth.Principal, binding json.RawMessage) (business.Business, error) {
@@ -53,24 +75,36 @@ func webHotelBusinessWithClock(clock func() time.Time) (*executor.BusinessConfig
 			// There is no external data source or resource selection at this version.
 			return hotel.BoundBusiness(webHotelMockSource{now}, now, q)
 		},
-	}})
+	}, expenseRegistration(grants)}
+	for _, adapter := range extra {
+		if adapter.route == nil || adapter.project == nil || adapter.registration.RequiresSelection {
+			return nil, executor.ErrConfig
+		}
+		entries = append(entries, adapter.registration)
+	}
+	registry, err := executor.NewBusinessRegistry(entries)
 	if err != nil {
 		return nil, err
 	}
 	return &executor.BusinessConfig{
 		Registry: registry,
-		Main:     modelcall.Spec{Backend: webHotelMockBackend{}, OutputLimit: 1024, Timeout: time.Second},
+		Main:     spec,
 		RoutePrompt: business.PromptLayers{
 			Role: "你是差旅意图提取器，只分类和提取条件。没有工具，也没有下单或支付权限。",
 			Playbook: `仅当用户需要查询、推荐酒店，且没有混合其他业务、确认预订或其他写操作时，返回 {"kind":"hotel","input":{}} 并在 input 中填充明确提供的条件。只是补充条件、未表明业务类型时，用 kind="hotel_followup"；宿主只在已有受信酒店草稿时接受。笼统的「帮我订北京的酒店」只视为寻找酒店；「就订这个」或明确要求写操作时不路由。
-字段仅限 city、area、check_in、check_out、guests、nightly_budget、free_cancel。日期原样保留单个日期表达（YYYY-MM-DD、今天、今晚、明天、后天、本周或下周带星期），不计算具体日期。人数用整数；每晚人民币预算用金额字符串（如 "600 元"），不换算成分。free_cancel 用布尔值，仅在用户明确提出时填写。未提供的字段省略，不从历史或常识补全，不添加其他字段。
+字段仅限 city、area、check_in、check_out、guests、nightly_budget、free_cancel。city 只填城市名，area 只填商圈名，去掉「酒店」「附近」等后缀，例如「上海静安寺酒店」拆为 city="上海"、area="静安寺"。nightly_budget 只填以元为单位的数字字符串，不含单位，不换算成分。
+日期原样保留单个日期表达（YYYY-MM-DD、今天、今晚、明天、后天、本周或下周带星期），不计算具体日期。人数用整数；free_cancel 用布尔值，仅在用户明确提出时填写。未提供的字段省略，不从历史或常识补全，不添加其他字段。
+仅当用户明确要求只读预审报销单时返回 {"kind":"expense"}，不得提取或推测单据编号。
 未知、混合、歧义无法提取、确认或执行写操作时返回 {"kind":"none"}。只输出一个 JSON 对象。`,
 		},
 		Verify: func(ctx context.Context, claim storage.ClaimedRun, evidence storage.ClaimedEvidence) (*storage.BusinessCandidate, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			result := verifyWebHotelBusiness(claim, evidence, now)
+			result := verifyWebTravelBusiness(claim, evidence, now, checkHotelInput)
+			if len(extra) != 0 {
+				result = verifyAdditionalBusiness(extra, claim, evidence, result)
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -79,9 +113,9 @@ func webHotelBusinessWithClock(clock func() time.Time) (*executor.BusinessConfig
 	}, nil
 }
 
-func verifyWebHotelBusiness(claim storage.ClaimedRun, evidence storage.ClaimedEvidence, now func() time.Time) *storage.BusinessCandidate {
+func verifyWebTravelBusiness(claim storage.ClaimedRun, evidence storage.ClaimedEvidence, now func() time.Time, checkHotelInput bool) *storage.BusinessCandidate {
 	b := claim.Business
-	if b == nil || !b.Authorized || b.SelectionRequested || !claim.Owner.Valid() || claim.BeforeSeq < 1 ||
+	if b == nil || !b.Authorized || !claim.Owner.Valid() || claim.BeforeSeq < 1 ||
 		evidence.EndSeq <= claim.BeforeSeq || evidence.EndSeq-claim.BeforeSeq != int64(len(evidence.Events)) {
 		return nil
 	}
@@ -95,6 +129,12 @@ func verifyWebHotelBusiness(claim storage.ClaimedRun, evidence storage.ClaimedEv
 		if b.AcceptedAt.IsZero() || len(b.Binding) != 0 || len(result.Receipts) != 0 || !webHotelRouteWithoutTools(evidence.Events) {
 			return nil
 		}
+		if c := resolveExpenseRoute(b, result.Candidate); c != nil && expenseRequest.MatchString(strings.TrimSpace(claim.Prompt)) {
+			return c
+		}
+		if b.SelectionRequested {
+			return nil
+		}
 		ref := b.AcceptedAt.In(webHotelZone)
 		var prior *hotel.SearchQuery
 		if len(b.Draft) != 0 {
@@ -106,9 +146,24 @@ func verifyWebHotelBusiness(claim storage.ClaimedRun, evidence storage.ClaimedEv
 		} else if b.Capability != "" || b.CapabilityVersion != 0 {
 			return nil
 		}
-		return resolveWebHotelRoute(result.Candidate, ref, prior)
+		candidate := resolveWebHotelRoute(result.Candidate, ref, prior)
+		if checkHotelInput && candidate != nil {
+			// Model extraction cannot authorize a search outside the supported
+			// grammar or silently invent missing conditions. Never fall back.
+			want := resolveWebHotelRoute(webHotelInputFromText(claim.Prompt), ref, prior)
+			if want == nil || candidate.Kind != want.Kind || !bytes.Equal(candidate.Binding, want.Binding) || !bytes.Equal(candidate.Draft, want.Draft) {
+				return nil
+			}
+		}
+		return candidate
 	case platformrun.BusinessReadOnly:
 		q, ok := webHotelQuery(b.Binding)
+		if b.Capability == expenseCapability {
+			return projectExpenseResult(b, result)
+		}
+		if b.SelectionRequested {
+			return nil
+		}
 		if !versionMatches || !ok || len(b.Draft) != 0 {
 			return nil
 		}
@@ -217,6 +272,10 @@ func projectWebHotelResult(result travelrun.Result, now time.Time, q hotel.Searc
 	switch outcome.Kind {
 	case "recommend":
 		o := outcome.Offer
+		resultDTO.Preparation, err = json.Marshal(hotel.BookingSnapshot{Query: *outcome.Query, Offer: *o})
+		if err != nil {
+			return nil
+		}
 		resultDTO.Kind = "hotel_recommendation"
 		dto := webHotelRecommendation{
 			Mock: true, Hotel: o.Hotel, Room: o.Room, City: o.City, Area: o.Area, CheckIn: o.CheckIn, CheckOut: o.CheckOut,
@@ -347,11 +406,11 @@ func (webHotelMockBackend) InputUpperBound(ctx context.Context, messages []schem
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if len(messages) > 64 || len(defs) > 1 {
+	if len(messages) > 64 || len(defs) > 2 {
 		return 0, platformrun.ErrCallBound
 	}
 	for _, msg := range messages {
-		if len(msg.Content) > 32<<10 || len(msg.ToolCalls) > 1 {
+		if len(msg.Content) > 32<<10 || len(msg.ToolCalls) > 2 {
 			return 0, platformrun.ErrCallBound
 		}
 		for _, call := range msg.ToolCalls {
@@ -382,12 +441,14 @@ func (b webHotelMockBackend) GenerateBounded(ctx context.Context, messages []sch
 		msg.Content = `{"kind":"none"}`
 		for i := len(messages) - 1; i >= 0; i-- {
 			if messages[i].Role == schema.RoleUser && messages[i].ToolCallID == "" {
-				msg.Content = webHotelMockRoute(messages[i].Content)
+				msg.Content = webTravelMockRoute(messages[i].Content)
 				break
 			}
 		}
 	case len(defs) == 1 && defs[0].Name == hotel.SearchTool:
 		msg = webHotelMockRead(messages)
+	case expenseDefinitions(defs):
+		msg = webExpenseMockRead(messages)
 	default:
 		return reply, modelcall.ErrConfig
 	}
@@ -406,6 +467,10 @@ func (b webHotelMockBackend) GenerateBounded(ctx context.Context, messages []sch
 	msg.Usage = &schema.Usage{PromptTokens: input, CompletionTokens: len(body)}
 	reply.Message, reply.UsageComplete = &msg, true
 	return reply, nil
+}
+
+func expenseDefinitions(defs []schema.ToolDefinition) bool {
+	return len(defs) == 2 && ((defs[0].Name == expense.MaterialsTool && defs[1].Name == expense.RulesTool) || (defs[1].Name == expense.MaterialsTool && defs[0].Name == expense.RulesTool))
 }
 
 func webHotelMockRead(messages []schema.Message) schema.Message {
@@ -460,7 +525,7 @@ var (
 
 // Consume the entire phrase or reject it. In particular, recognized hotel
 // fragments do not hide a mixed/unknown clause or a booking confirmation.
-func webHotelMockRoute(prompt string) string {
+func webHotelInputFromText(prompt string) string {
 	const none = `{"kind":"none"}`
 	if len(prompt) > storage.BusinessPromptBytes || !utf8.ValidString(prompt) || strings.ContainsFunc(prompt, unicode.IsControl) {
 		return none

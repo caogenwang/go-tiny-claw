@@ -15,6 +15,7 @@ import (
 const MaxScan = 500
 
 var ErrCursorAhead = errors.New("cursor beyond committed head")
+var ErrEvidenceExpired = errors.New("business evidence expired")
 
 // Row comes from an owner-bound read of this session, not HTTP input. For
 // session/end only, Run must include usage derived from this run's interval

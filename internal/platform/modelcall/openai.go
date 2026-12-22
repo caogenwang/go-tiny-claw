@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,7 @@ func (e *HTTPStatusError) Unwrap() error { return ErrModelHTTP }
 type OpenAIConfig struct {
 	BaseURL, APIKey, Model             string
 	BoundsVerified                     bool
+	QwenRawVerified                    bool // Only for NewQwenRawBackend, never chat.
 	InputTokenCeiling, MaxOutputTokens int
 	MaxRequestBytes, MaxResponseBytes  int
 	Timeout                            time.Duration
@@ -58,6 +60,8 @@ type OpenAIBackend struct {
 	inputCeiling, maxOutput, requestBytes, responseBytes int
 	timeout                                              time.Duration
 	client                                               *http.Client
+	format                                               *responseFormat
+	qwenRaw                                              bool
 }
 
 var _ Backend = (*OpenAIBackend)(nil)
@@ -77,7 +81,14 @@ func (b *confirmedRequestBody) Close() error {
 }
 
 func NewOpenAIBackend(c OpenAIConfig) (*OpenAIBackend, error) {
-	if !c.BoundsVerified || c.InputTokenCeiling < 1 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > math.MaxInt-c.InputTokenCeiling {
+	if !c.BoundsVerified || c.QwenRawVerified {
+		return nil, errors.Join(ErrConfig, run.ErrCallBound)
+	}
+	return newOpenAITransport(c, "/chat/completions")
+}
+
+func newOpenAITransport(c OpenAIConfig, path string) (*OpenAIBackend, error) {
+	if c.InputTokenCeiling < 1 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > math.MaxInt-c.InputTokenCeiling {
 		return nil, errors.Join(ErrConfig, run.ErrCallBound)
 	}
 	u, err := url.Parse(c.BaseURL)
@@ -91,7 +102,7 @@ func NewOpenAIBackend(c OpenAIConfig) (*OpenAIBackend, error) {
 		c.MaxRequestBytes < 1 || c.MaxRequestBytes > 8<<20 || c.MaxResponseBytes < 1 || c.MaxResponseBytes > 16<<20 || c.Timeout <= 0 || c.Timeout > time.Minute {
 		return nil, ErrConfig
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
+	u.Path = strings.TrimRight(u.Path, "/") + path
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
 	if c.RootCAs != nil {
 		tlsConfig.RootCAs = c.RootCAs.Clone()
@@ -120,17 +131,39 @@ func NewOpenAIBackend(c OpenAIConfig) (*OpenAIBackend, error) {
 	}, nil
 }
 
+// WithJSONSchema returns an immutable non-streaming request variant sharing
+// the verified transport. Both preflight and generation include the schema.
+func (b *OpenAIBackend) WithJSONSchema(shape string) (*OpenAIBackend, error) {
+	if len(shape) > b.requestBytes || !uniqueJSONObject([]byte(shape)) {
+		return nil, ErrConfig
+	}
+	variant := *b
+	variant.format = &responseFormat{Type: "json_schema", JSONSchema: responseSchema{
+		Name: "answer", Strict: true, Schema: json.RawMessage(shape),
+	}}
+	return &variant, nil
+}
+
+func (b *OpenAIBackend) prepareRequest(msgs []schema.Message, tools []schema.ToolDefinition, output int, stream bool) ([]byte, int, error) {
+	if b.qwenRaw {
+		return b.qwenRequest(msgs, tools, output, stream)
+	}
+	body, err := b.requestBody(msgs, tools, output, stream)
+	return body, b.inputCeiling, err
+}
+
 func (b *OpenAIBackend) InputUpperBound(ctx context.Context, msgs []schema.Message, tools []schema.ToolDefinition) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if _, err := b.requestBody(msgs, tools, b.maxOutput, false); err != nil {
+	_, bound, err := b.prepareRequest(msgs, tools, b.maxOutput, false)
+	if err != nil {
 		return 0, errors.Join(run.ErrCallBound, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	return b.inputCeiling, nil
+	return bound, nil
 }
 
 // A transport timer may fire before the call context publishes its deadline.
@@ -174,7 +207,7 @@ func (b *OpenAIBackend) generate(ctx context.Context, msgs []schema.Message, too
 	if err := callCtx.Err(); err != nil {
 		return reply, err
 	}
-	body, err := b.requestBody(msgs, tools, output, onChunk != nil)
+	body, bound, err := b.prepareRequest(msgs, tools, output, onChunk != nil)
 	if err != nil {
 		return reply, errors.Join(run.ErrCallBound, err)
 	}
@@ -239,7 +272,14 @@ func (b *OpenAIBackend) generate(ctx context.Context, msgs []schema.Message, too
 	if len(data) > b.responseBytes {
 		return reply, ErrModelResponseSize
 	}
+	if b.qwenRaw {
+		reply.Message, reply.UsageComplete, callErr = decodeQwenReply(data, bound, output)
+		return reply, callErr
+	}
 	message, complete, err := decodeOpenAIReply(data)
 	reply.Message, reply.UsageComplete = message, complete
+	if b.format != nil && err == nil && (message.Stop != "stop" || !uniqueJSONObject([]byte(message.Content))) {
+		return reply, ErrModelProtocol
+	}
 	return reply, err
 }

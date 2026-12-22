@@ -218,6 +218,9 @@ func (c *BusinessConfig) pendingBusiness(claim storage.ClaimedRun, v *storage.Bu
 		return nil
 	}
 	b := claim.Business
+	if len(v.Preparation) != 0 && (b.Stage != run.BusinessReadOnly || len(businessObject(v.Preparation, businessResultBytes)) == 0) {
+		return nil
+	}
 	key := Capability{v.Capability, v.CapabilityVersion}
 	if _, ok := c.Registry.entries[key]; !ok || b.Capability != "" && key != (Capability{b.Capability, b.CapabilityVersion}) {
 		return nil
@@ -255,6 +258,7 @@ func (c *BusinessConfig) pendingBusiness(claim storage.ClaimedRun, v *storage.Bu
 	}
 	copy := *v
 	copy.Data, copy.Draft, copy.Binding = slices.Clone(v.Data), slices.Clone(v.Draft), slices.Clone(v.Binding)
+	copy.Preparation = slices.Clone(v.Preparation)
 	return &copy
 }
 
@@ -333,6 +337,11 @@ func (e *Executor) prepareBusiness(ctx context.Context, claim storage.ClaimedRun
 			return business.Business{}, errBusinessForbidden
 		}
 		key, binding = Capability{b.Capability, b.CapabilityVersion}, b.Binding
+		entry, ok := e.config.Business.Registry.entries[key]
+		if !ok || entry.RequiresSelection != b.SelectionRequested ||
+			(b.SelectionRequested && (b.Grant.Capability != key.Name || !b.Grant.MatchesBinding(binding))) {
+			return business.Business{}, errBusinessForbidden
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return business.Business{}, err

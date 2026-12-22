@@ -44,6 +44,9 @@ func validateBusinessCandidate(b *BusinessClaim, c *BusinessCandidate) error {
 	if c == nil {
 		return nil
 	}
+	if len(c.Preparation) != 0 && (b.Stage != platformrun.BusinessReadOnly || !businessObject(c.Preparation, 4096)) {
+		return ErrExecution
+	}
 	if !businessNamespace.MatchString(c.Capability) || c.CapabilityVersion == 0 || (b.Capability != "" && (b.Capability != c.Capability || b.CapabilityVersion != c.CapabilityVersion)) {
 		return ErrExecution
 	}
@@ -60,6 +63,9 @@ func validateBusinessCandidate(b *BusinessClaim, c *BusinessCandidate) error {
 			return nil
 		}
 	case b.Stage == platformrun.BusinessRoute && c.Kind == "routed" && len(c.Draft) == 0 && len(c.Data) == 0 && businessObject(c.Binding, 4096) && len(c.ChildPrompt) <= BusinessPromptBytes && validPrompt(c.ChildPrompt):
+		if b.SelectionRequested && !b.Grant.MatchesBinding(c.Binding) {
+			return ErrExecution
+		}
 		return nil
 	case b.Stage == platformrun.BusinessReadOnly && b.Capability != "" && businessNamespace.MatchString(c.Kind) && c.Kind != "routed" && c.Kind != "needs_input" && c.Kind != "unavailable" && len(c.Binding) == 0 && len(c.Draft) == 0 && c.ChildPrompt == "" && businessObject(c.Data, 4096):
 		return nil
@@ -109,7 +115,10 @@ func (d *DB) FinalizeBusinessRun(ctx context.Context, permit *scheduler.Permit, 
 		}
 		selection := businessSelection{requested: requested}
 		if resource.Valid || gv.Valid || rv.Valid || pv.Valid {
-			selection.grant = &businessGrantBinding{capability: cap.String, resourceKey: resource.String, grantVersion: gv.Int64, resourceVersion: rv.String, policyVersion: pv.String}
+			selection.grant = &BusinessGrant{Capability: cap.String, ResourceKey: resource.String, GrantVersion: gv.Int64, ResourceVersion: rv.String, PolicyVersion: pv.String}
+		}
+		if selection.grant != nil && *selection.grant != c.Business.Grant || selection.grant == nil && c.Business.Grant != (BusinessGrant{}) {
+			return ErrExecution
 		}
 		var ref *businessEvidenceRef
 		if candidate != nil {
@@ -178,7 +187,11 @@ func (d *DB) FinalizeBusinessRun(ctx context.Context, permit *scheduler.Permit, 
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_business_results(session_id,run_id,business_stage,result) VALUES ($1,$2,$3,$4)`, c.SessionID, c.Binding.RunID, stage, raw); err != nil {
+		var preparation []byte
+		if decision == platformrun.BusinessPublishVerified && len(candidate.Preparation) > 0 {
+			preparation = candidate.Preparation
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_business_results(session_id,run_id,business_stage,result,preparation_v1) VALUES ($1,$2,$3,$4,$5)`, c.SessionID, c.Binding.RunID, stage, raw, preparation); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -202,7 +215,11 @@ func (d *DB) readBusinessResult(ctx context.Context, tx *sql.Tx, p auth.Principa
 	var requested bool
 	var cap, resource, rv, pv sql.NullString
 	var gv sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT br.result,r.business_stage,r.selection_requested,r.capability,r.business_resource_key,r.business_grant_version,r.business_resource_version,r.business_policy_version FROM `+d.schema+`.web_business_results br JOIN `+d.schema+`.web_runs r ON r.id=br.run_id WHERE br.run_id=$1 AND br.session_id=$2`, snap.ID, snap.SessionID).Scan(&raw, &stage, &requested, &cap, &resource, &gv, &rv, &pv)
+	var child sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT br.result,r.business_stage,r.selection_requested,r.capability,r.business_resource_key,r.business_grant_version,r.business_resource_version,r.business_policy_version,c.id
+	 FROM `+d.schema+`.web_business_results br JOIN `+d.schema+`.web_runs r ON r.id=br.run_id
+	 LEFT JOIN `+d.schema+`.web_runs c ON c.session_id=r.session_id AND c.parent_run_id=r.id AND c.business_stage=2
+	 WHERE br.run_id=$1 AND br.session_id=$2`, snap.ID, snap.SessionID).Scan(&raw, &stage, &requested, &cap, &resource, &gv, &rv, &pv, &child)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -212,6 +229,18 @@ func (d *DB) readBusinessResult(ctx context.Context, tx *sql.Tx, p auth.Principa
 	var result BusinessResult
 	if snap.Status != platformrun.Succeeded || (stage != 1 && stage != 2) || len(raw) > 8192 || json.Unmarshal(raw, &result) != nil || result.SchemaVersion != 1 || !businessObject(result.Data, 8192) {
 		return nil, session.ErrCorrupt
+	}
+	// Check the stored link before a changed grant can mask it as unavailable.
+	if (result.Kind == "routed") != child.Valid {
+		return nil, session.ErrCorrupt
+	}
+	if child.Valid {
+		var route struct {
+			Child string `json:"child_run_id"`
+		}
+		if json.Unmarshal(result.Data, &route) != nil || route.Child != child.String {
+			return nil, session.ErrCorrupt
+		}
 	}
 	if result.Kind == "unavailable" {
 		var data struct {
@@ -236,12 +265,12 @@ func (d *DB) readBusinessResult(ctx context.Context, tx *sql.Tx, p auth.Principa
 	if !resource.Valid || !gv.Valid || !rv.Valid || !pv.Valid || !cap.Valid {
 		return unavailableBusiness("authorization_changed"), nil
 	}
-	b := businessGrantBinding{capability: cap.String, resourceKey: resource.String, grantVersion: gv.Int64, resourceVersion: rv.String, policyVersion: pv.String}
-	if !b.valid() || b.capability != result.Capability || gv.Int64 == math.MinInt64 {
+	b := BusinessGrant{Capability: cap.String, ResourceKey: resource.String, GrantVersion: gv.Int64, ResourceVersion: rv.String, PolicyVersion: pv.String}
+	if !b.valid() || b.Capability != result.Capability || gv.Int64 == math.MinInt64 {
 		return nil, session.ErrCorrupt
 	}
 	var current businessGrantState
-	err = tx.QueryRowContext(ctx, `SELECT allowed,grant_version,resource_version,policy_version FROM `+d.schema+`.web_business_grants WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND resource_key=$4`, p.TenantID, p.UserID, b.capability, b.resourceKey).Scan(&current.allowed, &current.grantVersion, &current.resourceVersion, &current.policyVersion)
+	err = tx.QueryRowContext(ctx, `SELECT allowed,grant_version,resource_version,policy_version FROM `+d.schema+`.web_business_grants WHERE tenant_id=$1 AND user_id=$2 AND capability=$3 AND resource_key=$4`, p.TenantID, p.UserID, b.Capability, b.ResourceKey).Scan(&current.allowed, &current.grantVersion, &current.resourceVersion, &current.policyVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return unavailableBusiness("authorization_changed"), nil
 	}

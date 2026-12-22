@@ -21,23 +21,27 @@ var errWebRuntimeConfig = errors.New("invalid trusted Web runtime configuration"
 // These are administrator fields, not API DTOs. Credentials are private file
 // references only; no DSN/key value is accepted via JSON, flags or environment.
 type webRuntimeConfig struct {
-	DeploymentID        string         `json:"deployment_id"`
-	MachineID           string         `json:"machine_id"`
-	DSNFile             string         `json:"dsn_file"`
-	Schema              string         `json:"schema"`
-	TraceRoot           string         `json:"trace_root"`
-	Concurrency         int            `json:"concurrency"`
-	PerTenantExecutors  int            `json:"per_tenant_executors"`
-	GlobalCalls         int            `json:"global_calls"`
-	PerTenantCalls      int            `json:"per_tenant_calls"`
-	MaxCallWaiters      int            `json:"max_call_waiters"`
-	PerTenantWaiters    int            `json:"per_tenant_waiters"`
-	CallWaitSeconds     int            `json:"call_wait_seconds"`
-	MaxCalls            int            `json:"max_calls"`
-	SessionTokenCeiling int            `json:"session_token_ceiling"`
-	Thinking            bool           `json:"thinking"`
-	BusinessMock        bool           `json:"business_mock,omitempty"`
-	Model               webModelConfig `json:"model"`
+	DeploymentID        string          `json:"deployment_id"`
+	MachineID           string          `json:"machine_id"`
+	DSNFile             string          `json:"dsn_file"`
+	Schema              string          `json:"schema"`
+	TraceRoot           string          `json:"trace_root"`
+	Concurrency         int             `json:"concurrency"`
+	PerTenantExecutors  int             `json:"per_tenant_executors"`
+	GlobalCalls         int             `json:"global_calls"`
+	PerTenantCalls      int             `json:"per_tenant_calls"`
+	MaxCallWaiters      int             `json:"max_call_waiters"`
+	PerTenantWaiters    int             `json:"per_tenant_waiters"`
+	CallWaitSeconds     int             `json:"call_wait_seconds"`
+	MaxCalls            int             `json:"max_calls"`
+	SessionTokenCeiling int             `json:"session_token_ceiling"`
+	Thinking            bool            `json:"thinking"`
+	BusinessMock        bool            `json:"business_mock,omitempty"`
+	BusinessArchive     bool            `json:"business_archive,omitempty"`
+	HotelBooking        bool            `json:"hotel_booking,omitempty"`
+	ExpenseSubmission   bool            `json:"expense_submission,omitempty"`
+	BusinessLocalModel  *webModelConfig `json:"business_local_model,omitempty"`
+	Model               webModelConfig  `json:"model"`
 	// Acceptance quotas over ALL nonterminal runs (queued/running/cancel_requested).
 	QueueLimits webQueueLimits `json:"queue_limits"`
 }
@@ -58,6 +62,7 @@ type webModelConfig struct {
 	Name              string `json:"name"`
 	APIKeyFile        string `json:"api_key_file,omitempty"`
 	BoundsVerified    bool   `json:"bounds_verified"`
+	QwenRawVerified   bool   `json:"qwen_raw_verified,omitempty"`
 	InputTokenCeiling int    `json:"input_token_ceiling"`
 	OutputLimit       int    `json:"output_limit"`
 	TimeoutSeconds    int    `json:"timeout_seconds"`
@@ -67,7 +72,7 @@ type webModelConfig struct {
 
 func (c webModelConfig) backendConfig(key string) modelcall.OpenAIConfig {
 	return modelcall.OpenAIConfig{BaseURL: c.BaseURL, Model: c.Name, APIKey: key,
-		BoundsVerified: c.BoundsVerified, InputTokenCeiling: c.InputTokenCeiling,
+		BoundsVerified: c.BoundsVerified, QwenRawVerified: c.QwenRawVerified, InputTokenCeiling: c.InputTokenCeiling,
 		MaxOutputTokens: c.OutputLimit, Timeout: time.Duration(c.TimeoutSeconds) * time.Second,
 		MaxRequestBytes: c.MaxRequestBytes, MaxResponseBytes: c.MaxResponseBytes}
 }
@@ -89,7 +94,7 @@ func (c *webRuntimeConfig) validate() error {
 	if c == nil || !scheduler.ValidIdentifier(c.DeploymentID) || !scheduler.ValidIdentifier(c.MachineID) || !filepath.IsAbs(c.DSNFile) || !filepath.IsAbs(c.TraceRoot) || c.Schema == "" || c.Concurrency < 1 || c.Concurrency > 10000 || c.PerTenantExecutors < 1 || c.PerTenantExecutors > c.Concurrency || c.GlobalCalls < 1 || c.GlobalCalls > 10000 || c.PerTenantCalls < 1 || c.PerTenantCalls > c.GlobalCalls || c.MaxCallWaiters < 0 || c.MaxCallWaiters > 100000 || c.PerTenantWaiters < 0 || c.PerTenantWaiters > c.MaxCallWaiters || c.CallWaitSeconds < 1 || c.CallWaitSeconds > 60 || c.MaxCalls < 1 || c.MaxCalls > 10000 || c.SessionTokenCeiling < 0 || c.Model.TimeoutSeconds < 1 || c.Model.TimeoutSeconds > 60 || (c.Model.APIKeyFile != "" && !filepath.IsAbs(c.Model.APIKeyFile)) {
 		return errWebRuntimeConfig
 	}
-	if !c.QueueLimits.storage().Valid() {
+	if (c.BusinessArchive || c.HotelBooking || c.ExpenseSubmission) && !c.BusinessMock || c.Model.QwenRawVerified || !c.QueueLimits.storage().Valid() {
 		return errWebRuntimeConfig
 	}
 	if !regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`).MatchString(c.Schema) || c.Schema == "public" || strings.HasPrefix(c.Schema, "pg_") {
@@ -101,6 +106,9 @@ func (c *webRuntimeConfig) validate() error {
 	key := ""
 	if c.Model.APIKeyFile != "" {
 		key = "configuration-validation-only"
+	}
+	if _, err := c.businessModelSpec(); err != nil {
+		return errWebRuntimeConfig
 	}
 	if _, err := modelcall.NewOpenAIBackend(c.Model.backendConfig(key)); err != nil {
 		return errWebRuntimeConfig

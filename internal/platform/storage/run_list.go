@@ -76,7 +76,7 @@ func (d *DB) ListRuns(ctx context.Context, p auth.Principal, sid string, pos *Ru
 	}
 	for i := range items {
 		s := &items[i]
-		if s.EventRange.BeforeSeq != nil || s.EventRange.StartSeq != nil || s.EventRange.EndSeq != nil {
+		if run.Terminal(s.Status) || s.EventRange.BeforeSeq != nil || s.EventRange.StartSeq != nil || s.EventRange.EndSeq != nil {
 			s.RecordedUsage, err = d.runUsage(ctx, tx, p, s.ID)
 			if err != nil {
 				return nil, nil, err

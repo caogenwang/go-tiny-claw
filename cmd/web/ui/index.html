@@ -96,7 +96,7 @@
               </ul>
             </details>
           </div>
-          <button id="start-business" class="button button-subtle" type="button" hidden>新建酒店 Mock 对话</button>
+          <button id="start-business" class="button button-subtle" type="button" hidden>新建差旅 Mock 对话</button>
           <button id="back-to-chat" class="button button-subtle" type="button" hidden>返回普通聊天</button>
           <button id="logout" class="button button-subtle sidebar-logout" type="button">退出登录</button>
         </aside>
@@ -125,7 +125,7 @@
                   </div>
                 </div>
                 <ol id="messages" class="messages-list"></ol>
-                <section id="business-card" aria-label="酒店 Mock 结果" aria-live="polite" hidden></section>
+                <section id="business-card" aria-label="差旅 Mock 结果" aria-live="polite" hidden></section>
               </div>
             </section>
 
@@ -143,6 +143,12 @@
               </details>
 
               <form id="prompt-form" class="prompt-composer">
+                <div id="expense-picker" hidden>
+                  <label for="expense-case">报销单</label>
+                  <select id="expense-case" disabled aria-describedby="expense-status"><option value="">未选择</option></select>
+                  <button id="refresh-expenses" class="button button-ghost" type="button">刷新单据</button>
+                  <span id="expense-status" class="helper-text" role="status"></span>
+                </div>
                 <label for="prompt">发送消息</label>
                 <div class="composer-box">
                   <textarea id="prompt" rows="3" maxlength="16384" required placeholder="告诉模型你想完成什么…"></textarea>

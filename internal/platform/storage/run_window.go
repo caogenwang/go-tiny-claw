@@ -75,7 +75,7 @@ func (d *DB) RunWindow(ctx context.Context, p auth.Principal, sid string, known 
 		case known[s.ID] > v:
 			return nil, session.ErrCorrupt
 		case known[s.ID] != v:
-			if s.EventRange.BeforeSeq != nil {
+			if s.EventRange.BeforeSeq != nil || run.Terminal(s.Status) {
 				s.RecordedUsage, err = d.runUsage(ctx, tx, p, s.ID)
 				if err != nil {
 					return nil, err

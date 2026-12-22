@@ -51,6 +51,7 @@ type BusinessClaim struct {
 	CapabilityVersion              uint32
 	Binding, Draft                 json.RawMessage
 	SelectionRequested, Authorized bool
+	Grant                          BusinessGrant
 	AllocationID                   string
 }
 
@@ -62,6 +63,7 @@ type BusinessCandidate struct {
 	Kind                 string
 	Data, Draft, Binding json.RawMessage
 	ChildPrompt          string
+	Preparation          json.RawMessage `json:"-"` // Private verified input, never part of the public projection.
 }
 
 func businessFingerprint(fields ...string) [32]byte {
@@ -107,13 +109,23 @@ func (d *DB) CreateBusinessSession(ctx context.Context, permit *scheduler.Permit
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		err = tx.QueryRowContext(ctx, `SELECT fingerprint FROM `+d.schema+`.web_business_retired WHERE tenant_id=$1 AND user_id=$2 AND idempotency_key=$3`, p.TenantID, p.UserID, key).Scan(&prior)
+		if err == nil {
+			if !bytes.Equal(prior, fingerprint[:]) {
+				return ErrIdempotencyConflict
+			}
+			return workspace.ErrNotFound
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if conversation != "" {
 			if err := d.authorizeBusinessConversation(ctx, tx, p, conversation); err != nil {
 				return err
 			}
 		}
 		var global, subject int
-		err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE tenant_id=$2 AND user_id=$3) FROM (SELECT tenant_id,user_id FROM `+d.schema+`.web_business_budgets WHERE deployment_id=$1 LIMIT $4) b`, id.DeploymentID, p.TenantID, p.UserID, businessSessions+1).Scan(&global, &subject)
+		err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE tenant_id=$2 AND user_id=$3) FROM (SELECT tenant_id,user_id FROM `+d.schema+`.web_business_budgets WHERE deployment_id=$1 AND archived_at IS NULL LIMIT $4) b`, id.DeploymentID, p.TenantID, p.UserID, businessSessions+1).Scan(&global, &subject)
 		if err != nil {
 			return err
 		}
@@ -177,7 +189,7 @@ func (d *DB) authorizeBusinessConversation(ctx context.Context, q rowQuerier, p 
 	return err
 }
 
-func (d *DB) AcceptBusinessRun(ctx context.Context, permit *scheduler.Permit, p auth.Principal, sid, key, prompt, selection, prior string, limits QueueLimits) (AcceptedRun, error) {
+func (d *DB) AcceptBusinessRun(ctx context.Context, permit *scheduler.Permit, p auth.Principal, sid, key, prompt, selection, prior, model string, limits QueueLimits) (AcceptedRun, error) {
 	var a AcceptedRun
 	if !p.Valid() || !workspace.ValidSessionID(sid) {
 		return a, workspace.ErrNotFound
@@ -226,11 +238,16 @@ func (d *DB) AcceptBusinessRun(ctx context.Context, permit *scheduler.Permit, p 
 			return ErrRecoveryRequired
 		}
 		var used bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+d.schema+`.web_runs WHERE session_id=$1 AND business_stage=1)`, sid).Scan(&used); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT archived_at IS NOT NULL OR accepted_at IS NOT NULL
+			FROM `+d.schema+`.web_business_budgets WHERE session_id=$1`, sid).Scan(&used); err != nil {
 			return err
 		}
 		if used {
 			return ErrBusinessSessionUsed
+		}
+		// An unused session may predate a backend switch. Keep accepted replays above independent of the current deployment.
+		if s.model != model {
+			return ErrBusinessContext
 		}
 		if err = d.checkQueueCapacity(ctx, tx, p, sid, limits); err != nil {
 			return err
@@ -240,11 +257,6 @@ func (d *DB) AcceptBusinessRun(ctx context.Context, permit *scheduler.Permit, p 
 		if prior != "" {
 			var name string
 			var version int64
-			// No materials are selectable in Phase 1. An unresolvable selection must
-			// not consume a valid draft nor let it be used by this request.
-			if selection != "" {
-				return ErrBusinessContext
-			}
 			err = tx.QueryRowContext(ctx, `UPDATE `+d.schema+`.web_business_drafts SET consumed_by=$5 WHERE version=$1 AND tenant_id=$2 AND user_id=$3 AND conversation_id=$4 AND consumed_by IS NULL RETURNING capability,capability_version,data`, prior, p.TenantID, p.UserID, s.conversation, sid).Scan(&name, &version, &draft)
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrBusinessContext
@@ -255,7 +267,7 @@ func (d *DB) AcceptBusinessRun(ctx context.Context, permit *scheduler.Permit, p 
 			cap, capVersion = name, version
 		}
 		var now, deadline time.Time
-		err = tx.QueryRowContext(ctx, `UPDATE `+d.schema+`.web_business_budgets b SET accepted_at=t.now,deadline=t.now+interval '2 minutes' FROM (SELECT clock_timestamp() AS now) t WHERE b.session_id=$1 AND b.deployment_id=$2 AND b.accepted_at IS NULL RETURNING b.accepted_at,b.deadline`, sid, id.DeploymentID).Scan(&now, &deadline)
+		err = tx.QueryRowContext(ctx, `UPDATE `+d.schema+`.web_business_budgets b SET accepted_at=t.now,deadline=t.now+interval '2 minutes' FROM (SELECT clock_timestamp() AS now) t WHERE b.session_id=$1 AND b.deployment_id=$2 AND b.accepted_at IS NULL AND b.archived_at IS NULL RETURNING b.accepted_at,b.deadline`, sid, id.DeploymentID).Scan(&now, &deadline)
 		if err != nil {
 			return err
 		}
@@ -270,6 +282,24 @@ func (d *DB) AcceptBusinessRun(ctx context.Context, permit *scheduler.Permit, p 
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_runs(id,session_id,created_at,status,version,deployment_id,prompt,session_kind,business_stage,business_budget_session,business_deadline,capability,capability_version,business_draft,selection_requested) VALUES ($1,$2,$3,'queued',1,$4,$5,'business',1,$2,$6,$7,$8,$9,$10)`, a.RunID, sid, now, id.DeploymentID, []byte(prompt), deadline, cap, capVersion, draft, selection != ""); err != nil {
 			return err
+		}
+		// Resolve only after inserting the route (queue -> session -> run -> grant).
+		// A stale selection remains unbound even if access is granted later.
+		if selection != "" {
+			g, err := d.resolveSelection(ctx, tx, p, selection)
+			if err != nil {
+				return err
+			}
+			const selectionVersion = 1
+			if prior != "" && (cap != g.Capability || capVersion != int64(selectionVersion)) {
+				return ErrBusinessContext
+			}
+			if g.valid() {
+				_, err = tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_runs SET capability=$2,capability_version=$3,business_resource_key=$4,business_grant_version=$5,business_resource_version=$6,business_policy_version=$7 WHERE id=$1`, a.RunID, g.Capability, selectionVersion, g.ResourceKey, g.GrantVersion, g.ResourceVersion, g.PolicyVersion)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO `+d.schema+`.web_run_acceptances(tenant_id,user_id,session_id,idempotency_key,fingerprint,run_id,response,accepted_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, p.TenantID, p.UserID, sid, key, fp[:], a.RunID, a.Response, now); err != nil {
 			return err

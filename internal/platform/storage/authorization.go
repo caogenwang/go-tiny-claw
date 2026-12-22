@@ -17,10 +17,11 @@ import (
 // request field. It does not authorize execution by itself; permit/run probes
 // and the current catalog/private workspace checks are still mandatory.
 type AuthorizationSource struct {
-	Journal  workspace.Journal
-	WorkDir  string
-	Model    string
-	Business bool
+	Journal      workspace.Journal
+	WorkDir      string
+	Model        string
+	Business     bool
+	ArchivedHead int64 // Nonzero only for an archived business round.
 }
 
 // SessionAuthorization reads ownership, provenance and immutable session/start
@@ -77,7 +78,11 @@ func (d *DB) readAuthorization(ctx context.Context, q rowQuerier, p auth.Princip
 	var source AuthorizationSource
 	var raw, start []byte
 	var kind, corpusID, version, digest string
-	err := q.QueryRowContext(ctx, `SELECT s.kind,s.journal,COALESCE(s.workdir,s.business_workdir),s.model,COALESCE(s.corpus_id,''),COALESCE(s.corpus_version,''),COALESCE(s.corpus_sha256,''),e.data FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, sid, p.TenantID, p.UserID).Scan(&kind, &raw, &source.WorkDir, &source.Model, &corpusID, &version, &digest, &start)
+	var head int64
+	err := q.QueryRowContext(ctx, `SELECT s.kind,s.journal,COALESCE(s.workdir,s.business_workdir),s.model,COALESCE(s.corpus_id,''),COALESCE(s.corpus_version,''),COALESCE(s.corpus_sha256,''),e.data,s.head_seq,COALESCE(b.archived_head,0)
+	 FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start'
+	 LEFT JOIN `+d.schema+`.web_business_budgets b ON b.session_id=s.id
+	 WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, sid, p.TenantID, p.UserID).Scan(&kind, &raw, &source.WorkDir, &source.Model, &corpusID, &version, &digest, &start, &head, &source.ArchivedHead)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthorizationSource{}, workspace.ErrNotFound
 	}
@@ -91,6 +96,9 @@ func (d *DB) readAuthorization(ctx context.Context, q rowQuerier, p auth.Princip
 		var initial session.SessionStart
 		if raw != nil || !filepath.IsAbs(source.WorkDir) || len(start) > 8192 || json.Unmarshal(start, &initial) != nil || initial.ID != sid || initial.WorkDir != source.WorkDir || initial.Model != source.Model || initial.FormatVersion != session.FormatVersion {
 			return AuthorizationSource{}, workspace.ErrReconcile
+		}
+		if source.ArchivedHead != 0 && source.ArchivedHead != head {
+			return AuthorizationSource{}, session.ErrCorrupt
 		}
 		source.Business = true
 		return source, nil

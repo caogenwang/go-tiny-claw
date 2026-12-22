@@ -104,6 +104,10 @@ func (h *historyReader) serve(w http.ResponseWriter, r *http.Request, p auth.Pri
 		limit, _ = strconv.Atoi(val)
 	}
 	page, waiting, source, err := h.readPage(r.Context(), p, sid, after, limit)
+	if errors.Is(err, replay.ErrEvidenceExpired) {
+		streamHTTPError(w, err)
+		return
+	}
 	if errors.Is(err, replay.ErrCursorAhead) {
 		writeAPIError(w, 400, "cursor_out_of_range", "事件游标超过当前会话高水位", nil)
 		return

@@ -8,6 +8,7 @@ let sessionPage = new Map(), currentPageCursor = null, nextSessions = null;
 let selectedSessionID = '', selectedSession = null;
 let workspaceGeneration = 0;
 let historyAfterSeq = '0';
+let evidenceExpired = false;
 let runsByID = new Map(), runsCursor = null, runsLoading = false;
 let eventSource = null, reconnectTimer = null, reconnectAttempt = 0;
 let streamStatus = '未连接', streamError = '';
@@ -15,6 +16,9 @@ let preview = null;
 let businessEnabled = false, businessMode = false, businessConversation = '';
 let businessPending = null, businessContext = '', businessCard = null, businessReady = false;
 let businessFetch = 0;
+let bookingEnabled = false;
+let submissionEnabled = false;
+const expenseRefs = new Set();
 const conversationPattern = /^conv_[A-Za-z0-9_-]{43}$/;
 const contextPattern = /^ctx_[A-Za-z0-9_-]{43}$/;
 const queuedMessages = [];
@@ -63,11 +67,14 @@ function closeStream() {
 function resetWorkspace() {
   closeStream();
   workspaceGeneration++;
+  clearExpenses();
+  el('prompt').value = '';
   selectedSessionID = '';
   selectedSession = null;
   preview = null; queuedMessages.length = 0; toolStates.clear(); el('messages').replaceChildren();
   runsLoading = false;
   historyAfterSeq = '0';
+  evidenceExpired = false;
   runsByID = new Map(); runsCursor = null;
   streamError = '';
   pendingRuns.clear();
@@ -86,7 +93,7 @@ function renderSessionNav() {
     button.className = 'session-row';
     button.dataset.sessionId = session.id;
     button.setAttribute('aria-current', session.id === selectedSessionID ? 'page' : 'false');
-    const source = session.mode === 'business_auto' ? '酒店 Mock' : session.corpus ? `${session.corpus.name} · ${session.corpus.version}` : '空工作区';
+    const source = session.mode === 'business_auto' ? '差旅 Mock' : session.corpus ? `${session.corpus.name} · ${session.corpus.version}` : '空工作区';
     appendText(button, source, 'session-row-title');
     appendText(button, session.id, 'session-row-meta');
     if (session.recovery_required) appendText(button, '中断待处理', 'session-row-status');
@@ -122,9 +129,9 @@ function display(message = '') {
   el('workspace').hidden = !csrf;
   el('token').disabled = busy;
   el('login-form').querySelector('button').disabled = busy;
-  el('corpus').disabled = busy || !listed || !!pending;
-  el('refresh').disabled = busy || !!pending;
-  el('create').disabled = busy || !listed || !!pending?.blocked;
+  el('corpus').disabled = businessMode || busy || !listed || !!pending;
+  el('refresh').disabled = businessMode || busy || !!pending;
+  el('create').disabled = businessMode || busy || !listed || !!pending?.blocked;
   el('create').textContent = pending?.blocked ? '请先核对创建结果' : pending ? '用原请求重试创建' : '创建私有会话';
   el('start-business').hidden = !businessEnabled || businessMode;
   el('start-business').disabled = busy || !!pending || pendingRuns.size > 0;
@@ -138,6 +145,8 @@ function display(message = '') {
 }
 function clearSession(clearRemembered = true) {
   businessEnabled = false; businessMode = false; businessConversation = ''; businessPending = null;
+  bookingEnabled = false;
+  submissionEnabled = false;
   csrf = ''; pending = null; listed = false; resetSessionPage(); resetWorkspace();
   if (clearRemembered) rememberSession('');
   el('created').textContent = ''; el('token').value = '';
@@ -193,7 +202,7 @@ async function readSessionPage(cursor = null) {
   for (const s of page.items) {
     if (!sessionPattern.test(s.id) || entries.has(s.id) || typeof s.recovery_required !== 'boolean' ||
         (businessMode ? s.mode !== 'business_auto' || s.conversation_id !== businessConversation : !!s.mode)) throw new Error('invalid session');
-    const source = businessMode ? '酒店 Mock' : s.corpus ? `${s.corpus.name} · ${s.corpus.version}` : '空工作区';
+    const source = businessMode ? '差旅 Mock' : s.corpus ? `${s.corpus.name} · ${s.corpus.version}` : '空工作区';
     options.push(new Option(`${s.created_at} · ${source} · ${s.id}${s.recovery_required ? '（中断待处理）' : ''}`, s.id));
     entries.set(s.id, s);
   }
@@ -210,6 +219,8 @@ async function verifyLogin() {
   const session = await api('/auth/session');
   if (session.csrf_token !== csrf) throw Object.assign(new Error(), {status:401});
   businessEnabled = session.business_auto === true;
+  bookingEnabled = businessEnabled && session.hotel_booking === true;
+  submissionEnabled = businessEnabled && session.expense_submission === true;
 }
 async function loadWorkspace() {
   const notice = await listCorpora();
@@ -217,9 +228,10 @@ async function loadWorkspace() {
   if (location.hash.startsWith('#conversation=') && conversationPattern.test(group)) {
     businessMode = true; businessConversation = group;
     await readSessionPage();
+    await loadExpenses();
     const newest = sessionPage.keys().next().value;
     if (newest) await selectSession(newest, false);
-    return '已读取酒店 Mock 对话，不会重新提交任务。';
+    return '已读取差旅 Mock 对话，不会重新提交任务。';
   }
   await readSessionPage();
   const remembered = rememberedSession();
@@ -253,7 +265,7 @@ function mergeRun(snapshot) {
 function renderRuns() {
   const list = el('runs'); list.replaceChildren();
   const rows = [...runsByID.values()].sort((a, b) => {
-    const time = String(b.created_at).localeCompare(String(a.created_at));
+    const time = runTimeKey(b).localeCompare(runTimeKey(a));
     return time || b.id.localeCompare(a.id);
   });
   if (!rows.length) list.append(document.createTextNode('当前会话还没有任务。'));
@@ -289,7 +301,7 @@ async function loadRuns(generation, cursor = null) {
     for (const snapshot of page.items) mergeRun(snapshot);
     runsCursor = page.next_cursor;
     streamError = '';
-    if (businessMode) refreshBusiness(generation);
+    if (businessMode) await refreshBusiness(generation);
   } finally {
     if (generation === workspaceGeneration) { runsLoading = false; renderConversation(); }
   }
@@ -418,12 +430,33 @@ function renderMessages() {
   });
 }
 
+function expireEvidence(generation) {
+  if (generation !== workspaceGeneration || !businessMode || evidenceExpired) return;
+  closeStream(); evidenceExpired = true;
+  streamStatus = '原始记录已过期'; streamError = '';
+  clearPreview(); queuedMessages.length = 0; toolStates.clear();
+  el('messages').textContent = '本轮原始记录已过期。';
+  businessContext = ''; businessCard = null;
+  renderConversation();
+}
+async function refreshExpired(generation) {
+  expireEvidence(generation);
+  try { await loadRuns(generation); }
+  catch (error) {
+    if (generation === workspaceGeneration) display('任务暂不可访问。');
+  }
+}
 async function loadHistory(generation) {
   for (let attempts = 0; attempts < 200; attempts++) {
     if (generation !== workspaceGeneration || !selectedSessionID) return;
     const after = historyAfterSeq;
     const q = new URLSearchParams({after_seq:after, limit:'100'});
-    const page = await api(`/api/v1/sessions/${selectedSessionID}/events?${q}`);
+    let page;
+    try { page = await api(`/api/v1/sessions/${selectedSessionID}/events?${q}`); }
+    catch (error) {
+      if (businessMode && error.code === 'evidence_expired') return expireEvidence(generation);
+      throw error;
+    }
     if (generation !== workspaceGeneration) return;
     if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') throw new Error('invalid history page');
     const next = decimal(page.next_seq);
@@ -460,7 +493,7 @@ function handleRunState(frame, generation) {
   if (businessMode) refreshBusiness(generation);
 }
 function scheduleReconnect(generation) {
-  if (generation !== workspaceGeneration || reconnectTimer !== null || !selectedSessionID) return;
+  if (generation !== workspaceGeneration || evidenceExpired || reconnectTimer !== null || !selectedSessionID) return;
   clearPreview(); streamStatus = '重连中'; renderConversation();
   const delay = Math.min(5000, 250 * (2 ** Math.min(reconnectAttempt++, 5)));
   reconnectTimer = setTimeout(() => { reconnectTimer = null; connectStream(generation); }, delay);
@@ -471,18 +504,29 @@ function handleStreamError(frame, generation) {
   try { const envelope = JSON.parse(frame.data); code = envelope.error?.code || code; message = envelope.error?.message || message; } catch (_) {}
   if (code === 'unauthenticated') { clearSession(); display('登录已失效，请重新登录。'); return; }
   if (code === 'not_found') { resetWorkspace(); streamError = message; display('当前会话已不可访问。'); return; }
+  if (businessMode && code === 'evidence_expired') return refreshExpired(generation);
   streamError = message; closeStream(); scheduleReconnect(generation);
 }
 function connectStream(generation) {
-  if (generation !== workspaceGeneration || !selectedSessionID) return;
+  if (generation !== workspaceGeneration || evidenceExpired || !selectedSessionID) return;
   closeStream();
   const q = new URLSearchParams({after_seq:historyAfterSeq});
   const source = new EventSource(`/api/v1/sessions/${selectedSessionID}/stream?${q}`, {withCredentials:true});
   eventSource = source; streamStatus = '连接中'; streamError = ''; renderConversation();
   source.onopen = () => { if (generation === workspaceGeneration) { reconnectAttempt = 0; streamStatus = selectedSession?.recovery_required ? '已连接（会话中断）' : '已连接'; renderConversation(); } };
-  source.onerror = () => {
+  source.onerror = async () => {
     if (generation !== workspaceGeneration || eventSource !== source) return;
-    source.close(); eventSource = null; scheduleReconnect(generation);
+    source.close(); eventSource = null;
+    // Native EventSource hides a failed handshake's response body.
+    if (businessMode) {
+      try { await api(`/api/v1/sessions/${selectedSessionID}/events?after_seq=${historyAfterSeq}&limit=1`); }
+      catch (error) {
+        if (generation !== workspaceGeneration || eventSource) return;
+        if (error.code === 'evidence_expired') return refreshExpired(generation);
+        if (error.status === 404) { resetWorkspace(); display('当前会话已不可访问。'); return; }
+      }
+    }
+    if (!eventSource) scheduleReconnect(generation);
   };
   function listen(type, handle) {
     source.addEventListener(type, event => {
@@ -558,11 +602,14 @@ async function selectSession(id, reload = true) {
   const selected = sessionPage.get(id);
   if (!selected) { resetWorkspace(); rememberSession(''); return '会话已不在本页或不可见，请从列表重新选择。'; }
   closeStream(); workspaceGeneration++;
+  if (selectedSessionID !== id) el('prompt').value = '';
+  el('expense-case').value = '';
   selectedSessionID = id; selectedSession = selected; rememberSession(id);
   businessFetch++; businessContext = ''; businessCard = null; businessReady = false;
   preview = null; queuedMessages.length = 0; toolStates.clear(); el('messages').replaceChildren();
   runsLoading = false;
   historyAfterSeq = '0';
+  evidenceExpired = false;
   runsByID = new Map(); runsCursor = null; streamError = ''; streamStatus = '加载中';
   el('sessions').value = id;
   renderSessionNav();
@@ -571,14 +618,20 @@ async function selectSession(id, reload = true) {
   renderConversation();
   await Promise.all([loadHistory(generation), loadRuns(generation)]);
   if (generation !== workspaceGeneration) return '';
+  if (evidenceExpired) { await refreshBusiness(generation); return '本轮原始记录已过期。'; }
   connectStream(generation);
   return selected.recovery_required ? '会话已加载。该会话已中断，不能提交新任务。' : '会话已加载，可以提交任务。';
+}
+// PostgreSQL orders UTC timestamps to microseconds. Go omits trailing zeros,
+// so a bare second ending in Z must sort before its fractional children.
+function runTimeKey(run) {
+  return run.created_at.replace(/(?:\.(\d+))?Z$/, (_, fraction = '') => '.' + fraction.padEnd(9,'0'));
 }
 async function refreshBusiness(generation) {
   const serial = ++businessFetch;
   const current = () => businessMode && generation === workspaceGeneration && serial === businessFetch;
   const terminal = new Set(['succeeded', 'failed', 'interrupted', 'canceled']);
-  const [parent] = [...runsByID.values()].sort((a,b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  const [parent] = [...runsByID.values()].sort((a,b) => runTimeKey(a).localeCompare(runTimeKey(b)) || a.id.localeCompare(b.id));
   businessReady = !parent; businessContext = ''; businessCard = null;
   if (!parent || !terminal.has(parent.status)) { renderConversation(); return; }
   try {
@@ -586,7 +639,9 @@ async function refreshBusiness(generation) {
     if (!current()) return;
     if (detail.id !== parent.id) throw new Error('wrong route');
     let result = detail.status === 'succeeded' ? detail.business_result : null;
-    if (result?.kind === 'routed' && result.schema_version === 1 && result.capability === 'hotel' && result.capability_version === 1) {
+    let routed = '';
+    if (result?.kind === 'routed' && result.schema_version === 1 && ['hotel','expense'].includes(result.capability) && result.capability_version === 1) {
+      routed = result.capability;
       const child = result.data?.child_run_id;
       if (!runPattern.test(child) || child === parent.id) throw new Error('wrong derived run');
       detail = validateRun(await api(`/api/v1/runs/${child}`));
@@ -596,13 +651,33 @@ async function refreshBusiness(generation) {
     }
     businessReady = terminal.has(detail.status);
     if (result?.schema_version === 1) {
-      const hotel = result.capability === 'hotel' && result.capability_version === 1;
-      if (hotel && result.kind === 'needs_input' && contextPattern.test(result.data?.context_version)) {
+      const valid = result.capability_version === 1 && ['hotel','expense'].includes(result.capability);
+      if (!evidenceExpired && !routed && valid && result.kind === 'needs_input' && contextPattern.test(result.data?.context_version)) {
         businessContext = result.data.context_version; businessCard = result;
-      } else if ((hotel && result.data?.mock === true && ['hotel_recommendation','hotel_no_offers'].includes(result.kind)) || result.kind === 'unavailable') {
+      } else if (result.kind === 'unavailable' || (valid && result.capability === routed && result.data?.mock === true &&
+          (routed === 'hotel' && ['hotel_recommendation','hotel_no_offers'].includes(result.kind) ||
+           routed === 'expense' && result.kind === 'expense_precheck'))) {
+        if (submissionEnabled && result.kind === 'expense_precheck' && validDraft(result.data)) {
+          result.runID = detail.id;
+          try { result.submission = await readSubmission(result); }
+          catch (e) {
+            if (!current()) return;
+            if (e.status !== 404) throw e;
+            result = revokedExpense();
+          }
+          if (!current()) return;
+        }
         businessCard = result;
+        if (bookingEnabled && result.kind === 'hotel_recommendation') {
+          const card = businessCard;
+          card.runID = detail.id;
+          try { card.booking = await readBooking(card.runID); }
+          catch (_) { card.booking = null; }
+          if (!current()) return;
+        }
       }
     }
+    if (businessReady && detail.status !== 'succeeded') businessCard = {kind:'terminal',data:{reason:detail.reason}};
     if (businessReady && !businessCard) businessCard = {kind:'unavailable'};
     if (!businessReady) businessCard = {kind:'waiting'};
   } catch (_) {
@@ -611,38 +686,214 @@ async function refreshBusiness(generation) {
   }
   renderConversation();
 }
+function clearExpenses() {
+  expenseRefs.clear();
+  el('expense-case').replaceChildren(new Option('未选择', ''));
+  el('expense-case').value = '';
+  el('expense-status').textContent = '';
+}
+async function loadExpenses() {
+  if (!businessMode || !businessEnabled || businessPending) return;
+  const generation = workspaceGeneration;
+  clearExpenses();
+  el('expense-status').textContent = '正在读取单据…';
+  try {
+    const {items} = await api('/api/v1/travel/expense-cases');
+    if (generation !== workspaceGeneration) return;
+    if (!Array.isArray(items) || items.length > 64) throw new Error('invalid cases');
+    for (const item of items) {
+      const ref = item.selection_ref;
+      if (typeof ref !== 'string' || !/^expense\.[A-Za-z0-9_-]{43}$/.test(ref) || expenseRefs.has(ref) ||
+          typeof item.display_name !== 'string' || !item.display_name.trim()) throw new Error('invalid case');
+      expenseRefs.add(ref);
+      el('expense-case').append(new Option(item.display_name, ref));
+    }
+    el('expense-status').textContent = items.length ? '' : '暂无可选报销单';
+  } catch (error) {
+    if (generation !== workspaceGeneration) return;
+    clearExpenses();
+    if (error.status === 401 || error.status === 403) throw error;
+    el('expense-status').textContent = '单据暂不可用，仍可查酒店';
+  }
+}
+function validDraft(data) {
+  const {outcome, reason, amount, approval} = data;
+  const evidence = e => typeof e?.ref === 'string' && /^mock-[a-z0-9-]+$/.test(e.ref) && Number.isSafeInteger(e.line) && e.line > 0;
+  return outcome === 'precheck_draft' && reason === 'evidence_and_rules_checked' &&
+      Number.isSafeInteger(amount?.fen) && amount.fen > 0 && amount.currency === 'CNY' && evidence(amount.evidence) &&
+      /^TR-\d{4,12}$/.test(approval?.number) && evidence(approval.evidence);
+}
+function revokedExpense() {
+  clearExpenses();
+  return {kind:'unavailable',data:{reason:'authorization_changed'}};
+}
+async function readSubmission({runID,data}) {
+  const view = await api(`/api/v1/travel/expense-submissions/${runID}`);
+  if (view?.run_id !== runID) throw Error('wrong submission');
+  if (['not_prepared','unavailable'].includes(view.status)) return {status:view.status};
+  const same = (a,b) => a?.evidence?.ref === b.evidence.ref && a.evidence.line === b.evidence.line;
+  if (!['awaiting_confirmation','confirmed','submission_unknown','mock_submitted'].includes(view.status) ||
+      !/^ex_[A-Za-z0-9_-]{43}$/.test(view.ref?.id) || view.ref.version !== 1 || !/^[0-9a-f]{64}$/.test(view.ref.snapshot) ||
+      typeof view.display_name !== 'string' || !view.display_name.trim() || !same(view.amount,data.amount) ||
+      view.amount.fen !== data.amount.fen || view.amount.currency !== 'CNY' || !same(view.approval,data.approval) ||
+      view.approval.number !== data.approval.number || (view.status === 'mock_submitted' && !/^MOCK-[A-Za-z0-9_-]{16}$/.test(view.number))) throw Error('invalid submission');
+  return view;
+}
+function renderExpense(card, result) {
+  const {submission,data} = result;
+  const {outcome, reason} = data;
+  const cite = e => `${e.ref} 第 ${e.line} 行`;
+  if (validDraft(data)) {
+    const frozen = !!submission?.ref;
+    const {amount,approval} = frozen ? submission : data;
+    appendText(card, frozen ? submission.display_name : '报销预审草稿 · 未送审');
+    appendText(card, `${frozen ? '冻结金额' : '金额'}：¥${(amount.fen / 100).toFixed(2)}（${cite(amount.evidence)}）`);
+    appendText(card, `出差审批号：${approval.number}（${cite(approval.evidence)}）`);
+    if (submissionEnabled && submission) renderSubmission(card, result);
+  } else if (outcome === 'needs_materials' && reason === 'approval_missing' && data.missing?.includes('approval_number')) {
+    appendText(card, '需补材料：缺少出差审批号。');
+  } else if (outcome === 'needs_review') {
+    const reasons = {
+      amount_unverifiable:'金额无法核实', amount_evidence_mismatch:'金额与证据不一致',
+      approval_unverifiable:'审批号无法核实', approval_evidence_mismatch:'审批号与证据不一致',
+      approval_inventory_conflict:'审批材料清单与证据不一致', rule_not_satisfied:'不符合报销规则',
+      scope_mismatch:'单据版本不一致', invalid_candidate:'提取结果无法核实',
+    };
+    appendText(card, `需人工复核：${Object.hasOwn(reasons,reason) ? reasons[reason] : '证据不足'}。`);
+  } else {
+    appendText(card, '预审核验未完成。');
+  }
+}
+async function readBooking(id) {
+  const view = await api(`/api/v1/travel/hotel-bookings/${id}`);
+  if (view?.run_id !== id) throw Error('wrong booking');
+  if (['not_prepared','unavailable'].includes(view.status)) return {status:view.status};
+  if (!['awaiting_confirmation','confirmed','submission_unknown','mock_booked'].includes(view.status) ||
+      !/^bk_[A-Za-z0-9_-]{43}$/.test(view.ref?.id) || view.ref.version !== 1 || !/^[0-9a-f]{64}$/.test(view.ref.snapshot) ||
+      !Number.isInteger(view.guests) || view.guests < 1 || view.guests > 8 || view.offer?.mock !== true ||
+      !Number.isSafeInteger(view.offer.total_fen) || view.offer.total_fen < 1 || view.offer.currency !== 'CNY' ||
+      !['hotel','room','city','check_in','check_out','cancel_terms','expires_at'].every(k => typeof view.offer[k] === 'string' && view.offer[k]) ||
+      (view.status === 'mock_booked' && !/^MOCK-[A-Za-z0-9_-]{16}$/.test(view.number))) throw Error('invalid booking');
+  return view;
+}
+
+function mockButton(card, result, field) {
+  const expense = field === 'submission';
+  const base = expense ? 'expense-submissions' : 'hotel-bookings';
+  const state = result[field], runID = result.runID;
+  return (label, op) => {
+    const node = document.createElement('button');
+    node.type = 'button'; node.textContent = label; node.disabled = busy || !!businessPending;
+    node.addEventListener('click', () => action(async () => {
+      if (businessCard !== result || !(expense ? submissionEnabled : bookingEnabled) || result[field] !== state || businessPending) return '';
+      const generation = workspaceGeneration;
+      const current = () => generation === workspaceGeneration && businessCard === result;
+      let failure;
+      if (op) {
+        const ref = state.ref;
+        const body = ref ? {id:ref.id,version:ref.version,snapshot:ref.snapshot} : {};
+        try { await api(`/api/v1/travel/${base}/${runID}/${op}`, 'POST', body, {'X-CSRF-Token':csrf}); }
+        catch (e) {
+          if (!current()) return '';
+          if (e.status === 401 || e.status === 403) throw e;
+          if (expense && e.status === 404) { businessCard = revokedExpense(); return ''; }
+          failure = e;
+        }
+      }
+      if (!current()) return '';
+      try {
+        const latest = expense ? await readSubmission(result) : await readBooking(runID);
+        if (!current()) return '';
+        result[field] = latest;
+      } catch (e) {
+        if (!current()) return '';
+        if (expense) businessCard = e.status === 404 ? revokedExpense() : {kind:'read_error'};
+        else result.booking = null;
+        if (e.status === 401 || e.status === 403) throw e;
+        if (expense) return '报销状态未确认，请刷新核对。';
+        return '预订状态未确认，请稍后查询。';
+      }
+      if (expense && failure?.status === 409) return '材料可能已提交或状态已变化，请核对原报销记录。';
+      if (expense) return failure ? '未收到操作确认，已重新查询报销状态。' : '';
+      if (failure?.status === 409) return '报价或预订状态已变化，请核对最新信息。';
+      return failure ? '未收到操作确认，已重新查询预订状态。' : '';
+    }));
+    card.append(node);
+  };
+}
+function renderSubmission(card, result) {
+  const button = mockButton(card, result, 'submission');
+  switch (result.submission.status) {
+    case 'unavailable': appendText(card, '缺少提交依据。'); break;
+    case 'not_prepared': button('准备 Mock 报销','prepare'); break;
+    case 'awaiting_confirmation': appendText(card, '待确认 · 尚未提交'); button('确认以上报销信息','confirm'); break;
+    case 'confirmed': appendText(card, '已确认 · 尚未提交'); button('提交 Mock 报销','submit'); break;
+    case 'submission_unknown': appendText(card, '提交结果未知 · 不会再次提交'); button('核对原报销记录','reconcile'); break;
+    case 'mock_submitted': appendText(card, `Mock 报销提交成功 · 编号：${result.submission.number}`, 'section-note'); break;
+  }
+}
+function renderBooking(card, result) {
+  const {booking} = result;
+  const button = mockButton(card, result, 'booking');
+  if (booking?.guests) appendText(card, `入住人数：${booking.guests} 人`);
+  switch (booking?.status) {
+    case 'unavailable': appendText(card, '该推荐缺少预订依据。'); break;
+    case 'not_prepared': button('准备 Mock 预订','prepare'); break;
+    case 'awaiting_confirmation':
+      appendText(card, '待确认 · 尚未提交'); button('确认以上预订信息','confirm'); break;
+    case 'confirmed':
+      appendText(card, '已确认 · 尚未提交'); button('提交 Mock 预订','submit'); break;
+    case 'submission_unknown':
+      appendText(card, '提交结果未知 · 不会再次下单'); button('核对原订单','reconcile'); break;
+    case 'mock_booked': appendText(card, `Mock 预订成功 · 订单号：${booking.number}`, 'section-note'); break;
+    default: appendText(card, '预订状态暂不可用。'); button('查询预订状态');
+  }
+}
+
 function renderBusinessCard() {
   const card = el('business-card');
   card.hidden = !businessMode || !businessCard; card.replaceChildren();
   if (card.hidden) return;
-  const {kind, data} = businessCard;
-  appendText(card, '酒店 Mock · 仅供演示', 'section-note');
+  const {kind} = businessCard;
+  const data = businessCard.booking?.offer || businessCard.data;
+  appendText(card, '差旅 Mock · 仅供演示', 'section-note');
   switch (kind) {
     case 'needs_input': {
+      if (businessCard.capability === 'expense') {
+        appendText(card, '请选择报销单，再发送“预审报销单”。');
+        break;
+      }
       const fields = {city:'城市', check_in:'入住日期', check_out:'离店日期', guests:'人数', nightly_budget_fen:'每晚预算'};
       const missing = Array.isArray(data?.missing) ? data.missing.map(k => Object.hasOwn(fields,k) ? fields[k] : '').filter(Boolean) : [];
       appendText(card, `请在同一个输入框补充：${missing.join('、') || '所缺条件'}`); break;
     }
     case 'hotel_recommendation':
-      for (const [label, value] of [['酒店',data.hotel],['房型',data.room],['地点',[data.city,data.area].filter(x => typeof x === 'string').join(' ')],['入住',data.check_in],['离店',data.check_out],['价格',Number.isSafeInteger(data.total_fen) && data.currency === 'CNY' ? `¥${(data.total_fen / 100).toFixed(2)}` : ''],['取消条件',data.cancel_terms],['免费取消截止',formatTime(data.free_cancel_until)],['报价有效期',formatTime(data.expires_at)]]) {
+      for (const [label, value] of [['酒店',data.hotel],['房型',data.room],['地点',[data.city,data.area].filter(x => typeof x === 'string').join(' ')],['入住',data.check_in],['离店',data.check_out],[businessCard.booking?.offer ? '含税总价' : '价格',Number.isSafeInteger(data.total_fen) && data.currency === 'CNY' ? `¥${(data.total_fen / 100).toFixed(2)}` : ''],['取消条件',data.cancel_terms],['免费取消截止',formatTime(data.free_cancel_until)],['报价有效期',formatTime(data.expires_at)]]) {
         if (typeof value === 'string' && value) appendText(card, `${label}：${value}`);
       }
-      if (data.partial === true) appendText(card, '仅返回部分报价。');
+      if (businessCard.data.partial === true) appendText(card, '仅返回部分报价。');
+      if (bookingEnabled && businessCard.runID) renderBooking(card, businessCard);
       break;
     case 'hotel_no_offers': appendText(card, '没有满足条件的 Mock 报价。'); break;
+    case 'terminal': appendText(card, safeReason(data.reason) || '任务未完成。'); break;
     case 'waiting': appendText(card, '正在等待已接受的只读查询。'); break;
     case 'read_error': appendText(card, '暂无法读取业务结果，请刷新页面；不会重新运行。'); break;
+    case 'expense_precheck': renderExpense(card, businessCard); break;
     default: appendText(card, data?.reason === 'authorization_changed' ? '所选资料不可用，请刷新后重新选择。' : data?.reason === 'canceled' ? '请求已停止，不展示业务结果。' : '没有可展示的业务结果。');
   }
 }
 async function submitBusiness() {
-  if (!businessEnabled) return '此部署未开启酒店 Mock。';
+  if (!businessEnabled) return '此部署未开启差旅 Mock。';
   const prompt = el('prompt').value;
   if (!businessPending) {
     if (!businessReady || !prompt.trim()) return '请等待本轮处理完成，并输入条件。';
     if (new TextEncoder().encode(prompt).length > 2048) return '业务正文最多 2048 字节。';
+    const ref = el('expense-case').value;
+    if (ref && !expenseRefs.has(ref)) return '请刷新单据后重新选择。';
+    if (businessContext && businessCard?.capability === 'expense' && !ref) return '请先选择报销单。';
+    if (businessContext && businessCard?.capability === 'hotel' && ref) return '酒店补问不能选择报销单。';
     businessPending = {create:crypto.randomUUID(), submit:crypto.randomUUID(), conversation:businessConversation,
-      body:{mode:'business_auto',prompt,...(businessContext ? {context_version:businessContext} : {})}};
+      body:{mode:'business_auto',prompt,...(businessContext ? {context_version:businessContext} : {}),...(ref ? {selection_ref:ref} : {})}};
   }
   const request = businessPending;
   const headers = key => ({'X-CSRF-Token':csrf,'Idempotency-Key':key});
@@ -655,12 +906,17 @@ async function submitBusiness() {
     const accepted = await api(`/api/v1/sessions/${request.session}/runs`,'POST',request.body,headers(request.submit));
     if (!runPattern.test(accepted?.id) || accepted.session_id !== request.session || accepted.status !== 'queued') throw new Error('invalid accepted business run');
     businessPending = null; businessReady = false; el('prompt').value = '';
+    el('expense-case').value = '';
     await readSessionPage(); await selectSession(request.session, false);
-    return '酒店 Mock 请求已持久接收。';
+    return '差旅 Mock 请求已持久接收。';
   } catch (error) {
+    if (!businessPending) {
+      if (error.status === 401 || error.status === 403) throw error;
+      return '任务已接收，但对话加载失败。请刷新核对，不要重复提交。';
+    }
     if (error.code === 'business_context_stale') {
-      businessPending = null; businessContext = ''; businessReady = false;
-      return '补问已失效；请刷新核对，或另开新的酒店 Mock 对话。';
+      businessPending = null; businessContext = ''; businessReady = false; businessCard = null;
+      return '补问已失效；请刷新核对，或另开新的差旅 Mock 对话。';
     }
     if (error.status === 409 || error.status === 404) {
       businessPending = null; businessReady = false;
@@ -701,18 +957,21 @@ async function cancelRun(id) {
   if (!run || !['queued', 'running', 'cancel_requested'].includes(run.status)) return '任务已经结束。';
   const snapshot = await api(`/api/v1/runs/${id}/cancel`, 'POST', {}, {'X-CSRF-Token':csrf});
   mergeRun(snapshot); renderConversation();
+  if (businessMode) await refreshBusiness(workspaceGeneration);
   return snapshot.status === 'cancel_requested' ? '停止请求已持久化，等待任务最终状态。' : '停止请求已持久化。';
 }
 function renderConversation() {
   const active = !!selectedSession || businessMode;
   el('conversation').hidden = !active;
   renderBusinessCard();
+  el('expense-picker').hidden = !businessMode || !businessEnabled;
   if (!active) {
     el('messages').replaceChildren();
     el('runs').replaceChildren();
     return;
   }
-  const source = businessMode ? '酒店 Mock · 只读' : selectedSession.corpus ? `${selectedSession.corpus.name} · ${selectedSession.corpus.version}` : '空工作区';
+  const mockActions = [bookingEnabled && '模拟预订', submissionEnabled && '模拟报销'].filter(Boolean);
+  const source = businessMode ? `差旅 Mock · ${mockActions.join('、') || '只读'}` : selectedSession.corpus ? `${selectedSession.corpus.name} · ${selectedSession.corpus.version}` : '空工作区';
   el('conversation-session').textContent = selectedSession ? `${selectedSession.id} · ${source}${selectedSession.recovery_required ? ' · 中断待处理' : ''}` : source;
   el('stream-status').textContent = streamStatus;
   el('conversation-error').textContent = streamError;
@@ -720,7 +979,12 @@ function renderConversation() {
   const blocked = businessMode ? !businessEnabled || !businessReady || !!businessPending : selectedSession.recovery_required;
   el('prompt').disabled = busy || blocked;
   el('submit-prompt').disabled = busy || blocked || (!businessMode && !selectedSessionID);
-  el('prompt').placeholder = businessMode ? '例如：北京国贸酒店，明天入住后天离店，两人，每晚600元以内' : '告诉模型你想完成什么…';
+  const hotelFollowup = !!businessContext && businessCard?.capability === 'hotel';
+  el('refresh-expenses').disabled = !businessMode || busy || blocked || hotelFollowup;
+  el('expense-case').disabled = el('refresh-expenses').disabled || !expenseRefs.size;
+  const expense = el('expense-case').value || (businessContext && businessCard?.capability === 'expense');
+  el('prompt').placeholder = !businessMode ? '告诉模型你想完成什么…' : expense ? '预审选中的报销单' :
+    '北京国贸酒店，明天入住后天离店，两人，每晚600元以内';
   const request = businessMode ? businessPending : currentPendingRun();
   el('pending-run').hidden = !request;
   el('pending-run').textContent = request ? '上一次任务提交结果尚未确认。请核对任务列表后，再使用原请求重试。' : '';
@@ -741,9 +1005,18 @@ async function action(fn) {
 el('start-business').addEventListener('click', () => action(async () => {
   if (!businessEnabled || pending || pendingRuns.size) return '';
   businessMode = true; businessConversation = ''; resetWorkspace(); rememberSession('');
-  await readSessionPage(); businessReady = true;
-  return '请在原输入框填写酒店条件。不会产生真实预订。';
+  await readSessionPage(); await loadExpenses(); businessReady = true;
+  if (submissionEnabled) return '差旅 Mock · 报销模拟提交已开启。';
+  return bookingEnabled ? '差旅 Mock · 酒店模拟预订与报销预审。' : '差旅 Mock · 仅查询酒店或预审报销单。';
 }));
+el('refresh-expenses').addEventListener('click', () => action(async () => {
+  const generation = workspaceGeneration;
+  await loadExpenses();
+  if (generation === workspaceGeneration && !businessPending && businessCard?.kind === 'expense_precheck') {
+    await refreshBusiness(generation);
+  }
+}));
+el('expense-case').addEventListener('change', renderConversation);
 el('back-to-chat').addEventListener('click', () => action(async () => {
   if (businessPending) return '请先核对业务提交。';
   businessMode = false; businessConversation = ''; resetWorkspace(); rememberSession('');
@@ -769,6 +1042,13 @@ el('runs').addEventListener('click', event => {
   if (button) action(() => cancelRun(button.dataset.cancelRun));
 });
 el('retry-run').addEventListener('click', () => action(() => submitRun()));
+el('prompt').addEventListener('keydown', event => {
+  // Some IMEs end composition before the final keydown but still report 229.
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  const submit = el('submit-prompt');
+  if (!event.repeat && !submit.disabled) el('prompt-form').requestSubmit(submit);
+});
 el('prompt-form').addEventListener('submit', event => {
   event.preventDefault(); action(submitRun);
 });
@@ -785,6 +1065,7 @@ el('logout').addEventListener('click', () => action(async () => {
 }));
 el('create-form').addEventListener('submit', event => {
   event.preventDefault(); action(async () => {
+    if (businessMode) return '请先返回普通聊天，再创建私有会话。';
     if (!csrf || !listed) return '请先登录并读取语料。';
     if (!pending) {
       const id = el('corpus').value;

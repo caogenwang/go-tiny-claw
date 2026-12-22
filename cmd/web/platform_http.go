@@ -81,9 +81,11 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		json.NewEncoder(w).Encode(struct {
-			CSRF         string `json:"csrf_token"`
-			BusinessAuto bool   `json:"business_auto,omitempty"`
-		}{identity.CSRFToken, p.business != nil && p.business.enabled})
+			CSRF              string `json:"csrf_token"`
+			BusinessAuto      bool   `json:"business_auto,omitempty"`
+			HotelBooking      bool   `json:"hotel_booking,omitempty"`
+			ExpenseSubmission bool   `json:"expense_submission,omitempty"`
+		}{identity.CSRFToken, p.business != nil && p.business.enabled, p.bookingEnabled(), p.submissionEnabled()})
 		return
 	}
 	if r.URL.Path == "/auth/logout" {
@@ -104,10 +106,16 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
+	if len(path) >= 3 && path[0] == "travel" && (path[1] == "hotel-bookings" || path[1] == "expense-submissions") {
+		p.mockWorkflow(w, r, identity.Principal, path[2:], path[1] == "expense-submissions")
+		return
+	}
 	method := http.MethodGet
 	var sid, rid string
 	var runOp string
 	switch {
+	case len(path) == 2 && path[0] == "travel" && path[1] == "expense-cases":
+		runOp = "expense-cases"
 	case len(path) == 1 && path[0] == "corpora":
 	case len(path) == 1 && path[0] == "sessions":
 		if r.Method == http.MethodPost {
@@ -210,6 +218,10 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stream := sessionChild && path[2] == "stream"
 	events := sessionChild && path[2] == "events"
 	if !validatePlatformQuery(w, r, sid, stream, events, paged) {
+		return
+	}
+	if runOp == "expense-cases" {
+		p.expenseCases(w, r, identity.Principal)
 		return
 	}
 	if stream && p.streams != nil && p.history != nil {

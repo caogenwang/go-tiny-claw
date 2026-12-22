@@ -13,13 +13,16 @@ import (
 )
 
 type webBusinessStore interface {
+	ListBusinessGrants(context.Context, auth.Principal, string) ([]storage.BusinessGrant, error)
 	CreateBusinessSession(context.Context, *scheduler.Permit, auth.Principal, string, string, string, string) (storage.SessionDTO, error)
-	AcceptBusinessRun(context.Context, *scheduler.Permit, auth.Principal, string, string, string, string, string, storage.QueueLimits) (storage.AcceptedRun, error)
+	AcceptBusinessRun(context.Context, *scheduler.Permit, auth.Principal, string, string, string, string, string, string, storage.QueueLimits) (storage.AcceptedRun, error)
 	GetRunDetail(context.Context, auth.Principal, string) (platformrun.Snapshot, *storage.BusinessResult, error)
 }
 
 type webBusinessService struct {
 	db           webBusinessStore
+	booking      webMockStore
+	submission   webMockStore
 	permit       *scheduler.Permit
 	root, model  string
 	enabled      bool
@@ -31,6 +34,33 @@ func (s *webBusinessService) observe(err error) {
 	if errors.Is(err, scheduler.ErrPermitLost) && s.lost != nil {
 		s.lost()
 	}
+}
+
+func (p *webPlatform) expenseCases(w http.ResponseWriter, r *http.Request, owner auth.Principal) {
+	if p.business == nil || !p.business.enabled {
+		unavailable(w)
+		return
+	}
+	grants, err := p.business.db.ListBusinessGrants(r.Context(), owner, expenseCapability)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	type item struct {
+		Reference string `json:"selection_ref"`
+		Label     string `json:"display_name"`
+	}
+	items := make([]item, 0, len(grants))
+	for _, g := range grants {
+		if _, label, ok := expenseFixture(g); ok {
+			items = append(items, item{g.Reference(owner), label})
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(struct {
+		Items []item `json:"items"`
+	}{items})
 }
 
 // Called inside the ordinary authenticated, CSRF-checked and owner-bound
@@ -53,7 +83,7 @@ func (p *webPlatform) admitBusiness(w http.ResponseWriter, r *http.Request, owne
 		_ = json.NewEncoder(w).Encode(item)
 		return
 	}
-	a, err := s.db.AcceptBusinessRun(r.Context(), s.permit, owner, sid, body.key, body.prompt, body.selection, body.contextVersion, s.limits)
+	a, err := s.db.AcceptBusinessRun(r.Context(), s.permit, owner, sid, body.key, body.prompt, body.selection, body.contextVersion, s.model, s.limits)
 	s.observe(err)
 	if err != nil {
 		writeRunError(w, err)

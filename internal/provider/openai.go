@@ -69,6 +69,18 @@ func NewZhipuOpenAIProvider(model string) *OpenAIProvider {
 }
 
 func (p *OpenAIProvider) Generate(ctx context.Context, msgs []schema.Message, availableTools []schema.ToolDefinition) (*schema.Message, error) {
+	return p.generate(ctx, msgs, availableTools, nil)
+}
+
+// GenerateJSON sends a tool-free request to endpoints supporting json_schema.
+func (p *OpenAIProvider) GenerateJSON(ctx context.Context, msgs []schema.Message, shape json.RawMessage) (*schema.Message, error) {
+	if !json.Valid(shape) {
+		return nil, errkind.Errorf(errkind.InvalidArgs, "无效的 JSON Schema")
+	}
+	return p.generate(ctx, msgs, nil, shape)
+}
+
+func (p *OpenAIProvider) generate(ctx context.Context, msgs []schema.Message, availableTools []schema.ToolDefinition, shape json.RawMessage) (*schema.Message, error) {
 	openaiMsgs, openaiTools := p.buildParams(msgs, availableTools)
 
 	params := openai.ChatCompletionNewParams{
@@ -78,6 +90,11 @@ func (p *OpenAIProvider) Generate(ctx context.Context, msgs []schema.Message, av
 	}
 	if len(openaiTools) > 0 {
 		params.Tools = openaiTools
+	}
+	if shape != nil {
+		params.ResponseFormat.OfJSONSchema = &shared.ResponseFormatJSONSchemaParam{
+			JSONSchema: shared.ResponseFormatJSONSchemaJSONSchemaParam{Name: "answer", Schema: shape, Strict: openai.Bool(true)},
+		}
 	}
 
 	resp, err := p.client.Chat.Completions.New(ctx, params)

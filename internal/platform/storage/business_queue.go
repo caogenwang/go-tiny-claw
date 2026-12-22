@@ -100,10 +100,11 @@ func (d *DB) readBusinessClaim(ctx context.Context, tx *sql.Tx, c ClaimedRun, st
 	}
 	b.Capability, b.CapabilityVersion = cap.String, uint32(cv.Int64)
 	if resource.Valid || grantVersion.Valid || resourceVersion.Valid || policyVersion.Valid {
-		selection.grant = &businessGrantBinding{capability: cap.String, resourceKey: resource.String, grantVersion: grantVersion.Int64, resourceVersion: resourceVersion.String, policyVersion: policyVersion.String}
+		selection.grant = &BusinessGrant{Capability: cap.String, ResourceKey: resource.String, GrantVersion: grantVersion.Int64, ResourceVersion: resourceVersion.String, PolicyVersion: policyVersion.String}
 		if !selection.requested || !selection.grant.valid() {
 			return nil, time.Time{}, session.ErrCorrupt
 		}
+		b.Grant = *selection.grant
 	}
 	b.SelectionRequested = selection.requested
 	// Check the stable grant after the queue, session and Run locks. Terminal

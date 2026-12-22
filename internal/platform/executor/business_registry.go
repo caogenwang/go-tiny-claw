@@ -30,9 +30,10 @@ type Capability struct {
 // ctx, validate binding, recheck current access, and construct a fresh Business
 // for this run. Tools are only obtained from the factory's returned Business.
 type BusinessRegistration struct {
-	Capability Capability
-	ToolNames  []string
-	Factory    func(context.Context, auth.Principal, json.RawMessage) (business.Business, error)
+	Capability        Capability
+	RequiresSelection bool
+	ToolNames         []string
+	Factory           func(context.Context, auth.Principal, json.RawMessage) (business.Business, error)
 }
 
 type BusinessRegistry struct {

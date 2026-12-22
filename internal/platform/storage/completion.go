@@ -107,7 +107,7 @@ func (d *DB) lockCompletion(ctx context.Context, tx *sql.Tx, id scheduler.Identi
 		return locked, err
 	}
 	// This also verifies attribution and checked usage over the full run range.
-	if _, err := d.runUsage(ctx, tx, p, binding.RunID); err != nil {
+	if _, err := d.rawRunUsage(ctx, tx, p, binding.RunID); err != nil {
 		return locked, err
 	}
 	status, reason, err := platformrun.Completion(current, before, s.head, tail, evidence)

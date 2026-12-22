@@ -37,10 +37,128 @@
     "/auth/session": {
       "get": {
         "operationId": "getAuthSession", "summary": "读取当前认证会话的 CSRF token 与可用模式",
-        "description": "business_auto:true 仅表示本部署开放酒店 Mock 入口；未启用则省略。不是新的身份或业务授权凭据。",
+        "description": "business_auto:true 仅表示本部署开放差旅 Mock 入口；未启用则省略。不是新的身份或业务授权凭据。",
         "responses": {
           "200": {"description": "当前认证会话", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AuthSession"}}}},
           "401": {"$ref": "#/components/responses/Unauthorized"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"}
+        }
+      }
+    },
+    "/api/v1/travel/expense-submissions/{rid}": {"get": {
+      "operationId":"getExpenseSubmission", "summary":"按原授权查询报销状态，不发送或应用回执",
+      "parameters":[{"$ref":"#/components/parameters/RunID"}],
+      "responses":{
+        "200":{"$ref":"#/components/responses/SubmissionState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},
+        "404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},"409":{"$ref":"#/components/responses/SubmissionConflict"},
+        "429":{"$ref":"#/components/responses/RateLimited"},"500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/expense-submissions/{rid}/prepare": {"post": {
+      "operationId":"prepareExpenseSubmission", "summary":"从已核验的材料和规则冻结金额、币种、审批号和证据行",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false},"example":{}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/SubmissionState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},
+        "403":{"$ref":"#/components/responses/CSRFRejected"},"404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},
+        "409":{"$ref":"#/components/responses/SubmissionConflict"},"413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},
+        "429":{"$ref":"#/components/responses/RateLimited"},"500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/expense-submissions/{rid}/confirm": {"post": {
+      "operationId":"confirmExpenseSubmission", "summary":"确认原快照并创建唯一意图，不提交",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/SubmissionRef"}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/SubmissionState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},
+        "403":{"$ref":"#/components/responses/CSRFRejected"},"404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},
+        "409":{"$ref":"#/components/responses/SubmissionConflict"},"413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},
+        "429":{"$ref":"#/components/responses/RateLimited"},"500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/expense-submissions/{rid}/submit": {"post": {
+      "operationId":"submitExpenseSubmission", "summary":"每个主体的同一材料版本只能发送一次，重复请求只读原状态",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/SubmissionRef"}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/SubmissionState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},
+        "403":{"$ref":"#/components/responses/CSRFRejected"},"404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},
+        "409":{"$ref":"#/components/responses/SubmissionConflict"},"413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},
+        "429":{"$ref":"#/components/responses/RateLimited"},"500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/expense-submissions/{rid}/reconcile": {"post": {
+      "operationId":"reconcileExpenseSubmission", "summary":"仅核对原意图、实例与冻结载荷，不补发",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/SubmissionRef"}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/SubmissionState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},
+        "403":{"$ref":"#/components/responses/CSRFRejected"},"404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},
+        "409":{"$ref":"#/components/responses/SubmissionConflict"},"413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},
+        "429":{"$ref":"#/components/responses/RateLimited"},"500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/hotel-bookings/{rid}": {"get": {
+      "operationId":"getHotelBooking", "summary":"按酒店推荐子任务读取预订状态，不准备、发送或应用回执",
+      "parameters":[{"$ref":"#/components/parameters/RunID"}],
+      "responses":{
+        "200":{"$ref":"#/components/responses/BookingState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},
+        "404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},"429":{"$ref":"#/components/responses/RateLimited"},
+        "500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/hotel-bookings/{rid}/prepare": {"post": {
+      "operationId":"prepareHotelBooking", "summary":"从已核验的私有快照准备 Mock 预订，每个子任务至多一份",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false},"example":{}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/BookingState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"$ref":"#/components/responses/CSRFRejected"},
+        "404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},"409":{"$ref":"#/components/responses/BookingConflict"},
+        "413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},"429":{"$ref":"#/components/responses/RateLimited"},
+        "500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/hotel-bookings/{rid}/confirm": {"post": {
+      "operationId":"confirmHotelBooking", "summary":"确认冻结的预订条件，原子保存唯一意图，不发送订单",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/BookingRef"}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/BookingState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"$ref":"#/components/responses/CSRFRejected"},
+        "404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},"409":{"$ref":"#/components/responses/BookingConflict"},
+        "413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},"429":{"$ref":"#/components/responses/RateLimited"},
+        "500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/hotel-bookings/{rid}/submit": {"post": {
+      "operationId":"submitHotelBooking", "summary":"先持久化未知状态，仅首次获得发送资格，重复提交只返回状态",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/BookingRef"}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/BookingState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"$ref":"#/components/responses/CSRFRejected"},
+        "404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},"409":{"$ref":"#/components/responses/BookingConflict"},
+        "413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},"429":{"$ref":"#/components/responses/RateLimited"},
+        "500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/hotel-bookings/{rid}/reconcile": {"post": {
+      "operationId":"reconcileHotelBooking", "summary":"只查原意图，回执缺失或不匹配保持未知，不补发",
+      "parameters":[{"$ref":"#/components/parameters/RunID"},{"$ref":"#/components/parameters/CSRF"}],
+      "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/BookingRef"}}}},
+      "responses":{
+        "200":{"$ref":"#/components/responses/BookingState"},"400":{"$ref":"#/components/responses/BadRequest"},"401":{"$ref":"#/components/responses/Unauthorized"},"403":{"$ref":"#/components/responses/CSRFRejected"},
+        "404":{"$ref":"#/components/responses/NotFound"},"405":{"$ref":"#/components/responses/MethodNotAllowed"},"409":{"$ref":"#/components/responses/BookingConflict"},
+        "413":{"$ref":"#/components/responses/TooLarge"},"415":{"$ref":"#/components/responses/UnsupportedMediaType"},"429":{"$ref":"#/components/responses/RateLimited"},
+        "500":{"$ref":"#/components/responses/InternalError"},"503":{"$ref":"#/components/responses/MockUnavailable"}
+      }
+    }},
+    "/api/v1/travel/expense-cases": {
+      "get": {
+        "operationId": "listExpenseCases", "summary": "列出本人可选的 Mock 报销单",
+        "description": "不接受查询参数。仅从本人的前 64 条有效授权中返回可用的模拟单据。引用绑定主体与授权、材料和规则版本，不是访问凭据。未启用返回 503。",
+        "responses": {
+          "200": {"description": "可选单据，未授权时 items 为空", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ExpenseCases"}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
+          "405": {"$ref": "#/components/responses/MethodNotAllowed"}, "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }
     },
@@ -118,7 +236,7 @@
       },
       "post": {
         "operationId": "submitRun", "summary": "持久接收任务并排队，不插入当前 Inbox",
-        "description": "任务与幂等记录同事务提交后才返回 202。重放返回原 queued 接收快照，最新状态需 GET run。每个业务轻量会话只接受一次用户提交；补问须在同一分组新建轻量会话，再提交服务端发出的 context_version。草稿失效、已消费或主体/分组不符返回同一 409。阶段 1 不提供可选择真实材料；selection_ref 不授权访问，与 context_version 同传也返回 409。",
+        "description": "任务与幂等记录同事务提交后才返回 202。重放返回原 queued 接收快照，最新状态需 GET run。每个业务轻量会话只接受一次用户提交；补问须在同一分组新建轻量会话，再提交服务端发出的 context_version。报销选单只传 listExpenseCases 返回的 selection_ref，可与报销补问版本同传。草稿已消费、失效、主体或分组不符、选单与草稿不匹配均返回 409。无草稿时失效引用不会获得材料。",
         "parameters": [{"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/IdempotencyKey"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SubmitRunRequest"}, "examples": {"chat": {"value": {"prompt": "检查语料中的配置错误"}}, "hotelMock": {"value": {"mode": "business_auto", "prompt": "北京国贸酒店，明天入住后天离店，两人，每晚600元以内"}}}}}},
         "responses": {
@@ -183,6 +301,7 @@
           "200": {"description": "一次读取的一致高水位；未读取成功不能以空列表冒充", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventPage"}}}},
           "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
           "404": {"$ref": "#/components/responses/NotFound"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"},
+          "410": {"description":"业务原始记录已归档，合法游标含原高水位均返回 evidence_expired。停止回放，另查任务。","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}},
           "429": {"$ref": "#/components/responses/RateLimited"}, "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }
@@ -200,6 +319,7 @@
           }, "content": {"text/event-stream": {"schema": {"type": "string"}, "example": "event: run_sync\ndata: {\"session_id\":\"s_demo0001\",\"refresh_runs\":true}\n\nevent: content\nid: s_demo0001:3\ndata: {\"seq\":\"3\",\"ts\":\"2026-12-06T00:00:00Z\",\"run_id\":\"r_demo0001\",\"type\":\"user/message\",\"data\":{\"content\":\"检查配置\"}}\n\nevent: checkpoint\nid: s_demo0001:5\ndata: {\"next_seq\":\"5\"}\n\n"}}},
           "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
           "404": {"$ref": "#/components/responses/NotFound"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"},
+          "410": {"description":"握手时原始记录已过期。连接中归档则发送无 id 的 stream_error/evidence_expired 后关闭，不重连。","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}},
           "429": {"$ref": "#/components/responses/RateLimited"}, "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }
@@ -226,6 +346,11 @@
       "Allow": {"description": "该路径允许的方法，不默认放开 HEAD/OPTIONS", "schema": {"type": "string"}}
     },
     "responses": {
+      "SubmissionState":{"description":"当前报销状态；仅成功返回编号。原授权或版本变化均为 404。","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ExpenseSubmission"}}}},
+      "SubmissionConflict":{"description":"409 submission_conflict；材料已提交、依据不符或状态冲突","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}},
+      "BookingState":{"description":"当前预订状态；非成功状态不返回订单号","content":{"application/json":{"schema":{"$ref":"#/components/schemas/HotelBooking"}}}},
+      "BookingConflict":{"description":"409 booking_conflict；缺少依据、报价过期、引用不匹配或状态冲突","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}},
+      "MockUnavailable":{"description":"503 service_unavailable；功能关闭或操作结果未确认，请先 GET 查询，未知只对账","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}},
       "BadRequest": {"description": "400 invalid_request / invalid_cursor / cursor_out_of_range / cursor_expired；未知字段、重复参数、空 prompt 或无效 JSON 都拒绝", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "Unauthorized": {"description": "401 unauthenticated；缺失/失效认证，不泄露资源是否存在", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "CSRFRejected": {"description": "403 csrf_rejected；缺失/失效 CSRF 或 Origin 不匹配", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
@@ -248,7 +373,37 @@
       "NullablePositiveSeq": {"oneOf": [{"$ref": "#/components/schemas/PositiveSeq"}, {"type": "null"}]},
       "Time": {"type": "string", "format": "date-time", "pattern": "Z$", "description": "UTC RFC3339 时间"},
       "NullableTime": {"oneOf": [{"$ref": "#/components/schemas/Time"}, {"type": "null"}]},
-      "AuthSession": {"type": "object", "additionalProperties": false, "required": ["csrf_token"], "properties": {"csrf_token": {"type": "string", "minLength": 16, "maxLength": 256}, "business_auto": {"const": true}}},
+      "AuthSession": {"type": "object", "additionalProperties": false, "required": ["csrf_token"], "properties": {"csrf_token": {"type": "string", "minLength": 16, "maxLength": 256}, "business_auto": {"const": true}, "hotel_booking":{"const":true}, "expense_submission":{"const":true}}},
+      "SubmissionRef":{"type":"object","additionalProperties":false,"required":["id","version","snapshot"],"properties":{
+        "id":{"type":"string","pattern":"^ex_[A-Za-z0-9_-]{43}$"},"version":{"type":"integer","minimum":1,"maximum":18446744073709551615},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+      }},
+      "ExpenseSubmission":{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["run_id","status"],"properties":{"run_id":{"$ref":"#/components/schemas/RunID"},"status":{"enum":["not_prepared","unavailable"]}}},
+        {"type":"object","additionalProperties":false,"required":["run_id","status","ref","display_name","amount","approval"],"properties":{
+          "run_id":{"$ref":"#/components/schemas/RunID"},"status":{"enum":["awaiting_confirmation","confirmed","submission_unknown"]},
+          "ref":{"$ref":"#/components/schemas/SubmissionRef"},"display_name":{"type":"string","minLength":1},
+          "amount":{"$ref":"#/components/schemas/ExpenseAmount"},"approval":{"$ref":"#/components/schemas/ExpenseApproval"}
+        }},
+        {"type":"object","additionalProperties":false,"required":["run_id","status","ref","display_name","amount","approval","number"],"properties":{
+          "run_id":{"$ref":"#/components/schemas/RunID"},"status":{"const":"mock_submitted"},"number":{"type":"string","pattern":"^MOCK-[A-Za-z0-9_-]{16}$"},
+          "ref":{"$ref":"#/components/schemas/SubmissionRef"},"display_name":{"type":"string","minLength":1},
+          "amount":{"$ref":"#/components/schemas/ExpenseAmount"},"approval":{"$ref":"#/components/schemas/ExpenseApproval"}
+        }}
+      ]},
+      "BookingRef":{"type":"object","additionalProperties":false,"required":["id","version","snapshot"],"properties":{
+        "id":{"type":"string","pattern":"^bk_[A-Za-z0-9_-]{43}$"},"version":{"type":"integer","minimum":1},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+      }},
+      "HotelBooking":{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["run_id","status"],"properties":{"run_id":{"$ref":"#/components/schemas/RunID"},"status":{"enum":["not_prepared","unavailable"]}}},
+        {"type":"object","additionalProperties":false,"required":["run_id","status","ref","offer","guests"],"properties":{
+          "run_id":{"$ref":"#/components/schemas/RunID"},"status":{"enum":["awaiting_confirmation","confirmed","submission_unknown"]},
+          "ref":{"$ref":"#/components/schemas/BookingRef"},"offer":{"$ref":"#/components/schemas/HotelMockRecommendation"},"guests":{"type":"integer","minimum":1,"maximum":8}
+        }},
+        {"type":"object","additionalProperties":false,"required":["run_id","status","ref","offer","guests","number"],"properties":{
+          "run_id":{"$ref":"#/components/schemas/RunID"},"status":{"const":"mock_booked"},"number":{"type":"string","pattern":"^MOCK-[A-Za-z0-9_-]{16}$"},
+          "ref":{"$ref":"#/components/schemas/BookingRef"},"offer":{"$ref":"#/components/schemas/HotelMockRecommendation"},"guests":{"type":"integer","minimum":1,"maximum":8}
+        }}
+      ]},
       "ConversationID": {"type": "string", "pattern": "^conv_[A-Za-z0-9_-]{43}$"},
       "ContextVersion": {"type": "string", "pattern": "^ctx_[A-Za-z0-9_-]{43}$"},
       "CreateSessionRequest": {"oneOf": [
@@ -307,13 +462,42 @@
           "event_range": {"$ref": "#/components/schemas/EventRange"}, "recorded_usage": {"$ref": "#/components/schemas/RecordedUsage"}, "business_result": {"$ref": "#/components/schemas/BusinessResult"}
         }}
       ]},
+      "ExpenseCases": {"type":"object","additionalProperties":false,"required":["items"],"properties":{"items":{"type":"array","maxItems":64,"items":{"$ref":"#/components/schemas/ExpenseCase"}}}},
+      "ExpenseCase": {"type":"object","additionalProperties":false,"required":["selection_ref","display_name"],"properties":{
+        "selection_ref":{"type":"string","pattern":"^expense[.][A-Za-z0-9_-]{43}$"},"display_name":{"type":"string","minLength":1}
+      }},
+      "ExpenseEvidence": {"type":"object","additionalProperties":false,"required":["ref","line"],"properties":{
+        "ref":{"type":"string","pattern":"^mock-[a-z0-9-]+$"},"line":{"type":"integer","minimum":1}
+      }},
+      "ExpenseAmount":{"type":"object","additionalProperties":false,"required":["fen","currency","evidence"],"properties":{
+        "fen":{"type":"integer","minimum":1},"currency":{"const":"CNY"},"evidence":{"$ref":"#/components/schemas/ExpenseEvidence"}
+      }},
+      "ExpenseApproval":{"type":"object","additionalProperties":false,"required":["number","evidence"],"properties":{
+        "number":{"type":"string","pattern":"^TR-[0-9]{4,12}$"},"evidence":{"$ref":"#/components/schemas/ExpenseEvidence"}
+      }},
+      "ExpensePrecheck": {"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["mock","outcome","reason","amount","approval"],"properties":{
+          "mock":{"const":true},"outcome":{"const":"precheck_draft"},"reason":{"const":"evidence_and_rules_checked"},
+          "amount":{"$ref":"#/components/schemas/ExpenseAmount"},"approval":{"$ref":"#/components/schemas/ExpenseApproval"}
+        }},
+        {"type":"object","additionalProperties":false,"required":["mock","outcome","reason","missing"],"properties":{
+          "mock":{"const":true},"outcome":{"const":"needs_materials"},"reason":{"const":"approval_missing"},
+          "missing":{"type":"array","minItems":1,"maxItems":1,"items":{"const":"approval_number"}}
+        }},
+        {"type":"object","additionalProperties":false,"required":["mock","outcome","reason"],"properties":{
+          "mock":{"const":true},"outcome":{"const":"needs_review"},
+          "reason":{"enum":["invalid_candidate","scope_mismatch","approval_inventory_conflict","amount_unverifiable","amount_evidence_mismatch","rule_not_satisfied","approval_unverifiable","approval_evidence_mismatch"]}
+        }}
+      ]},
       "BusinessResult": {"type": "object", "additionalProperties": false, "required": ["schema_version", "kind", "data"], "properties": {
-        "schema_version": {"const": 1}, "capability": {"const": "hotel"}, "capability_version": {"const": 1}, "kind": {"type": "string"}, "data": {"type": "object"}
+        "schema_version": {"const": 1}, "capability": {"enum": ["hotel", "expense"]}, "capability_version": {"const": 1}, "kind": {"type": "string"}, "data": {"type": "object"}
       }, "oneOf": [
         {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "routed"}, "data": {"type": "object", "additionalProperties": false, "required": ["child_run_id"], "properties": {"child_run_id": {"$ref": "#/components/schemas/RunID"}}}}},
-        {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "needs_input"}, "data": {"type": "object", "additionalProperties": false, "required": ["missing", "context_version"], "properties": {"missing": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"enum": ["city", "check_in", "check_out", "guests", "nightly_budget_fen"]}}, "context_version": {"$ref": "#/components/schemas/ContextVersion"}}}}},
-        {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "hotel_recommendation"}, "data": {"$ref": "#/components/schemas/HotelMockRecommendation"}}},
-        {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "hotel_no_offers"}, "data": {"type": "object", "additionalProperties": false, "required": ["mock"], "properties": {"mock": {"const": true}}}}},
+        {"required": ["capability", "capability_version"], "properties": {"capability":{"const":"expense"},"kind":{"const":"needs_input"},"data":{"type":"object","additionalProperties":false,"required":["missing","context_version"],"properties":{"missing":{"type":"array","minItems":1,"maxItems":1,"items":{"const":"selection_ref"}},"context_version":{"$ref":"#/components/schemas/ContextVersion"}}}}},
+        {"required": ["capability", "capability_version"], "properties": {"capability":{"const":"expense"},"kind":{"const":"expense_precheck"},"data":{"$ref":"#/components/schemas/ExpensePrecheck"}}},
+        {"required": ["capability", "capability_version"], "properties": {"capability":{"const":"hotel"},"kind": {"const": "needs_input"}, "data": {"type": "object", "additionalProperties": false, "required": ["missing", "context_version"], "properties": {"missing": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"enum": ["city", "check_in", "check_out", "guests", "nightly_budget_fen"]}}, "context_version": {"$ref": "#/components/schemas/ContextVersion"}}}}},
+        {"required": ["capability", "capability_version"], "properties": {"capability":{"const":"hotel"},"kind": {"const": "hotel_recommendation"}, "data": {"$ref": "#/components/schemas/HotelMockRecommendation"}}},
+        {"required": ["capability", "capability_version"], "properties": {"capability":{"const":"hotel"},"kind": {"const": "hotel_no_offers"}, "data": {"type": "object", "additionalProperties": false, "required": ["mock"], "properties": {"mock": {"const": true}}}}},
         {"properties": {"kind": {"const": "unavailable"}, "capability": false, "capability_version": false, "data": {"type": "object", "additionalProperties": false, "required": ["reason"], "properties": {"reason": {"enum": ["canceled", "authorization_changed", "precheck_failed"]}}}}}
       ]},
       "HotelMockRecommendation": {"type": "object", "additionalProperties": false, "required": ["mock", "hotel", "room", "city", "area", "check_in", "check_out", "total_fen", "currency", "cancel_terms", "expires_at", "partial"], "properties": {
@@ -360,7 +544,7 @@
         "reset": {"type": "boolean", "description": "首次发送或重连时为 true，用当前全文替换预览。"}, "text": {"type": "string", "minLength": 1}
       }},
       "RunSync": {"type": "object", "additionalProperties": false, "required": ["session_id", "refresh_runs"], "properties": {"session_id": {"$ref": "#/components/schemas/SessionID"}, "refresh_runs": {"const": true}}},
-      "ErrorCode": {"type": "string", "enum": ["invalid_request", "invalid_cursor", "cursor_out_of_range", "cursor_expired", "unauthenticated", "csrf_rejected", "not_found", "method_not_allowed", "recovery_required", "idempotency_conflict", "idempotency_in_progress", "deletion_in_progress", "session_busy", "session_not_empty", "restart_not_interrupted", "corpus_unavailable", "business_context_stale", "business_session_used", "session_mode_mismatch", "request_too_large", "unsupported_media_type", "quota_exceeded", "internal_error", "service_unavailable"]},
+      "ErrorCode": {"type": "string", "enum": ["invalid_request", "invalid_cursor", "cursor_out_of_range", "cursor_expired", "evidence_expired", "unauthenticated", "csrf_rejected", "not_found", "method_not_allowed", "recovery_required", "idempotency_conflict", "idempotency_in_progress", "deletion_in_progress", "session_busy", "session_not_empty", "restart_not_interrupted", "corpus_unavailable", "business_context_stale", "business_session_used", "session_mode_mismatch", "booking_conflict", "submission_conflict", "request_too_large", "unsupported_media_type", "quota_exceeded", "internal_error", "service_unavailable"]},
       "ErrorEnvelope": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"type": "object", "additionalProperties": false, "required": ["code", "message", "request_id"], "properties": {"code": {"$ref": "#/components/schemas/ErrorCode"}, "message": {"type": "string", "minLength": 1, "maxLength": 300}, "request_id": {"type": "string", "pattern": "^req_[A-Za-z0-9_-]{8,64}$"}}}}}
     }
   }

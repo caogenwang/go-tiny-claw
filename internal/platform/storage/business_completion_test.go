@@ -70,8 +70,8 @@ func TestBusinessCompletionSeparatesMissingAndUnresolvedSelection(t *testing.T) 
 		{"missing evidence is a precheck failure", businessSelection{}, nil, platformrun.BusinessUnavailablePrecheck, false},
 		{"supplied but unresolved selection is unavailable", businessSelection{requested: true}, &ref, platformrun.BusinessUnavailableAuthorization, false},
 		{"authorization takes precedence over missing evidence", businessSelection{requested: true}, nil, platformrun.BusinessUnavailableAuthorization, false},
-		{"malformed persisted grant is a storage error", businessSelection{requested: true, grant: &businessGrantBinding{grantVersion: 1}}, &ref, platformrun.BusinessPublishNothing, true},
-		{"grant without a selection is a storage error", businessSelection{grant: &businessGrantBinding{capability: "receipt", resourceKey: "case.1", grantVersion: 1, resourceVersion: "v1", policyVersion: "p1"}}, &ref, platformrun.BusinessPublishNothing, true},
+		{"malformed persisted grant is a storage error", businessSelection{requested: true, grant: &BusinessGrant{GrantVersion: 1}}, &ref, platformrun.BusinessPublishNothing, true},
+		{"grant without a selection is a storage error", businessSelection{grant: &BusinessGrant{Capability: "receipt", ResourceKey: "case.1", GrantVersion: 1, ResourceVersion: "v1", PolicyVersion: "p1"}}, &ref, platformrun.BusinessPublishNothing, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := d.decideBusinessCompletion(context.Background(), nil, c, tc.selection, tc.ref)
@@ -83,7 +83,7 @@ func TestBusinessCompletionSeparatesMissingAndUnresolvedSelection(t *testing.T) 
 }
 
 func TestBusinessGrantComparisonChecksEveryVersion(t *testing.T) {
-	binding := businessGrantBinding{capability: "receipt", resourceKey: "case.1", grantVersion: 1, resourceVersion: "v1", policyVersion: "p1"}
+	binding := BusinessGrant{Capability: "receipt", ResourceKey: "case.1", GrantVersion: 1, ResourceVersion: "v1", PolicyVersion: "p1"}
 	current := businessGrantState{allowed: true, grantVersion: 1, resourceVersion: "v1", policyVersion: "p1"}
 	if !binding.valid() || binding.compare(current) != platformrun.BusinessAuthorizationCurrent {
 		t.Fatal("matching grant rejected")

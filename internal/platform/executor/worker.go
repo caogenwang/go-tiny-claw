@@ -198,9 +198,11 @@ func (w *Worker) queueTransition(unconfirmed error, apply func(context.Context) 
 	if w.ctx.Err() != nil || w.executor.isStopped() {
 		return nil // No operation started; not an ambiguous write.
 	}
-	op, cancel := context.WithTimeout(w.ctx, w.config.OperationTimeout)
+	// Shutdown seals admission, but an admitted transaction needs its own
+	// deadline so service cancellation cannot invalidate a successful ACK.
+	op, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), w.config.OperationTimeout)
 	defer cancel()
-	if op.Err() != nil {
+	if w.ctx.Err() != nil || op.Err() != nil {
 		return nil
 	}
 	// Stop admission on timeout even if an adapter has not returned. Join the

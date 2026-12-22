@@ -19,11 +19,21 @@ type openAIRequest struct {
 	Model               string          `json:"model"`
 	Messages            []openAIMessage `json:"messages"`
 	Tools               []openAITool    `json:"tools,omitempty"`
+	ResponseFormat      *responseFormat `json:"response_format,omitempty"`
 	MaxCompletionTokens int             `json:"max_completion_tokens"`
 	N                   int             `json:"n"`
 	Stream              bool            `json:"stream"`
 	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
 	Store               bool            `json:"store"`
+}
+type responseFormat struct {
+	Type       string         `json:"type"`
+	JSONSchema responseSchema `json:"json_schema"`
+}
+type responseSchema struct {
+	Name   string          `json:"name"`
+	Strict bool            `json:"strict"`
+	Schema json.RawMessage `json:"schema"`
 }
 type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
@@ -71,7 +81,10 @@ func (b *OpenAIBackend) requestBody(msgs []schema.Message, tools []schema.ToolDe
 	if len(msgs) == 0 || len(msgs) > 4096 || len(tools) > 128 {
 		return nil, run.ErrCallBound
 	}
-	request := openAIRequest{Model: b.model, MaxCompletionTokens: output, N: 1, Stream: stream}
+	if b.format != nil && (stream || len(tools) != 0) {
+		return nil, run.ErrCallBound
+	}
+	request := openAIRequest{Model: b.model, MaxCompletionTokens: output, N: 1, Stream: stream, ResponseFormat: b.format}
 	if stream {
 		request.StreamOptions = &streamOptions{IncludeUsage: true}
 	}
@@ -169,6 +182,7 @@ func uniqueJSONObject(data []byte) bool { return uniqueJSONDocument(data, false)
 // despite not being duplicate JSON keys. JSON Schema property names in requests
 // remain case-sensitive and are not subject to this response-only rule.
 var responseWireKeys = map[string]bool{
+	"text": true, "model": true,
 	"delta": true, "error": true, "choices": true, "index": true, "finish_reason": true, "message": true,
 	"role": true, "content": true, "tool_calls": true, "id": true, "type": true,
 	"function": true, "name": true, "arguments": true, "usage": true,

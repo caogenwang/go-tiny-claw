@@ -12,9 +12,8 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/session"
 )
 
-// RunUsage reads ONLY this run's committed interval in one consistent snapshot.
-// Pages are bounded; there is no second persisted token counter or session/end
-// snapshot substitute. A concurrently appended event is observed on a later call.
+// RunUsage uses the verified interval, or its frozen counts after archival.
+// session/end totals are never a substitute for per-message evidence.
 func (d *DB) RunUsage(ctx context.Context, p auth.Principal, rid string) (platformrun.RecordedUsage, error) {
 	if !p.Valid() || !workspace.ValidRunID(rid) {
 		return platformrun.RecordedUsage{}, workspace.ErrNotFound
@@ -37,6 +36,31 @@ func (d *DB) RunUsage(ctx context.Context, p auth.Principal, rid string) (platfo
 }
 
 func (d *DB) runUsage(ctx context.Context, tx *sql.Tx, p auth.Principal, rid string) (platformrun.RecordedUsage, error) {
+	var u platformrun.RecordedUsage
+	var valid, hasEvents bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(u.completeness,''),u.prompt_tokens,u.completion_tokens,r.start_seq IS NOT NULL,
+		b.archived_head=s.head_seq AND r.status IN ('succeeded','failed','canceled','interrupted')
+		AND u.run_id IS NOT NULL AND r.version=u.run_version
+		AND (r.before_seq,r.start_seq,r.end_seq) IS NOT DISTINCT FROM (u.before_seq,u.start_seq,u.end_seq)
+		AND NOT EXISTS (SELECT 1 FROM `+d.schema+`.web_events e WHERE e.session_id=s.id AND e.seq>1)
+		FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id
+		JOIN `+d.schema+`.web_business_budgets b ON b.session_id=r.business_budget_session
+		LEFT JOIN `+d.schema+`.web_business_usage u ON u.run_id=r.id AND u.session_id=s.id
+		WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND b.archived_at IS NOT NULL`, rid, p.TenantID, p.UserID).
+		Scan(&u.Completeness, &u.PromptTokens, &u.CompletionTokens, &hasEvents, &valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d.rawRunUsage(ctx, tx, p, rid)
+	}
+	if err != nil {
+		return platformrun.RecordedUsage{}, err
+	}
+	if !valid || u.Validate(hasEvents) != nil {
+		return platformrun.RecordedUsage{}, session.ErrCorrupt
+	}
+	return u, nil
+}
+
+func (d *DB) rawRunUsage(ctx context.Context, tx *sql.Tx, p auth.Principal, rid string) (platformrun.RecordedUsage, error) {
 	var sid string
 	var head int64
 	var before, start, end sql.NullInt64

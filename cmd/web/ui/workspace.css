@@ -54,6 +54,14 @@ button, input, select, textarea { font: inherit; }
 }
 #business-card > * { margin: 4px 0; }
 #business-card .section-note { color: var(--success); font-weight: 600; }
+#expense-picker:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#expense-case { width: auto; max-width: 100%; min-width: 0; }
+#expense-picker label { margin: 0; }
 
 button, select, input, textarea { border-radius: 10px; }
 button { cursor: pointer; }
@@ -506,6 +514,18 @@ textarea::placeholder, input::placeholder { color: var(--faint); }
 .composer-footer { padding: 7px 3px 0 8px; }
 .pending-notice { margin: 8px 0 0; padding: 9px 11px; border: 1px solid #826c3b; border-radius: 10px; color: var(--warning); background: #4d3d1d66; }
 
+/* Keep results and the composer in one scroll area when an expanded run
+   list leaves too little room for an independently scrolling transcript. */
+@media (max-width: 840px), (max-height: 800px) {
+  .conversation-main:has(#expense-picker:not([hidden]), #business-card:not([hidden])) {
+    overflow-y: auto;
+    & .messages-panel { flex: none; overflow: visible; }
+    & .chat-column { min-height: 0; }
+    & .conversation-dock { margin-top: auto; }
+    & .conversation-dock::before { display: none; }
+  }
+}
+
 @media (max-width: 840px) {
   :root { --sidebar-width: 248px; }
   .workspace-grid { grid-template-columns: 1fr; grid-template-rows: minmax(0, 220px) minmax(0, 1fr); }
@@ -535,6 +555,18 @@ textarea::placeholder, input::placeholder { color: var(--faint); }
   .composer-footer { align-items: flex-end; }
   .composer-footer .helper-text { max-width: 58%; }
   .input-row { display: grid; grid-template-columns: 1fr; }
+}
+
+@media (max-width: 560px) {
+  .conversation:has(#expense-picker:not([hidden]), #business-card:not([hidden])) {
+    & .conversation-header { display: flex; align-items: center; gap: 6px; }
+    & .conversation-header .eyebrow, & .chat-column > .section-heading { display: none; }
+    & .connection-pill { margin-top: 0; }
+    & .chat-column { padding-block: 0; }
+    & .runs-panel > summary { padding-block: 8px; }
+    & .runs-panel > summary .eyebrow { display: none; }
+    & .composer-box textarea { min-height: 64px; height: 72px; }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

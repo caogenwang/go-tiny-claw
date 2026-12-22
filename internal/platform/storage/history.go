@@ -35,7 +35,10 @@ func (d *DB) HistoryPage(ctx context.Context, p auth.Principal, sid string, afte
 	defer tx.Rollback()
 	var head int64
 	var kind string
-	err = tx.QueryRowContext(ctx, `SELECT head_seq,kind FROM `+d.schema+`.web_sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3`, sid, p.TenantID, p.UserID).Scan(&head, &kind)
+	var archived sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT s.head_seq,s.kind,b.archived_head FROM `+d.schema+`.web_sessions s
+		LEFT JOIN `+d.schema+`.web_business_budgets b ON b.session_id=s.id
+		WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, sid, p.TenantID, p.UserID).Scan(&head, &kind, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return none, false, workspace.ErrNotFound
 	}
@@ -47,6 +50,12 @@ func (d *DB) HistoryPage(ctx context.Context, p auth.Principal, sid string, afte
 	}
 	if after > head {
 		return none, false, replay.ErrCursorAhead
+	}
+	if archived.Valid {
+		if archived.Int64 != head || kind != "business" {
+			return none, false, session.ErrCorrupt
+		}
+		return none, false, replay.ErrEvidenceExpired
 	}
 	rows, err := d.historyRows(ctx, tx, sid, after, head, limit)
 	if err != nil {

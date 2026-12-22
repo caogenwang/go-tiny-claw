@@ -27,13 +27,20 @@ import (
 	workspace "github.com/caogenwang/go-tiny-claw/internal/platform/session"
 )
 
-// Explicit opt-in: builds the production binary, opens only loopback listeners,
-// and reuses the guarded PG fixture (new random schema, never an existing one).
-func TestPostgresWebOutputProcess(t *testing.T) {
-	if os.Getenv("CLAW_WEB_PROCESS_TEST") != "1" {
-		t.Skip("set CLAW_WEB_PROCESS_TEST=1 with the local test database to run the binary")
-	}
-	d := postgresFixture(t)
+type webProcessFixture struct {
+	start   func() *outputProcess
+	roots   workspace.Roots
+	traces  string
+	full    []byte
+	other   auth.Principal
+	runtime map[string]any
+	blocked <-chan struct{}
+	unblock func()
+}
+
+// Build the production binary with a private workspace and a loopback chat model.
+func newWebProcessFixture(t *testing.T, d *DB, business bool) webProcessFixture {
+	t.Helper()
 	base := t.TempDir()
 	bin := filepath.Join(base, "web")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../../cmd/web").CombinedOutput(); err != nil {
@@ -124,9 +131,9 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 		send(`{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}`)
 		send("[DONE]")
 	}))
-	defer mock.Close()
+	t.Cleanup(mock.Close)
 	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
+	t.Cleanup(unblock)
 	// Keep configuration keys in sync with the operator's checked-in sample.
 	example, err := os.ReadFile("../../../docs/web-platform-local.example.json")
 	if err != nil {
@@ -138,6 +145,9 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	}
 	runtime := cfg["runtime"].(map[string]any)
 	runtime["thinking"] = true
+	if business {
+		runtime["business_mock"], runtime["concurrency"] = true, 1
+	}
 	model := runtime["model"].(map[string]any)
 	model["base_url"], model["bounds_verified"], model["name"] = mock.URL+"/v1", true, "fixture-model"
 	delete(model, "api_key_file")
@@ -145,15 +155,33 @@ func TestPostgresWebOutputProcess(t *testing.T) {
 	other := auth.Principal{TenantID: pgOwner.TenantID, UserID: "other_user"}
 	cfg["roots"], cfg["local_principals"] = roots, []auth.Principal{pgOwner, other}
 	cfg["corpora"] = []workspace.Corpus{{ID: "c_fixture001", Name: "fixture", Version: "v1", SHA256: digest, Directory: "fixture", Readers: []auth.Principal{pgOwner}}}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
+	start := func() *outputProcess {
+		t.Helper()
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.CreateTemp(base, "web-*.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = config.Write(raw)
+		if closeErr := config.Close(); err != nil || closeErr != nil {
+			t.Fatal("cannot write private fixture config")
+		}
+		return startOutputProcess(t, bin, config.Name(), base)
 	}
-	config := filepath.Join(base, "web.json")
-	if err := os.WriteFile(config, raw, 0600); err != nil {
-		t.Fatal(err)
+	return webProcessFixture{start: start, roots: roots, traces: traces, full: full, other: other, runtime: runtime, blocked: blocked, unblock: unblock}
+}
+
+func TestPostgresWebOutputProcess(t *testing.T) {
+	if os.Getenv("CLAW_WEB_PROCESS_TEST") != "1" {
+		t.Skip("set CLAW_WEB_PROCESS_TEST=1 with the local test database to run the binary")
 	}
-	start := func() *outputProcess { return startOutputProcess(t, bin, config, base) }
+	d := postgresFixture(t)
+	f := newWebProcessFixture(t, d, false)
+	start, roots, traces, full := f.start, f.roots, f.traces, f.full
+	other, runtime, blocked, unblock := f.other, f.runtime, f.blocked, f.unblock
 	app := start()
 	if chrome := os.Getenv("CLAW_WEB_BROWSER_BIN"); chrome != "" {
 		t.Run("browser_create_workspace", func(t *testing.T) {

@@ -36,6 +36,52 @@ func modelFixture(t *testing.T, body string, stream bool) string {
 	return s.URL
 }
 
+func TestOpenAIJSONWireFormat(t *testing.T) {
+	for _, structured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("schema=%t", structured), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				if request["tools"] != nil || request["tool_choice"] != nil {
+					t.Error("unexpected tools")
+				}
+				if structured {
+					var format struct {
+						Type       string `json:"type"`
+						JSONSchema struct {
+							Name   string         `json:"name"`
+							Strict bool           `json:"strict"`
+							Schema map[string]any `json:"schema"`
+						} `json:"json_schema"`
+					}
+					if json.Unmarshal(request["response_format"], &format) != nil || format.Type != "json_schema" || !format.JSONSchema.Strict || format.JSONSchema.Name != "answer" || format.JSONSchema.Schema["type"] != "object" {
+						t.Error("expected strict JSON schema")
+					}
+				} else if request["response_format"] != nil {
+					t.Error("ordinary request has response_format")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}`)
+			}))
+			defer s.Close()
+			p := NewOpenAICompatibleProvider(s.URL, "test", "test")
+			var m *schema.Message
+			var err error
+			if structured {
+				m, err = p.GenerateJSON(t.Context(), nil, json.RawMessage(`{"type":"object"}`))
+			} else {
+				m, err = p.Generate(t.Context(), nil, nil)
+			}
+			if err != nil || m == nil || m.Content != "{}" || m.Stop != "stop" {
+				t.Fatal("bad reply", err)
+			}
+		})
+	}
+}
+
 func TestOpenAIObservations(t *testing.T) {
 	const call = `"tool_calls":[{"type":"function","id":"c","function":{"name":"read_file","arguments":"{}"}}]`
 	for _, tc := range []struct{ reason, refusal, stop string }{

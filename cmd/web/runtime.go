@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -48,6 +49,7 @@ type webRuntime struct {
 	previews            replyPreviews
 	replay              *eventstream.Hub
 	replayListenerDone  chan struct{}
+	archiveDone         chan struct{}
 	watchDone           chan struct{}
 	stopOnce, closeOnce sync.Once
 	gate                sync.Mutex
@@ -101,6 +103,9 @@ func (r *webRuntime) Close(prior error) error {
 			<-r.watchDone
 		}
 		r.requests.Wait()
+		if r.archiveDone != nil {
+			<-r.archiveDone
+		}
 		if r.replayListenerDone != nil {
 			<-r.replayListenerDone
 		}
@@ -260,7 +265,7 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 	}
 	execConfig := c.executorConfig(backend, turns, tokens, duration)
 	execConfig.Preview = r.previews.publish
-	if err := db.BusinessStartup(serviceCtx, permit, businessRoot, c.Model.Name, c.BusinessMock); err != nil {
+	if err := db.BusinessStartup(serviceCtx, permit, businessRoot, c.businessModelID(), c.BusinessMock); err != nil {
 		return r, err
 	}
 	if c.BusinessMock {
@@ -268,7 +273,7 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		if err := os.Mkdir(businessRoot, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return r, err
 		}
-		execConfig.Business, err = newWebHotelBusiness()
+		execConfig.Business, err = c.travelBusiness(time.Now, db)
 		if err != nil {
 			return r, err
 		}
@@ -284,7 +289,7 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		queue = executor.BusinessQueue{PostgresRepository: repo}
 	}
 	worker, err := executor.NewWorker(serviceCtx, e, queue, executor.WorkerConfig{Concurrency: c.Concurrency,
-		Limits:           storage.ExecutionLimits{Global: c.Concurrency, PerTenant: c.PerTenantExecutors},
+		Limits:       storage.ExecutionLimits{Global: c.Concurrency, PerTenant: c.PerTenantExecutors},
 		PollInterval: 200 * time.Millisecond, OperationTimeout: 5 * time.Second})
 	if err != nil {
 		return r, err
@@ -297,9 +302,40 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 		defer close(r.replayListenerDone)
 		db.ListenReplay(serviceCtx, r.replay.Wake, r.replay.WakeAll)
 	}()
+	if c.BusinessArchive {
+		r.archiveDone = make(chan struct{})
+		go func() {
+			defer close(r.archiveDone)
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-serviceCtx.Done():
+					return
+				case <-ticker.C:
+					sid, err := db.ArchiveBusiness(serviceCtx, permit)
+					if err != nil {
+						if serviceCtx.Err() == nil {
+							log.Print("[Web] 业务归档已暂停，需核对持久状态")
+						}
+						return
+					}
+					if sid != "" {
+						r.replay.Wake(sid)
+					}
+				}
+			}
+		}()
+	}
 	r.runs = &durableRuns{db: db, permit: permit, catalog: catalog, limits: c.QueueLimits.storage(),
 		notify: worker.Notify, lost: r.Stop}
-	r.business = &webBusinessService{db: db, permit: permit, root: businessRoot, model: c.Model.Name, enabled: c.BusinessMock, limits: c.QueueLimits.storage(), notify: worker.Notify, lost: r.Stop}
+	r.business = &webBusinessService{db: db, permit: permit, root: businessRoot, model: c.businessModelID(), enabled: c.BusinessMock, limits: c.QueueLimits.storage(), notify: worker.Notify, lost: r.Stop}
+	if c.HotelBooking {
+		r.business.booking = db
+	}
+	if c.ExpenseSubmission {
+		r.business.submission = db
+	}
 	r.outputs = &runOutputs{db: db, files: allocator, catalog: catalog, fault: r.Stop}
 	r.sessions = &durableSessions{db: db, workspaces: manager, catalog: catalog, model: c.Model.Name,
 		checkPermit: permitCheck(permit), fault: r.Stop}

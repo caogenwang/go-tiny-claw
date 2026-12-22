@@ -74,7 +74,7 @@ func execute(ctx context.Context, args []string, out, diagnostics io.Writer) err
 		p = &hotelScript{query: q, clarify: *scenario == "clarify"}
 		*model = "travel-scripted"
 	} else {
-		p = provider.NewOpenAICompatibleProvider("http://127.0.0.1:1234/v1", "", *model)
+		p = newLocalTravelModel(*model, "hotel")
 	}
 	if *prompt == "" {
 		*prompt = demoPrompt

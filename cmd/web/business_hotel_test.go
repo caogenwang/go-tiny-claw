@@ -92,9 +92,16 @@ func webHotelTestEvidence(t *testing.T, b business.Business, work string, claim 
 	if prompt == "" {
 		prompt = "合成测试"
 	}
+	model, duration := claim.Model, 5*time.Second
+	if model == "" {
+		model = "scripted-offline"
+	}
+	if strings.HasPrefix(model, "local-json-v1:") || strings.HasPrefix(model, "local-qwen-raw-v1:") {
+		duration = time.Minute
+	}
 	res, err := harness.Run(t.Context(), b, harness.Options{
 		WorkDir: work, SessionID: claim.SessionID, RunID: claim.Binding.RunID,
-		Provider: script, Model: "scripted-offline", Prompt: prompt, MaxTurns: 4, MaxTokens: 65536, MaxDuration: 5 * time.Second,
+		Provider: script, Model: model, Prompt: prompt, MaxTurns: 4, MaxTokens: 65536, MaxDuration: duration,
 		Verification: &harness.VerificationPlan{Kind: "json", RequiredKeys: []string{"kind"}},
 		TraceOutput:  func(context.Context, *observability.Span) error { return nil },
 	})
@@ -106,7 +113,7 @@ func webHotelTestEvidence(t *testing.T, b business.Business, work string, claim 
 		}()
 	}
 	if err != nil || res == nil || res.Session == nil {
-		t.Fatalf("scripted Harness: %v", err)
+		t.Fatalf("travel Harness: %v", err)
 	}
 	events, err := res.Session.Events(t.Context())
 	if err != nil || len(events) <= int(claim.BeforeSeq) {
@@ -294,12 +301,16 @@ func TestWebHotelReadOnlyVerifiedProjection(t *testing.T) {
 				t.Fatalf("incorrect verification: %+v, %v", got, err)
 			}
 			if tc.kind == "hotel_no_offers" {
-				if string(got.Data) != `{"mock":true}` {
+				if len(got.Preparation) != 0 || string(got.Data) != `{"mock":true}` {
 					t.Fatalf("unsafe no-offers projection: %s", got.Data)
 				}
 				return
 			}
 			fields := webHotelObject(got.Data, "mock", "hotel", "room", "city", "area", "check_in", "check_out", "total_fen", "currency", "cancel_terms", "free_cancel_until", "expires_at", "partial")
+			var frozen hotel.BookingSnapshot
+			if json.Unmarshal(got.Preparation, &frozen) != nil || frozen.Query != q || frozen.Offer.ID == "" || frozen.Offer.Capacity < q.Guests || frozen.Offer.TotalFen != 98000 {
+				t.Fatal("missing verified private offer or search conditions")
+			}
 			var card webHotelRecommendation
 			if len(fields) != 13 || json.Unmarshal(got.Data, &card) != nil || !card.Mock || card.Hotel != "模拟国贸酒店" || card.Room != "双床房" ||
 				card.CheckIn != q.CheckIn || card.CheckOut != q.CheckOut || card.TotalFen != 98_000 || card.Currency != "CNY" || card.FreeCancelUntil == nil ||
@@ -367,11 +378,10 @@ func TestWebHotelReadOnlyVerifiedProjection(t *testing.T) {
 	}
 }
 
-func TestWebHotelMockBackendUsesControlledProviderAndRealReceipt(t *testing.T) {
-	cfg, err := webHotelBusinessWithClock(func() time.Time { return webHotelTestAcceptedAt })
-	if err != nil {
-		t.Fatal(err)
-	}
+type travelTestRun func(string, string, storage.ClaimedRun) (storage.ClaimedEvidence, *storage.BusinessCandidate)
+
+func controlledTravelRun(t *testing.T, cfg *executor.BusinessConfig) travelTestRun {
+	t.Helper()
 	slots, err := scheduler.NewCallSlots(scheduler.CallSlotLimits{Global: 1, PerTenant: 1, WaitTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +391,7 @@ func TestWebHotelMockBackendUsesControlledProviderAndRealReceipt(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	run := func(work, trace string, claim storage.ClaimedRun) (storage.ClaimedEvidence, *storage.BusinessCandidate) {
+	return func(work, trace string, claim storage.ClaimedRun) (storage.ClaimedEvidence, *storage.BusinessCandidate) {
 		t.Helper()
 		var key executor.Capability
 		tokens, calls := 120_000, 1
@@ -407,12 +417,37 @@ func TestWebHotelMockBackendUsesControlledProviderAndRealReceipt(t *testing.T) {
 			}
 		}()
 		evidence := webHotelTestEvidence(t, b, work, claim, group.Main())
+		if strings.HasPrefix(claim.Model, "local-") {
+			var charged, attempts int
+			for _, e := range evidence.Events {
+				if e.Type != session.TypeAssistantMessage {
+					continue
+				}
+				var msg session.AssistantMessage
+				if e.Decode(&msg) != nil || msg.Usage == nil {
+					t.Fatal("missing usage for settlement")
+				}
+				charged += msg.Usage.PromptTokens + msg.Usage.CompletionTokens
+				attempts++
+			}
+			if state := budget.State(); state.Blocked || state.Calls != attempts || state.ChargedTokens != charged || slots.State().Active != 0 {
+				t.Fatalf("stage settlement mismatch: state=%+v events=%d tokens=%d", state, attempts, charged)
+			}
+		}
 		got, err := cfg.Verify(t.Context(), claim, evidence)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return evidence, got
 	}
+}
+
+func TestWebHotelMockBackendUsesControlledProviderAndRealReceipt(t *testing.T) {
+	cfg, err := webHotelBusinessWithClock(func() time.Time { return webHotelTestAcceptedAt })
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := controlledTravelRun(t, cfg)
 	for _, tc := range []struct {
 		name, prompt, kind string
 		followup           bool
