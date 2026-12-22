@@ -9,7 +9,7 @@
 1. 仅接受显式 `-local-dev-auth` 与回环 IP；生产认证适配仍缺失，生产模式拒绝启动。
 2. 读取私有平台配置，必须有 `runtime`。signal/service context 与 HTTP 请求 context 分离。
 3. 取得同一持久本机 permit；配置中的 deployment/machine/state 必须长期固定。不能通过换目录或机器标识绕过旧执行归属。
-4. 应用从私有连接文件打开有界 PostgreSQL pool；只 CheckVersion，不自动迁移、创建 schema/角色或重启数据库。当前二进制要求 schema v5。升级时先停止旧实例并显式迁移。v5 增加空会话的持久化删除意图。v3 接入事务通知，v4 为队列和最近终态增加索引，见[任务状态订阅与升级](web-event-replay.md#独立任务状态订阅内部组件)。
+4. 应用从私有连接文件打开有界 PostgreSQL pool；只 CheckVersion，不自动迁移、创建 schema/角色或重启数据库。当前二进制要求 schema **v9**。升级时先停止旧实例并备份，再按[部署手册](deployment.md#persistent-web)显式运行 `web-migrate -apply`。v6–v9 的差旅升级见[垂类开发报告](web-vertical-business-development-report.md)；v5 增加空会话的持久化删除意图，v3/v4 的事务通知与索引见[任务状态订阅与升级](web-event-replay.md#独立任务状态订阅内部组件)。
 5. StartInstance 核对旧机器/锁身份，原子中断已知旧代次；未知归属拒绝。
 6. 构造 Manager 并先处理持久化的空会话删除意图。核实归属和工作区证据，完成文件清理及数据库收尾，遇到不一致即停止启动。随后在已登记代次的 permit 下读取有限、完整、同一 DB 快照的会话来源清单，核对 owner/固定 model/seq=1。未接受创建占位直接拒绝，不按年龄接管。
 7. VerifyStartup 对照全部 journal/marker/files 与 DB 清单；拒绝未知目录、缺少 DB 的 journal、未知临时 journal 和来源/路径不匹配。全部证据匹配后才 Confirm 已提交但未确认的工作区。**不调用递归删除 Reconcile，不自动清理占位。**
@@ -34,7 +34,8 @@
 管理员准备既有依赖与私有配置后，实际应用入口为：
 
 ```bash
-go -C /Volumes/work/github/go-tiny-claw run ./cmd/web \
+# 在包含 go.mod 的仓库根目录执行。
+go run ./cmd/web \
   -local-dev-auth -addr 127.0.0.1:8787 \
   -platform-config /absolute/private/web-platform.json \
   -max-turns 25 -max-tokens 131072 -max-duration 5m

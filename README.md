@@ -33,12 +33,14 @@ bash scripts/docker-sandbox.sh run --workspace ./workspace -- \
 
 CLI 镜像预装 filesystem MCP server，可追加 `-mcp-server "mcp-server-filesystem /workspace"`。
 
-当前 Web 工作台不再使用旧 Docker 共享聊天入口。按[Web 生命周期与本地配置](docs/web-runtime-lifecycle.md#配置)启动回环服务，再打开首页登录，可选择授权语料、创建私有会话，或从「我的会话」找回已有工作区。操作与浏览器验证见[第七步工作台](docs/web-workspace-ui.md)。CLI 镜像的配置、权限和测试见 [Docker 沙盒方案](docs/docker-sandbox.md)。
+当前 Web 工作台不再使用旧 Docker 共享聊天入口。按[部署手册](docs/deployment.md)选择离线差旅演示、一次性浏览器验收或持久回环服务，并配置普通聊天的线上模型。私有会话操作见[第七步工作台](docs/web-workspace-ui.md)。CLI 镜像的配置、权限和测试见 [Docker 沙盒方案](docs/docker-sandbox.md)。
 
 ## 文档
 
 | 文件 | 内容 |
 |---|---|
+| [部署手册](docs/deployment.md) | 从 GitHub 构建、离线演示、Web 安装、数据库升级与线上模型接入 |
+| [Web 垂类业务开发报告](docs/web-vertical-business-development-report.md) | 差旅接入演进、与通用聊天的耦合边界、新业务迁入及验收 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 现有实现的结构与已知问题清单 |
 | [docs/00-design-constraints.md](docs/00-design-constraints.md) | 目标架构的验收标准：八条不变量、事件模型、三个注册点、迁移判据 |
 | [docs/01-delivery-plan.md](docs/01-delivery-plan.md) | 「可用」的五条验收、四个阶段的任务与进度 |
