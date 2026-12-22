@@ -17,7 +17,7 @@ func TestPostgresWebExpenseSubmission(t *testing.T) {
 	if os.Getenv("CLAW_WEB_PROCESS_TEST") != "1" || os.Getenv("CLAW_WEB_BROWSER_BIN") == "" {
 		t.Skip("requires explicit Web process and Chrome opt-in")
 	}
-	for _, mode := range []string{"success", "completion_failure", "revoked_before_delivery", "missing_receipt"} {
+	for _, mode := range []string{"success", "completion_failure", "revoked_before_delivery", "missing_receipt", "archived_first_prepare"} {
 		t.Run(mode, func(t *testing.T) { testExpenseSubmission(t, mode) })
 	}
 }
@@ -57,7 +57,7 @@ func testExpenseSubmission(t *testing.T, mode string) {
 		}
 		Approval struct{ Number string }
 	}
-	state := func(url, action, body, want string) view {
+	readState := func(t *testing.T, url, action, body, want string) view {
 		t.Helper()
 		method := "POST"
 		if action == "" {
@@ -77,6 +77,10 @@ func testExpenseSubmission(t *testing.T, mode string) {
 			}
 		}
 		return v
+	}
+	state := func(url, action, body, want string) view {
+		t.Helper()
+		return readState(t, url, action, body, want)
 	}
 	prepare := func(url string) string {
 		t.Helper()
@@ -134,6 +138,66 @@ func testExpenseSubmission(t *testing.T, mode string) {
 		return
 	}
 	s, url := source("submission-source")
+	if mode == "archived_first_prepare" {
+		const base = "/api/v1/travel/expense-submissions/"
+		child := strings.TrimPrefix(url, base)
+		_, oldURL := source("submission-source")
+		oldChild := strings.TrimPrefix(oldURL, base)
+		// A missing live binding is corruption, not an archived tombstone.
+		var binding []byte
+		if err := d.pool.QueryRowContext(ctx, `SELECT business_binding FROM `+d.schema+`.web_runs WHERE id=$1`, child).Scan(&binding); err != nil || len(binding) == 0 {
+			t.Fatal("missing original binding", err)
+		}
+		exec(`UPDATE `+d.schema+`.web_runs SET business_binding=''::bytea WHERE id=$1`, child)
+		app.request(t, "GET", url, "", 500)
+		app.request(t, "POST", url+"/prepare", "{}", 500)
+		exec(`UPDATE `+d.schema+`.web_runs SET business_binding=$1 WHERE id=$2`, binding, child)
+		app.stop(t)
+		exec(`UPDATE ` + d.schema + `.web_runs SET finished_at=clock_timestamp()-interval '25 hours'`)
+		f.runtime["business_archive"] = true
+		app = start()
+		for _, rid := range []string{child, oldChild} {
+			waitBusinessArchive(t, d, rid, `SELECT b.archived_at IS NOT NULL AND octet_length(r.business_binding)=0
+			 AND EXISTS (SELECT FROM `+d.schema+`.web_business_results x WHERE x.run_id=r.id AND x.preparation_v1 IS NOT NULL)
+			 FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_business_budgets b USING(session_id) WHERE r.id=$1`)
+		}
+		businessDetail(t, app, child, "expense_precheck")
+		app.request(t, "GET", "/api/v1/sessions/"+s.Session+"/events", "", 410)
+		app.login(t, f.roots.State, 1)
+		app.request(t, "GET", url, "", 404)
+		app.request(t, "POST", url+"/prepare", "{}", 404)
+		app.login(t, f.roots.State, 0)
+		state(url, "", "", "not_prepared")
+		var refs [2]string
+		t.Run("concurrent_first_prepare", func(t *testing.T) {
+			for i := range refs {
+				t.Run(fmt.Sprint(i), func(t *testing.T) {
+					t.Parallel()
+					refs[i] = string(readState(t, url, "/prepare", "{}", "awaiting_confirmation").Ref)
+				})
+			}
+		})
+		if refs[0] == "" || refs[0] != refs[1] || refs[0] != string(state(url, "", "", "awaiting_confirmation").Ref) {
+			t.Fatal("concurrent prepare must share the frozen reference")
+		}
+		for _, allowed := range []bool{false, true} {
+			exec(`UPDATE `+d.schema+`.web_business_grants SET allowed=$1,grant_version=grant_version+1`, allowed)
+			for _, endpoint := range []string{url, oldURL} {
+				app.request(t, "GET", endpoint, "", 404)
+				app.request(t, "POST", endpoint+"/prepare", "{}", 404)
+			}
+		}
+		var untouched bool
+		if err := d.pool.QueryRowContext(ctx, `SELECT
+		 (SELECT count(*) FROM `+d.schema+`.web_mock_workflows WHERE run_id=$1 AND status='awaiting_confirmation' AND intent_id IS NULL)=1
+		 AND (SELECT count(*) FROM `+d.schema+`.web_mock_workflows)=1
+		 AND NOT EXISTS (SELECT FROM `+d.schema+`.web_mock_receipts)
+		 AND NOT EXISTS (SELECT FROM `+d.schema+`.web_mock_submission_keys)`, child).Scan(&untouched); err != nil || !untouched {
+			t.Fatal("unexpected workflow creation, intent, receipt or send key", err)
+		}
+		app.stop(t)
+		return
+	}
 	ref := prepare(url)
 	switch mode {
 	case "revoked_before_delivery":

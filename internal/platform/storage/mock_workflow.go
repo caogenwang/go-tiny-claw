@@ -224,11 +224,13 @@ func (d *DB) mockSource(ctx context.Context, tx *sql.Tx, deployment string, req 
 	}
 	var preparation []byte // legacy results have SQL NULL, not an empty JSON object
 	var binding []byte
+	var archivedHead, head int64
 	g := BusinessGrant{Capability: req.Capability}
-	err = tx.QueryRowContext(ctx, `SELECT br.preparation_v1,r.business_binding,COALESCE(r.business_resource_key,''),
+	err = tx.QueryRowContext(ctx, `SELECT br.preparation_v1,r.business_binding,COALESCE(b.archived_head,0),s.head_seq,COALESCE(r.business_resource_key,''),
  COALESCE(r.business_grant_version,0),COALESCE(r.business_resource_version,''),COALESCE(r.business_policy_version,'')
  FROM `+d.schema+`.web_business_results br
  JOIN `+d.schema+`.web_runs r ON r.id=br.run_id JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id
+ JOIN `+d.schema+`.web_business_budgets b ON b.session_id=s.id
  JOIN `+d.schema+`.web_runs parent ON parent.id=r.parent_run_id AND parent.session_id=s.id
  WHERE r.id=$1 AND r.deployment_id=$2 AND r.capability=$3 AND r.capability_version=$4 AND r.business_stage=2
  AND NOT s.recovery_required AND r.selection_requested=$7 AND parent.selection_requested=$7 AND parent.status='succeeded'
@@ -236,18 +238,25 @@ func (d *DB) mockSource(ctx context.Context, tx *sql.Tx, deployment string, req 
  parent.business_resource_version,parent.business_policy_version)=(r.capability,r.capability_version,r.business_resource_key,
  r.business_grant_version,r.business_resource_version,r.business_policy_version))
  AND r.status='succeeded' AND s.tenant_id=$5 AND s.user_id=$6`, req.RunID, deployment, req.Capability, req.Version, p.TenantID, p.UserID, req.RequiresSelection).
-		Scan(&preparation, &binding, &g.ResourceKey, &g.GrantVersion, &g.ResourceVersion, &g.PolicyVersion)
-	if err == nil && req.RequiresSelection {
-		if !g.MatchesBinding(binding) {
-			return session.ErrCorrupt
-		}
-		w.Grant = g
-	}
+		Scan(&preparation, &binding, &archivedHead, &head, &g.ResourceKey, &g.GrantVersion, &g.ResourceVersion, &g.PolicyVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workspace.ErrNotFound
 	}
 	if err != nil {
 		return err
+	}
+	if req.RequiresSelection {
+		// Archive erases the execution binding, not the parent/child grant
+		// columns or the private preparation snapshot. Read marker and binding
+		// in the same statement: a read-only GET can race the archive commit.
+		if archivedHead == 0 {
+			if !g.MatchesBinding(binding) {
+				return session.ErrCorrupt
+			}
+		} else if archivedHead != head || binding == nil || len(binding) != 0 || !g.valid() {
+			return session.ErrCorrupt
+		}
+		w.Grant = g // MockWorkflow still checks the current grant before use.
 	}
 	w.Payload = preparation
 	w.Source = result

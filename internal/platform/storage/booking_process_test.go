@@ -133,6 +133,16 @@ func TestPostgresWebHotelBooking(t *testing.T) {
 	state(missing, "/reconcile", ref, "submission_unknown")
 	verify(missing, 3, 0)
 
+	// Keep one hotel recommendation unprepared. An archived recommendation
+	// must still be readable without treating its tombstone as corruption.
+	unpreparedRound, unprepared := source("booking-source")
+	state(unprepared, "", "", "not_prepared")
+	// Simulate the offer's normal one-hour expiry without waiting. The public
+	// projection and the private preparation snapshot must still agree.
+	exec(`UPDATE `+d.schema+`.web_business_results SET
+	 result=convert_to(jsonb_set(convert_from(result,'UTF8')::jsonb,'{data,expires_at}',to_jsonb(statement_timestamp()-interval '1 minute'))::text,'UTF8'),
+	 preparation_v1=convert_to(jsonb_set(convert_from(preparation_v1,'UTF8')::jsonb,'{offer,expires_at}',to_jsonb(statement_timestamp()-interval '1 minute'))::text,'UTF8')
+	 WHERE run_id=$1`, unprepared)
 	// The supplier commits, but the local completion cannot commit. Restart
 	// with archival enabled and retire the source before applying the receipt.
 	round, unknown := source("booking-source")
@@ -142,9 +152,17 @@ func TestPostgresWebHotelBooking(t *testing.T) {
 	verify(unknown, 3, 1)
 	app.stop(t)
 	exec(`ALTER TABLE ` + d.schema + `.web_mock_workflows DROP CONSTRAINT fixture_block_completion`)
-	exec(`UPDATE `+d.schema+`.web_runs SET finished_at=clock_timestamp()-interval '25 hours' WHERE session_id=$1`, round.Session)
+	exec(`UPDATE `+d.schema+`.web_runs SET finished_at=clock_timestamp()-interval '25 hours' WHERE session_id IN ($1,$2)`, round.Session, unpreparedRound.Session)
 	f.runtime["business_archive"] = true
 	app = start()
+	waitBusinessArchive(t, d, unpreparedRound.Session, `SELECT archived_at IS NOT NULL FROM `+d.schema+`.web_business_budgets WHERE session_id=$1`)
+	state(unprepared, "", "", "not_prepared")
+	_, raw := app.request(t, "POST", prefix+unprepared+"/prepare", "{}", 409)
+	var conflict struct{ Error struct{ Code string } }
+	if json.Unmarshal(raw, &conflict) != nil || conflict.Error.Code != "booking_conflict" {
+		t.Fatal("expired archived offer must return booking_conflict")
+	}
+	state(unprepared, "", "", "not_prepared")
 	state(unknown, "", "", "submission_unknown")
 	state(unknown, "/submit", ref, "submission_unknown")
 	waitBusinessArchive(t, d, round.Session, `SELECT archived_at IS NOT NULL FROM `+d.schema+`.web_business_budgets WHERE session_id=$1`)
