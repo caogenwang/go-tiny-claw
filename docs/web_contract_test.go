@@ -125,12 +125,16 @@ func TestWebOpenAPIStructure(t *testing.T) {
 		t.Fatal("all operations must inherit verified session authentication")
 	}
 	operations := contractOperations(t, root)
-	want := []string{"cancelRun", "createSession", "deleteEmptySession", "downloadRunOutput", "getRun", "listCorpora", "listEvents", "listRuns", "listSessions", "streamSession", "submitRun"}
+	want := []string{"cancelRun", "createSession", "deleteEmptySession", "downloadRunOutput", "getAuthSession", "getRun", "listCorpora", "listEvents", "listRuns", "listSessions", "streamSession", "submitRun"}
 	var got []string
 	for id, operation := range operations {
 		got = append(got, id)
 		responses := contractObject(t, operation["responses"])
-		for _, status := range []string{"400", "401", "405", "429", "500", "503"} {
+		statuses := []string{"400", "401", "405", "429", "500", "503"}
+		if id == "getAuthSession" {
+			statuses = []string{"200", "401", "405"}
+		}
+		for _, status := range statuses {
 			if responses[status] == nil {
 				t.Errorf("%s missing response %s", id, status)
 			}
@@ -323,6 +327,12 @@ func validateContractValue(root, schema map[string]any, value any) error {
 				}
 				continue
 			}
+			if allowed, ok := property.(bool); ok {
+				if !allowed {
+					return fmt.Errorf("forbidden field %s", name)
+				}
+				continue
+			}
 			child, ok := property.(map[string]any)
 			if !ok {
 				return fmt.Errorf("invalid property %s", name)
@@ -353,6 +363,9 @@ func validateContractValue(root, schema map[string]any, value any) error {
 			if err != nil || !matched {
 				return fmt.Errorf("pattern %q rejected value", pattern)
 			}
+		}
+		if err := contractBounds(schema, float64(len(text)), "x-min-utf8-bytes", "x-max-utf8-bytes"); err != nil {
+			return err
 		}
 		if schema["x-non-blank"] == true && strings.TrimSpace(text) == "" {
 			return fmt.Errorf("blank Unicode prompt")
@@ -427,7 +440,9 @@ func contractBounds(schema map[string]any, value float64, minimum, maximum strin
 func TestWebContractPublicFieldsAndStates(t *testing.T) {
 	root := loadContractJSON(t, "web-openapi.json")
 	fields := map[string][]string{
-		"Session":        {"corpus", "created_at", "id", "recovery_required", "restart_from_run_id"},
+		"Session":        {"conversation_id", "corpus", "created_at", "id", "mode", "recovery_required", "restart_from_run_id"},
+		"AuthSession":    {"business_auto", "csrf_token"},
+		"BusinessResult": {"capability", "capability_version", "data", "kind", "schema_version"},
 		"Run":            {"created_at", "event_range", "finished_at", "id", "reason", "recorded_usage", "session_id", "started_at", "status", "version"},
 		"ToolCall":       {"call_id", "name", "status"},
 		"ToolResultData": {"call_id", "error_kind", "name", "status"},

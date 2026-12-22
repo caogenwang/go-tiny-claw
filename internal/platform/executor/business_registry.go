@@ -15,6 +15,7 @@ import (
 	"github.com/caogenwang/go-tiny-claw/internal/platform/auth"
 	"github.com/caogenwang/go-tiny-claw/internal/policy"
 	"github.com/caogenwang/go-tiny-claw/internal/schema"
+	"github.com/caogenwang/go-tiny-claw/internal/session"
 	"github.com/caogenwang/go-tiny-claw/internal/tools"
 )
 
@@ -142,7 +143,7 @@ func businessReadPolicy(allowed map[string]bool, adapter policy.Func) policy.Fun
 			return deny
 		}
 		if verdict := adapter(ctx, call); verdict.Decision == policy.Allow && ctx.Err() == nil {
-			return verdict
+			return policy.Verdict{Decision: policy.Allow, Reason: "authorized bound read"}
 		}
 		return deny
 	}
@@ -159,7 +160,9 @@ func BusinessHarnessOptions(base harness.Options) (harness.Options, error) {
 	base.TraceOutput = func(context.Context, *observability.Span) error { return nil }
 	base.SpillOutput = func(context.Context, string, string) (string, error) { return "", ErrBusinessOutput }
 	base.Skills, base.EnableSkillTool, base.Approver, base.Inbox = nil, false, nil, nil
-	base.WrapRegistry, base.Reporter = nil, nil
+	base.WrapRegistry, base.WrapProvider, base.Reporter = nil, nil, nil
+	base.OnSession = nil
+	base.Thinking, base.SummaryProvider, base.Compact = false, nil, session.CompactPolicy{}
 	base.Verification = &harness.VerificationPlan{Kind: "json", RequiredKeys: []string{"kind"}}
 	return base, nil
 }

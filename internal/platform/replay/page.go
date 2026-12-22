@@ -20,9 +20,10 @@ var ErrCursorAhead = errors.New("cursor beyond committed head")
 // session/end only, Run must include usage derived from this run's interval
 // when terminal. All rows, run snapshots and head must share one DB snapshot.
 type Row struct {
-	Event session.Event
-	RunID string
-	Run   *run.Snapshot
+	Event         session.Event
+	RunID         string
+	Run           *run.Snapshot
+	BusinessStage run.BusinessStage // From the persisted Run, never inferred from content.
 }
 
 type PublicEvent struct {
@@ -43,7 +44,18 @@ type Page struct {
 // Scan expects exactly min(limit, head-after) contiguous source rows. Invalid
 // or incomplete input never yields a usable partial page/checkpoint. Waiting
 // is internal (not a wire field): await notification/backoff, don't busy-loop.
-func Scan(sid string, after, head int64, limit int, rows []Row) (page Page, waiting bool, err error) {
+func Scan(sid string, after, head int64, limit int, rows []Row) (Page, bool, error) {
+	return scan(sid, after, head, limit, rows, false)
+}
+
+// ScanBusiness uses the same cursor rules as chat, but requires a known stage
+// for each Run row. Storage must choose it using the owned session's persisted
+// kind from the same snapshot. Missing metadata must not fall back to chat.
+func ScanBusiness(sid string, after, head int64, limit int, rows []Row) (Page, bool, error) {
+	return scan(sid, after, head, limit, rows, true)
+}
+
+func scan(sid string, after, head int64, limit int, rows []Row, business bool) (page Page, waiting bool, err error) {
 	if !workspace.ValidSessionID(sid) || after < 0 || limit < 1 || limit > MaxScan {
 		return Page{}, false, session.ErrInvalidRange
 	}
@@ -61,6 +73,13 @@ func Scan(sid string, after, head int64, limit int, rows []Row) (page Page, wait
 	for _, row := range rows {
 		ev := row.Event
 		if ev.Seq != next+1 || ev.TS.IsZero() || ev.Type == "" || (ev.Seq == 1) != (ev.Type == session.TypeSessionStart) || (ev.Seq == 1 && row.RunID != "") || (ev.Seq > 1 && !workspace.ValidRunID(row.RunID)) {
+			return Page{}, false, session.ErrCorrupt
+		}
+		if ev.Seq == 1 || !business {
+			if row.BusinessStage != 0 {
+				return Page{}, false, session.ErrCorrupt
+			}
+		} else if row.BusinessStage != run.BusinessRoute && row.BusinessStage != run.BusinessReadOnly {
 			return Page{}, false, session.ErrCorrupt
 		}
 		data, wait, err := project(sid, row)

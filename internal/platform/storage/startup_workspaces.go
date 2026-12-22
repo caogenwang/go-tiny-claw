@@ -41,7 +41,7 @@ func (d *DB) StartupWorkspaces(ctx context.Context, permit *scheduler.Permit, li
 		if pending {
 			return ErrInProgress
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.tenant_id,s.user_id,s.workdir,s.model,CASE WHEN octet_length(s.journal)<=8192 THEN s.journal END,s.corpus_id,s.corpus_version,s.corpus_sha256,CASE WHEN octet_length(e.data)<=8192 THEN e.data END FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' ORDER BY s.id LIMIT $1`, limit+1)
+		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.tenant_id,s.user_id,s.workdir,s.model,CASE WHEN octet_length(s.journal)<=8192 THEN s.journal END,s.corpus_id,s.corpus_version,s.corpus_sha256,CASE WHEN octet_length(e.data)<=8192 THEN e.data END FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.kind='chat' ORDER BY s.id LIMIT $1`, limit+1)
 		if err != nil {
 			return err
 		}

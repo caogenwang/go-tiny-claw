@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"time"
@@ -32,10 +33,15 @@ func (h *historyReader) serveSessions(w http.ResponseWriter, r *http.Request, p 
 	}
 	now := time.Now()
 	expiry := now.Add(24 * time.Hour).Unix()
+	conversation := q.Get("conversation_id")
+	scope := sessionListScope
+	if conversation != "" {
+		scope = "listBusinessSessions:v1"
+	}
 	var pos *storage.SessionPosition
 	if token := q.Get("cursor"); token != "" {
 		var c sessionCursor
-		if h.cursor.open(sessionListScope, p, "", token, &c) != nil || !c.Valid() || c.Expires <= 0 {
+		if h.cursor.open(scope, p, conversation, token, &c) != nil || !c.Valid() || c.Expires <= 0 {
 			writeAPIError(w, 400, "invalid_cursor", "会话列表游标无效", nil)
 			return
 		}
@@ -45,8 +51,21 @@ func (h *historyReader) serveSessions(w http.ResponseWriter, r *http.Request, p 
 		}
 		pos, expiry = &c.SessionPosition, c.Expires
 	}
-	grants := h.catalog.GrantedSnapshots(p)
-	items, next, err := h.db.ListSessions(r.Context(), p, grants, pos, limit)
+	var items []storage.SessionDTO
+	var next *storage.SessionPosition
+	var err error
+	if conversation != "" {
+		store, ok := h.db.(interface {
+			ListBusinessSessions(context.Context, auth.Principal, string, *storage.SessionPosition, int) ([]storage.SessionDTO, *storage.SessionPosition, error)
+		})
+		if !ok {
+			unavailable(w)
+			return
+		}
+		items, next, err = store.ListBusinessSessions(r.Context(), p, conversation, pos, limit)
+	} else {
+		items, next, err = h.db.ListSessions(r.Context(), p, h.catalog.GrantedSnapshots(p), pos, limit)
+	}
 	if err != nil {
 		writeRunError(w, err)
 		return
@@ -56,7 +75,7 @@ func (h *historyReader) serveSessions(w http.ResponseWriter, r *http.Request, p 
 		Next  *string              `json:"next_cursor"`
 	}{Items: items}
 	if next != nil {
-		token, err := h.cursor.seal(sessionListScope, p, "", sessionCursor{*next, expiry})
+		token, err := h.cursor.seal(scope, p, conversation, sessionCursor{*next, expiry})
 		if err != nil {
 			writeRunError(w, err)
 			return

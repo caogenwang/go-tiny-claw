@@ -33,10 +33,17 @@ func (d *DB) HistoryPage(ctx context.Context, p auth.Principal, sid string, afte
 		return none, false, err
 	}
 	defer tx.Rollback()
-	s := EventStore{db: d, owner: p, sid: sid}
-	head, _, err := s.sessionHead(ctx, tx, false)
+	var head int64
+	var kind string
+	err = tx.QueryRowContext(ctx, `SELECT head_seq,kind FROM `+d.schema+`.web_sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3`, sid, p.TenantID, p.UserID).Scan(&head, &kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, false, workspace.ErrNotFound
+	}
 	if err != nil {
 		return none, false, err
+	}
+	if head < 1 || (kind != "chat" && kind != "business") {
+		return none, false, session.ErrCorrupt
 	}
 	if after > head {
 		return none, false, replay.ErrCursorAhead
@@ -68,7 +75,11 @@ func (d *DB) HistoryPage(ctx context.Context, p auth.Principal, sid string, afte
 		}
 		r.Run = &snap
 	}
-	page, wait, err := replay.Scan(sid, after, head, max(1, len(rows)), rows)
+	scan := replay.Scan
+	if kind == "business" {
+		scan = replay.ScanBusiness
+	}
+	page, wait, err := scan(sid, after, head, max(1, len(rows)), rows)
 	if err != nil {
 		return none, false, err
 	}
@@ -85,7 +96,7 @@ func (d *DB) historyRows(ctx context.Context, tx *sql.Tx, sid string, after, hea
 	}
 	// Metadata and byte lengths only. The query for payloads below covers just
 	// this verified prefix; no oversized value is sent to the application.
-	meta, err := tx.QueryContext(ctx, `SELECT seq,run_id,octet_length(data) FROM `+d.schema+`.web_events WHERE session_id=$1 AND seq>$2 AND seq<=$3 ORDER BY seq LIMIT $4`, sid, after, head, want)
+	meta, err := tx.QueryContext(ctx, `SELECT e.seq,e.run_id,octet_length(e.data),COALESCE(r.business_stage,0) FROM `+d.schema+`.web_events e LEFT JOIN `+d.schema+`.web_runs r ON r.session_id=e.session_id AND r.id=e.run_id WHERE e.session_id=$1 AND e.seq>$2 AND e.seq<=$3 ORDER BY e.seq LIMIT $4`, sid, after, head, want)
 	if err != nil {
 		return nil, err
 	}
@@ -96,10 +107,11 @@ func (d *DB) historyRows(ctx context.Context, tx *sql.Tx, sid string, after, hea
 	for meta.Next() {
 		var seq, n int64
 		var rid sql.NullString
-		if err := meta.Scan(&seq, &rid, &n); err != nil {
+		var stage int
+		if err := meta.Scan(&seq, &rid, &n, &stage); err != nil {
 			return nil, err
 		}
-		if seq-after != int64(len(rows))+1 || n < 1 {
+		if seq-after != int64(len(rows))+1 || n < 1 || stage < 0 || stage > 2 {
 			return nil, session.ErrCorrupt
 		}
 		if n > maxHistorySourceBytes-used {
@@ -110,7 +122,7 @@ func (d *DB) historyRows(ctx context.Context, tx *sql.Tx, sid string, after, hea
 			break
 		}
 		used += n
-		rows = append(rows, replay.Row{RunID: rid.String})
+		rows = append(rows, replay.Row{RunID: rid.String, BusinessStage: run.BusinessStage(stage)})
 	}
 	if err := errors.Join(meta.Err(), meta.Close()); err != nil {
 		return nil, err

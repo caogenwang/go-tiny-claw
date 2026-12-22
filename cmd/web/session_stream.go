@@ -167,7 +167,10 @@ func (p *webPlatform) serveSessionStream(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	write(stateSSE(initial[0])) // NextState's first result is exactly run_sync
-	reader := previewReader{previews: p.streams.previews, key: previewKey{id.Principal, sid}}
+	var reader previewReader
+	if !source.Business {
+		reader = previewReader{previews: p.streams.previews, key: previewKey{id.Principal, sid}}
+	}
 	err = deliverStream(ctx, sub, sid, first, check, write, id.ExpiresAt, &reader)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, eventstream.ErrClosed) {
 		_, code, message := streamFailure(err)

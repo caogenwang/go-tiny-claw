@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	ErrClaimUnconfirmed = errors.New("queue claim unconfirmed; stop without retry")
-	ErrWorkerOutcome    = errors.New("claimed execution returned no confirmed terminal outcome")
+	ErrClaimUnconfirmed          = errors.New("queue claim unconfirmed; stop without retry")
+	ErrWorkerOutcome             = errors.New("claimed execution returned no confirmed terminal outcome")
+	errBusinessExpiryUnconfirmed = errors.New("business queue expiry unconfirmed; stop without retry")
 )
 
 // Queue is trusted persistence, not an in-memory backlog. ClaimNext transfers
@@ -21,6 +22,12 @@ var (
 // Implementations must honor ctx. An uncooperative call is joined, not detached.
 type Queue interface {
 	ClaimNext(context.Context, storage.ExecutionLimits) (*storage.ClaimedRun, error)
+}
+
+// Business queue expiry owns no execution resources. It must run while the
+// fixed execution tokens are all occupied, including when intake is disabled.
+type businessQueueExpiry interface {
+	ExpireBusinessQueue(context.Context) error
 }
 
 type WorkerConfig struct {
@@ -70,9 +77,17 @@ func NewWorker(serviceCtx context.Context, executor *Executor, queue Queue, c Wo
 		w.capacity <- struct{}{}
 	}
 	executor.worker = w
+	var expiry businessQueueExpiry
+	if x, ok := queue.(businessQueueExpiry); ok {
+		expiry = x
+		w.calls.Add(1)
+	}
 	w.calls.Add(2)
 	go w.pump()
 	go w.watch()
+	if expiry != nil {
+		go w.expireBusiness(expiry)
+	}
 	return w, nil
 }
 
@@ -142,8 +157,7 @@ func (w *Worker) pump() {
 		claim, err := w.claim()
 		if err != nil {
 			w.capacity <- struct{}{}
-			w.stop(errors.Join(ErrClaimUnconfirmed, err))
-			return
+			return // queueTransition already stopped admission.
 		}
 		if claim == nil {
 			w.capacity <- struct{}{}
@@ -169,32 +183,63 @@ func (w *Worker) pump() {
 // admission is removed. Exclude claims across that window, or a legitimate next
 // run of the same session could be claimed and then rejected with ErrBusy. This
 // gate covers only short persistence/finalization, NEVER model/tool execution.
-func (w *Worker) claim() (*storage.ClaimedRun, error) {
+func (w *Worker) claim() (claim *storage.ClaimedRun, err error) {
+	err = w.queueTransition(ErrClaimUnconfirmed, func(ctx context.Context) error {
+		var err error
+		claim, err = w.queue.ClaimNext(ctx, w.config.Limits)
+		return err
+	})
+	return claim, err
+}
+
+func (w *Worker) queueTransition(unconfirmed error, apply func(context.Context) error) error {
 	w.transition.Lock()
 	defer w.transition.Unlock()
 	if w.ctx.Err() != nil || w.executor.isStopped() {
-		return nil, nil // No queue operation started; not an ambiguous claim.
+		return nil // No operation started; not an ambiguous write.
 	}
-	claimCtx, cancel := context.WithTimeout(w.ctx, w.config.OperationTimeout)
+	op, cancel := context.WithTimeout(w.ctx, w.config.OperationTimeout)
 	defer cancel()
-	if claimCtx.Err() != nil {
-		return nil, nil
+	if op.Err() != nil {
+		return nil
 	}
-	// Stop admission at the deadline even if an adapter has not returned.
-	// Join the actual call AND callback; cancellation is not a rollback ACK.
+	// Stop admission on timeout even if an adapter has not returned. Join the
+	// actual call AND callback; cancellation is not a rollback ACK.
 	deadlineDone := make(chan struct{})
-	stopDeadline := context.AfterFunc(claimCtx, func() {
-		w.stop(errors.Join(ErrClaimUnconfirmed, claimCtx.Err()))
+	stopDeadline := context.AfterFunc(op, func() {
+		w.stop(errors.Join(unconfirmed, op.Err()))
 		close(deadlineDone)
 	})
-	claim, err := w.queue.ClaimNext(claimCtx, w.config.Limits)
+	err := apply(op)
 	if !stopDeadline() {
 		<-deadlineDone
 	}
 	if err == nil {
-		err = claimCtx.Err() // Reject a late nil-error ACK.
+		err = op.Err() // Reject a late nil-error ACK.
 	}
-	return claim, err
+	if err != nil {
+		// Seal admission before another claim or expiry can acquire transition.
+		w.stop(errors.Join(unconfirmed, err))
+	}
+	return err
+}
+
+func (w *Worker) expireBusiness(queue businessQueueExpiry) {
+	defer w.calls.Done()
+	ticker := time.NewTicker(w.config.PollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.done:
+			return
+		case <-w.ctx.Done():
+			return
+		case <-ticker.C:
+			if err := w.queueTransition(errBusinessExpiryUnconfirmed, queue.ExpireBusinessQueue); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (w *Worker) wait() bool {
@@ -226,12 +271,16 @@ func (w *Worker) execute(claim storage.ClaimedRun) {
 		w.stop(ErrStopped)
 		return
 	}
-	terminal := out.Snapshot.Status == run.Succeeded || out.Snapshot.Status == run.Failed || out.Snapshot.Status == run.Canceled || out.Snapshot.Status == run.Interrupted
-	if out.StopService || !terminal || out.Snapshot.ID != claim.Binding.RunID || out.Snapshot.SessionID != claim.SessionID {
+	if out.StopService || !confirmedTerminal(out.Snapshot, claim) {
 		w.stop(errors.Join(ErrWorkerOutcome, err))
 	}
 	// A confirmed failed/canceled/interrupted run is not a service fault.
 	// Interrupted-session exclusion and fairness remain database decisions.
+}
+
+func confirmedTerminal(s run.Snapshot, claim storage.ClaimedRun) bool {
+	terminal := s.Status == run.Succeeded || s.Status == run.Failed || s.Status == run.Canceled || s.Status == run.Interrupted
+	return terminal && s.ID == claim.Binding.RunID && s.SessionID == claim.SessionID
 }
 
 // Close first seals claims, then joins actual claims/execution/Store cleanup.

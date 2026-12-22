@@ -36,6 +36,7 @@ type webRuntimeConfig struct {
 	MaxCalls            int            `json:"max_calls"`
 	SessionTokenCeiling int            `json:"session_token_ceiling"`
 	Thinking            bool           `json:"thinking"`
+	BusinessMock        bool           `json:"business_mock,omitempty"`
 	Model               webModelConfig `json:"model"`
 	// Acceptance quotas over ALL nonterminal runs (queued/running/cancel_requested).
 	QueueLimits webQueueLimits `json:"queue_limits"`

@@ -42,7 +42,7 @@
       <div class="workspace-grid">
         <aside class="sidebar" aria-label="会话导航">
           <div class="sidebar-scroll">
-            <details class="nav-card setup-card">
+            <details id="chat-setup" class="nav-card setup-card">
               <summary class="card-heading">
                 <div>
                   <p class="eyebrow">START A SESSION</p>
@@ -96,6 +96,8 @@
               </ul>
             </details>
           </div>
+          <button id="start-business" class="button button-subtle" type="button" hidden>新建酒店 Mock 对话</button>
+          <button id="back-to-chat" class="button button-subtle" type="button" hidden>返回普通聊天</button>
           <button id="logout" class="button button-subtle sidebar-logout" type="button">退出登录</button>
         </aside>
 
@@ -123,6 +125,7 @@
                   </div>
                 </div>
                 <ol id="messages" class="messages-list"></ol>
+                <section id="business-card" aria-label="酒店 Mock 结果" aria-live="polite" hidden></section>
               </div>
             </section>
 

@@ -29,6 +29,7 @@ type webPlatform struct {
 	runs       runService     // nil keeps submit/get/cancel behind the 503 gate.
 	sessions   sessionService // nil keeps createSession behind the 503 gate.
 	workspaces *workspace.Manager
+	business   *webBusinessService
 	catalog    *workspace.Catalog
 	// Explicit local adapter only; maps server-issued random login tokens to
 	// server-configured claims. Client-supplied tenant/user claims are not accepted.
@@ -80,8 +81,9 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		json.NewEncoder(w).Encode(struct {
-			CSRF string `json:"csrf_token"`
-		}{identity.CSRFToken})
+			CSRF         string `json:"csrf_token"`
+			BusinessAuto bool   `json:"business_auto,omitempty"`
+		}{identity.CSRFToken, p.business != nil && p.business.enabled})
 		return
 	}
 	if r.URL.Path == "/auth/logout" {
@@ -228,6 +230,10 @@ func (p *webPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if paged && len(path) == 1 && path[0] == "sessions" && p.history != nil && p.history.db != nil && p.history.catalog != nil {
 		p.history.serveSessions(w, r, identity.Principal)
+		return
+	}
+	if (runOp == "create" || runOp == "submit") && body.mode != "" {
+		p.admitBusiness(w, r, identity.Principal, sid, body)
 		return
 	}
 	if runOp == "create" && p.sessions != nil {

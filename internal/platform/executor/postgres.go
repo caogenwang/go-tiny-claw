@@ -19,11 +19,20 @@ type PostgresRepository struct {
 	permit *scheduler.Permit
 }
 
-var _ Repository = (*PostgresRepository)(nil)
+var _ BusinessRepository = (*PostgresRepository)(nil)
 var _ Queue = (*PostgresRepository)(nil)
+var _ businessQueueExpiry = (*PostgresRepository)(nil)
 
 func (r *PostgresRepository) ClaimNext(ctx context.Context, limits storage.ExecutionLimits) (*storage.ClaimedRun, error) {
 	return r.db.ClaimNext(ctx, r.permit, limits)
+}
+
+// BusinessQueue opts the same worker into business claims without changing the
+// default queue used by chat-only runtimes.
+type BusinessQueue struct{ *PostgresRepository }
+
+func (q BusinessQueue) ClaimNext(ctx context.Context, limits storage.ExecutionLimits) (*storage.ClaimedRun, error) {
+	return q.db.ClaimNextWithBusiness(ctx, q.permit, limits)
 }
 
 func NewPostgresRepository(db *storage.DB, permit *scheduler.Permit) (*PostgresRepository, error) {
@@ -66,4 +75,16 @@ func (r *PostgresRepository) ReadClaimedEvidence(ctx context.Context, c storage.
 
 func (r *PostgresRepository) Finalize(ctx context.Context, c storage.ClaimedRun, evidence run.CompletionEvidence) (run.Snapshot, error) {
 	return r.db.FinalizeRun(ctx, r.permit, c.Owner, c.SessionID, c.Binding, evidence)
+}
+
+func (r *PostgresRepository) FinalizeBusinessRun(ctx context.Context, c storage.ClaimedRun, evidence run.CompletionEvidence, endSeq int64, candidate *storage.BusinessCandidate) (run.Snapshot, error) {
+	return r.db.FinalizeBusinessRun(ctx, r.permit, c, evidence, endSeq, candidate)
+}
+
+func (r *PostgresRepository) ReleaseBusinessAllocation(ctx context.Context, c storage.ClaimedRun) error {
+	return r.db.ReleaseBusinessAllocation(ctx, r.permit, c)
+}
+
+func (r *PostgresRepository) ExpireBusinessQueue(ctx context.Context) error {
+	return r.db.ExpireBusinessQueue(ctx, r.permit)
 }

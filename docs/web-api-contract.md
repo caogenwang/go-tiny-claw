@@ -131,7 +131,7 @@ Web 每次运行设置有限 maxTurns、maxTokens、maxDuration（服务器配�
 
 ## 7. 终态、取消和重启
 
-所有合法状态转换以 OpenAPI `x-run-transitions` 为准。version 初始 1，状态/区间/已记录用量的可观察变化同事务递增；重复取消/只读 GET 不递增。终态不可覆写，写入关闭后才冻结最终区间/用量。
+通用状态转换以 OpenAPI `x-run-transitions` 为准。唯一的队列特例见 `x-business-queue-expiry`：仅受信队列可在业务绝对截止时间到达后将未领取的业务任务置为 `failed / duration_budget`。取消与过期按先提交的终态为准，普通聊天不适用。version 初始 1，状态/区间/已记录用量的可观察变化同事务递增；重复取消/只读 GET 不递增。终态不可覆写，写入关闭后才冻结最终区间/用量。
 
 | 条件（必须属于本次区间/执行器） | 状态 / 原因 |
 |---|---|
@@ -140,6 +140,7 @@ Web 每次运行设置有限 maxTurns、maxTokens、maxDuration（服务器配�
 | token/墙钟预算终止且完成收尾 | failed / token_budget 或 duration_budget；无法细分时 budget |
 | 本次执行失败已解释，结束记录/区间确认并关闭成功 | failed / execution_error |
 | queued 被取消，未领取/调用 | canceled / user_canceled，无事件区间 |
+| 业务任务仍在排队时到达根截止时间 | failed / duration_budget，`started_at` 与三个序号均为 null，用量 unknown，无 `session/end` 或业务结果 |
 | 取消请求持久化，执行仍未停止 | cancel_requested，reason=null，不允许下一任务执行 |
 | 明确用户取消已停止、关闭、确认前缀并提交终态 | canceled / user_canceled；可以没有正常 session/end，但不得伪造 |
 | 执行者退出，确认旧进程已停止但无完整结束 | interrupted / executor_lost |

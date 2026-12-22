@@ -72,6 +72,7 @@ type Config struct {
 	Summary                                                               *modelcall.Spec
 	Thinking                                                              bool
 	Compact                                                               session.CompactPolicy
+	Business                                                              *BusinessConfig
 }
 
 type Outcome struct {
@@ -81,31 +82,42 @@ type Outcome struct {
 }
 
 type Executor struct {
-	repo      Repository
-	authorize Authorize
-	config    Config
-	slots     *scheduler.CallSlots
-	mu        sync.Mutex
-	active    map[string]context.CancelCauseFunc // session -> bounded live executor
-	worker    *Worker                            // Exclusive coordinator; no direct Execute after binding.
-	calls     sync.WaitGroup
-	stopped   bool
-	stopErr   error
-	done      chan struct{}
+	repo         Repository
+	businessRoot *os.Root // Startup identity pinned until actual shutdown joins.
+	authorize    Authorize
+	config       Config
+	slots        *scheduler.CallSlots
+	mu           sync.Mutex
+	active       map[string]context.CancelCauseFunc // session -> bounded live executor
+	worker       *Worker                            // Exclusive coordinator; no direct Execute after binding.
+	calls        sync.WaitGroup
+	stopped      bool
+	stopErr      error
+	closeRoot    sync.Once
+	done         chan struct{}
+}
+
+func validModelSpec(s modelcall.Spec) bool {
+	return s.Backend != nil && s.OutputLimit > 0 && s.Timeout > 0 && s.Timeout <= time.Minute
 }
 
 func New(repo Repository, authorize Authorize, slots *scheduler.CallSlots, c Config) (*Executor, error) {
-	validSpec := func(s modelcall.Spec) bool {
-		return s.Backend != nil && s.OutputLimit > 0 && s.Timeout > 0 && s.Timeout <= time.Minute
-	}
-	if repo == nil || authorize == nil || slots == nil || c.MaxExecutors < 1 || c.MaxExecutors > 10000 || c.TokenAllowance < 1 || c.SessionTokenCeiling < 0 || c.MaxCalls < 1 || c.MaxCalls > 10000 || c.MaxTurns < 1 || c.MaxTurns > 10000 || c.MaxDuration <= 0 || c.MaxDuration > 10*time.Minute || c.PollInterval < 10*time.Millisecond || c.PollInterval > time.Second || c.OperationTimeout <= 0 || c.OperationTimeout > 5*time.Second || !validSpec(c.Main) || (c.Summary != nil && !validSpec(*c.Summary)) {
+	if repo == nil || authorize == nil || slots == nil || c.MaxExecutors < 1 || c.MaxExecutors > 10000 || c.TokenAllowance < 1 || c.SessionTokenCeiling < 0 || c.MaxCalls < 1 || c.MaxCalls > 10000 || c.MaxTurns < 1 || c.MaxTurns > 10000 || c.MaxDuration <= 0 || c.MaxDuration > 10*time.Minute || c.PollInterval < 10*time.Millisecond || c.PollInterval > time.Second || c.OperationTimeout <= 0 || c.OperationTimeout > 5*time.Second || !validModelSpec(c.Main) || (c.Summary != nil && !validModelSpec(*c.Summary)) {
 		return nil, ErrConfig
 	}
 	if c.Summary != nil {
 		copy := *c.Summary
 		c.Summary = &copy
 	}
-	return &Executor{repo: repo, authorize: authorize, slots: slots, config: c, active: make(map[string]context.CancelCauseFunc), done: make(chan struct{})}, nil
+	var root *os.Root
+	if c.Business != nil {
+		var err error
+		c.Business, root, err = configureBusiness(repo, c.Business)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Executor{repo: repo, businessRoot: root, authorize: authorize, slots: slots, config: c, active: make(map[string]context.CancelCauseFunc), done: make(chan struct{})}, nil
 }
 
 func (e *Executor) stop(err error) {
@@ -153,6 +165,13 @@ func (e *Executor) Close() error {
 func (e *Executor) close() error {
 	e.stop(ErrStopped)
 	e.calls.Wait()
+	e.closeRoot.Do(func() {
+		if e.businessRoot != nil {
+			if err := e.businessRoot.Close(); err != nil {
+				e.stop(errors.Join(ErrArtifactsUnconfirmed, err))
+			}
+		}
+	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stopErr != nil {
@@ -193,9 +212,26 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		}
 		e.calls.Done()
 	}()
-	runCtx, cancelRun := context.WithTimeoutCause(root, e.config.MaxDuration, errRunDeadline)
+	var businessRepo BusinessRepository
+	var allowance run.BusinessAllowance
+	var endSeq int64
+	if claim.Business != nil {
+		var err error
+		allowance, err = e.businessClaim(claim)
+		if err != nil {
+			e.stop(err)
+			out.StopService = true
+			return out, errors.Join(ErrStopService, err)
+		}
+		claim = copyBusinessClaim(claim)
+		businessRepo = e.repo.(BusinessRepository) // Required at startup for Config.Business.
+		endSeq = claim.BeforeSeq                   // Early cancel/expiry can have no new events.
+	}
+	runCtx, cancelRun := e.executionContext(root, claim)
 	defer cancelRun()
 
+	var businessDirs *businessWorkspace
+	var candidate *storage.BusinessCandidate
 	var owned *trackedStore
 	var sess *session.Session
 	var group *modelcall.Group
@@ -235,6 +271,17 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 			closed := closeErr == nil && (owned == nil || owned.Fault() == nil)
 			closeErr = errors.Join(closeErr, artifacts.finish(closed))
 		}
+		if businessDirs != nil {
+			// Retain directories on any unconfirmed Stop/Close; no generic
+			// cleanup or release can substitute for the bound resource checks.
+			if closeErr == nil && (owned == nil || owned.Fault() == nil) && !e.isStopped() {
+				closeErr = businessDirs.remove()
+			}
+			closeErr = errors.Join(closeErr, businessDirs.close())
+			if closeErr != nil {
+				closeErr = errors.Join(ErrArtifactsUnconfirmed, closeErr)
+			}
+		}
 		if stopWatch != nil {
 			stopWatch()
 			<-watchDone
@@ -256,7 +303,7 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		if owner != nil {
 			// Keep claims excluded from terminal commit until local active
 			// admission is removed, including an ACK failure after commit.
-			// Models/Store are already closed before taking this short gate.
+			// Models/Store and filesystem handles are already closed.
 			owner.transition.Lock()
 			releaseTransition = owner.transition.Unlock
 			if e.isStopped() {
@@ -266,9 +313,28 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 			}
 		}
 		finalCtx, cancel := context.WithTimeout(context.Background(), e.config.OperationTimeout)
-		defer cancel()
 		var err error
-		out.Snapshot, err = e.repo.Finalize(finalCtx, claim, out.Evidence)
+		if businessRepo == nil {
+			out.Snapshot, err = e.repo.Finalize(finalCtx, claim, out.Evidence)
+		} else {
+			out.Snapshot, err = businessRepo.FinalizeBusinessRun(finalCtx, claim, out.Evidence, endSeq, candidate)
+			if err == nil {
+				err = finalCtx.Err() // No release on a late or ambiguous terminal ACK.
+			}
+		}
+		cancel()
+		if err == nil && businessRepo != nil {
+			if !confirmedTerminal(out.Snapshot, claim) {
+				err = ErrWorkerOutcome
+			} else {
+				releaseCtx, cancel := context.WithTimeout(context.Background(), e.config.OperationTimeout)
+				err = businessRepo.ReleaseBusinessAllocation(releaseCtx, claim)
+				if err == nil {
+					err = releaseCtx.Err()
+				}
+				cancel()
+			}
+		}
 		if err != nil {
 			e.stop(err)
 			out.StopService = true
@@ -283,14 +349,22 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		e.stop(err)
 		return out, err
 	}
+	if status != run.Running && status != run.CancelRequested {
+		e.stop(storage.ErrExecution)
+		return out, storage.ErrExecution
+	}
+	if businessRepo != nil {
+		businessDirs, err = openBusinessWorkspace(e.config.Business.Root, e.businessRoot, claim.SessionID, claim.Business.AllocationID)
+		if err != nil {
+			err = errors.Join(ErrArtifactsUnconfirmed, err)
+			e.stop(err)
+			return out, err
+		}
+	}
 	if status == run.CancelRequested {
 		userCanceled.Store(true)
 		cancelRoot(errUserCanceled)
 		return out, errUserCanceled
-	}
-	if status != run.Running {
-		e.stop(storage.ErrExecution)
-		return out, storage.ErrExecution
 	}
 	if runCtx.Err() != nil {
 		return out, runCtx.Err()
@@ -331,15 +405,20 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 	}()
 
 	authCtx, cancelAuth := context.WithTimeout(runCtx, e.config.OperationTimeout)
-	env, err := e.authorize(authCtx, claim)
-	// Capture returned ownership even if the trusted authorizer returned an
-	// error or a late success. Never seal a foreign/reused capability.
-	if env.Artifacts != nil {
-		if bindErr := env.Artifacts.bind(claim, e.config.OperationTimeout, e.stop); bindErr != nil {
-			e.stop(bindErr)
-			err = errors.Join(err, bindErr)
-		} else {
-			artifacts = env.Artifacts
+	var env Environment
+	if businessRepo != nil {
+		env.Business, err = e.prepareBusiness(authCtx, claim, businessDirs)
+	} else {
+		env, err = e.authorize(authCtx, claim)
+		// Capture returned ownership even if the authorizer returned an error
+		// or a late success. Never seal a foreign/reused capability.
+		if env.Artifacts != nil {
+			if bindErr := env.Artifacts.bind(claim, e.config.OperationTimeout, e.stop); bindErr != nil {
+				e.stop(bindErr)
+				err = errors.Join(err, bindErr)
+			} else {
+				artifacts = env.Artifacts
+			}
 		}
 	}
 	if err == nil {
@@ -352,9 +431,11 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		}
 		return out, err
 	}
-	if err := validateEnvironment(&env, claim.WorkDir); err != nil {
-		e.stop(err)
-		return out, err
+	if businessRepo == nil {
+		if err := validateEnvironment(&env, claim.WorkDir); err != nil {
+			e.stop(err)
+			return out, err
+		}
 	}
 	openCtx, cancelOpen := context.WithTimeout(runCtx, e.config.OperationTimeout)
 	store, err := e.repo.OpenBound(openCtx, claim)
@@ -384,6 +465,10 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		e.stop(storage.ErrExecution)
 		return out, storage.ErrExecution
 	}
+	if businessRepo != nil && sess.Sequence() != claim.BeforeSeq {
+		e.stop(storage.ErrExecution)
+		return out, storage.ErrExecution
+	}
 	usage, err := sess.Usage()
 	if err != nil {
 		e.stop(err)
@@ -394,15 +479,21 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		e.stop(err)
 		return out, err
 	}
-	limit, err = run.CumulativeLimit(total, e.config.TokenAllowance, e.config.SessionTokenCeiling)
+	tokens, calls, ceiling := e.config.TokenAllowance, e.config.MaxCalls, e.config.SessionTokenCeiling
+	main, summary := e.config.Main, e.config.Summary
+	if businessRepo != nil {
+		tokens, calls, ceiling = allowance.Tokens, allowance.Calls, claim.Business.Budget.Root.Tokens
+		main, summary = e.config.Business.spec(claim.Business.Stage), nil
+	}
+	limit, err = run.CumulativeLimit(total, tokens, ceiling)
 	if err != nil {
 		return out, err
 	} // No ending invented for pre-execution rejection.
-	budget, err := run.NewCallBudget(limit-total, e.config.MaxCalls)
+	budget, err := run.NewCallBudget(limit-total, calls)
 	if err != nil {
 		return out, err
 	}
-	group, err = modelcall.New(runCtx, budget, e.slots, claim.Owner.TenantID, e.config.Main, e.config.Summary)
+	group, err = modelcall.New(runCtx, budget, e.slots, claim.Owner.TenantID, main, summary)
 	if err != nil {
 		return out, err
 	}
@@ -411,6 +502,15 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		Provider: group.Main(), SummaryProvider: group.Summary(), Thinking: e.config.Thinking,
 		MaxTurns: e.config.MaxTurns, MaxTokens: limit, MaxDuration: e.config.MaxDuration, Compact: e.config.Compact,
 		TraceDir: env.TraceDir, OpenSession: func(context.Context) (*session.Session, bool, error) { return sess, true, nil },
+	}
+	if businessRepo != nil {
+		opts, err = BusinessHarnessOptions(opts)
+		if err != nil {
+			return out, err
+		}
+		// Use the shared run context as the single wall-clock authority. A
+		// second timer could otherwise outlive or rebase the durable deadline.
+		opts.MaxTurns, opts.MaxDuration = calls, 0
 	}
 	if artifacts != nil {
 		before, readErr := owned.Head(runCtx)
@@ -422,7 +522,7 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 			return artifacts.trace(cleanup, sess, before)
 		}
 	}
-	if publish := e.config.Preview; publish != nil {
+	if publish := e.config.Preview; businessRepo == nil && publish != nil {
 		defer publish(claim.Owner, claim.SessionID, claim.Binding.RunID, 0, "")
 		opts.Reporter = replyReporter(func(ctx context.Context, text string) {
 			if ctx.Err() == nil && text != "" {
@@ -431,8 +531,22 @@ func (e *Executor) execute(ctx context.Context, claim storage.ClaimedRun, owner 
 		})
 	}
 	result, err := harness.Run(group.Context(), env.Business, opts)
+	if businessRepo != nil {
+		endSeq = sess.Sequence()
+	}
 	if err == nil && (result == nil || result.Session != sess) {
 		return out, ErrConfig
+	}
+	if businessRepo != nil && err == nil {
+		if result.Run == nil || result.Run.ID != claim.Binding.RunID || result.Run.Verification != session.Passed {
+			err = storage.ErrExecution
+			e.stop(err)
+			return out, err
+		}
+		candidate, err = e.verifyBusiness(runCtx, businessRepo, claim, endSeq)
+		if err != nil {
+			e.stop(err)
+		}
 	}
 	return out, err
 }

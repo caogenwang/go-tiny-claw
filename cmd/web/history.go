@@ -33,26 +33,29 @@ type historyReader struct {
 // A pinned source is immutable; its catalog grant is not. Page reads for the
 // hub and HTTP share this pre-read check; delivery must check again even if
 // the bytes came from the shared cache.
-func (h *historyReader) grant(p auth.Principal, j workspace.Journal) error {
-	err := currentGrant(h.catalog, p, j)
+func (h *historyReader) grant(p auth.Principal, s storage.AuthorizationSource) error {
+	if s.Business {
+		return nil
+	} // Owner-bound immutable kind, not a corpus grant.
+	err := currentGrant(h.catalog, p, s.Journal)
 	if errors.Is(err, workspace.ErrCorpusUnavailable) {
 		return workspace.ErrNotFound
 	}
 	return err
 }
 
-func (h *historyReader) source(ctx context.Context, p auth.Principal, sid string) (workspace.Journal, error) {
+func (h *historyReader) source(ctx context.Context, p auth.Principal, sid string) (storage.AuthorizationSource, error) {
 	source, err := h.db.SessionAuthorization(ctx, p, sid)
 	if err != nil {
-		return workspace.Journal{}, err
+		return storage.AuthorizationSource{}, err
 	}
-	return source.Journal, h.grant(p, source.Journal)
+	return source, h.grant(p, source)
 }
 
-func (h *historyReader) readPage(ctx context.Context, p auth.Principal, sid string, after int64, limit int) (replay.Page, bool, workspace.Journal, error) {
+func (h *historyReader) readPage(ctx context.Context, p auth.Principal, sid string, after int64, limit int) (replay.Page, bool, storage.AuthorizationSource, error) {
 	source, err := h.source(ctx, p, sid)
 	if err != nil {
-		return replay.Page{}, false, workspace.Journal{}, err
+		return replay.Page{}, false, storage.AuthorizationSource{}, err
 	}
 	page, waiting, err := h.db.HistoryPage(ctx, p, sid, after, limit)
 	return page, waiting, source, err
@@ -112,7 +115,7 @@ func (h *historyReader) serve(w http.ResponseWriter, r *http.Request, p auth.Pri
 	h.sendPage(w, r, p, source, page, waiting)
 }
 
-func (h *historyReader) sendPage(w http.ResponseWriter, r *http.Request, p auth.Principal, source workspace.Journal, page any, waiting bool) {
+func (h *historyReader) sendPage(w http.ResponseWriter, r *http.Request, p auth.Principal, source storage.AuthorizationSource, page any, waiting bool) {
 	sendPage(w, r, page, waiting, func() error { return h.grant(p, source) })
 }
 

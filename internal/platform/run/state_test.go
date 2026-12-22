@@ -61,6 +61,39 @@ func TestRunSnapshotSafeFieldsAndSequences(t *testing.T) {
 	}
 }
 
+func TestSnapshotUnclaimedBusinessExpiry(t *testing.T) {
+	finished := time.Unix(121, 0).UTC()
+	reason := "duration_budget"
+	s := Snapshot{ID: "r_fixture001", SessionID: "s_fixture001", Version: "2", Status: Failed,
+		Reason: &reason, CreatedAt: time.Unix(1, 0).UTC(), FinishedAt: &finished, RecordedUsage: RecordedUsage{Completeness: "unknown"}}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	seq, tokens := "1", int64(0)
+	for _, edit := range []func(*Snapshot){
+		func(s *Snapshot) { s.Reason = nil },
+		func(s *Snapshot) { s.FinishedAt = nil },
+		func(s *Snapshot) { s.StartedAt = &s.CreatedAt },
+		func(s *Snapshot) { s.EventRange.BeforeSeq = &seq },
+		func(s *Snapshot) { s.EventRange.StartSeq, s.EventRange.EndSeq = &seq, &seq },
+		func(s *Snapshot) {
+			s.RecordedUsage = RecordedUsage{PromptTokens: &tokens, CompletionTokens: &tokens, Completeness: "partial"}
+		},
+	} {
+		bad := s
+		edit(&bad)
+		if bad.Validate() == nil {
+			t.Fatal("accepted unproven queue expiry", bad)
+		}
+	}
+	for _, other := range []string{"max_turns", "token_budget", "budget", "execution_error"} {
+		s.Reason = &other
+		if s.Validate() == nil {
+			t.Fatal("accepted unclaimed failure", other)
+		}
+	}
+}
+
 func TestSnapshotRejectsUnprovenStartAndUsage(t *testing.T) {
 	now := time.Unix(2, 0).UTC()
 	zeroTime := time.Time{}

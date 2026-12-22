@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -37,6 +39,7 @@ type webRuntime struct {
 	permit              io.Closer
 	db                  *storage.DB
 	runs                runService // Borrows db/permit; never closes them.
+	business            *webBusinessService
 	outputs             *runOutputs
 	sessions            sessionService // Borrows db/permit/Manager; never closes them.
 	workspaces          *workspace.Manager
@@ -154,6 +157,7 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 	serviceCtx, cancel := context.WithCancel(ctx)
 	r := &webRuntime{ctx: serviceCtx, cancel: cancel}
 	c := cfg.Runtime
+	businessRoot := filepath.Join(cfg.Roots.State, "business-mock")
 	permit, err := scheduler.Acquire(cfg.Roots.State, c.DeploymentID, c.MachineID)
 	if err != nil {
 		return r, err
@@ -256,13 +260,31 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 	}
 	execConfig := c.executorConfig(backend, turns, tokens, duration)
 	execConfig.Preview = r.previews.publish
+	if err := db.BusinessStartup(serviceCtx, permit, businessRoot, c.Model.Name, c.BusinessMock); err != nil {
+		return r, err
+	}
+	if c.BusinessMock {
+		// Do not repair, chmod or clean a previous allocation on startup.
+		if err := os.Mkdir(businessRoot, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return r, err
+		}
+		execConfig.Business, err = newWebHotelBusiness()
+		if err != nil {
+			return r, err
+		}
+		execConfig.Business.Root = businessRoot
+	}
 	e, err := executor.New(repo, authorize, slots, execConfig)
 	if err != nil {
 		return r, err
 	}
 	r.execution = e
-	worker, err := executor.NewWorker(serviceCtx, e, repo, executor.WorkerConfig{Concurrency: c.Concurrency,
-		Limits:       storage.ExecutionLimits{Global: c.Concurrency, PerTenant: c.PerTenantExecutors},
+	var queue executor.Queue = repo
+	if c.BusinessMock {
+		queue = executor.BusinessQueue{PostgresRepository: repo}
+	}
+	worker, err := executor.NewWorker(serviceCtx, e, queue, executor.WorkerConfig{Concurrency: c.Concurrency,
+		Limits:           storage.ExecutionLimits{Global: c.Concurrency, PerTenant: c.PerTenantExecutors},
 		PollInterval: 200 * time.Millisecond, OperationTimeout: 5 * time.Second})
 	if err != nil {
 		return r, err
@@ -277,6 +299,7 @@ func bootWebRuntime(ctx context.Context, cfg platformConfig, turns, tokens int, 
 	}()
 	r.runs = &durableRuns{db: db, permit: permit, catalog: catalog, limits: c.QueueLimits.storage(),
 		notify: worker.Notify, lost: r.Stop}
+	r.business = &webBusinessService{db: db, permit: permit, root: businessRoot, model: c.Model.Name, enabled: c.BusinessMock, limits: c.QueueLimits.storage(), notify: worker.Notify, lost: r.Stop}
 	r.outputs = &runOutputs{db: db, files: allocator, catalog: catalog, fault: r.Stop}
 	r.sessions = &durableSessions{db: db, workspaces: manager, catalog: catalog, model: c.Model.Name,
 		checkPermit: permitCheck(permit), fault: r.Stop}

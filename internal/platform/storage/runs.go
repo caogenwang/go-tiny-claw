@@ -85,14 +85,15 @@ func (d *DB) checkInstance(ctx context.Context, tx *sql.Tx, id scheduler.Identit
 }
 
 type lockedSession struct {
-	head           int64
-	recovery       bool
-	workdir, model string
+	head               int64
+	recovery           bool
+	workdir, model     string
+	kind, conversation string
 }
 
 func (d *DB) lockOwnedSession(ctx context.Context, tx *sql.Tx, p auth.Principal, sid string) (lockedSession, error) {
 	var s lockedSession
-	err := tx.QueryRowContext(ctx, `SELECT head_seq,recovery_required,workdir,model FROM `+d.schema+`.web_sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 FOR UPDATE`, sid, p.TenantID, p.UserID).Scan(&s.head, &s.recovery, &s.workdir, &s.model)
+	err := tx.QueryRowContext(ctx, `SELECT head_seq,recovery_required,COALESCE(workdir,business_workdir),model,kind,COALESCE(conversation_id,'') FROM `+d.schema+`.web_sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 FOR UPDATE`, sid, p.TenantID, p.UserID).Scan(&s.head, &s.recovery, &s.workdir, &s.model, &s.kind, &s.conversation)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = workspace.ErrNotFound
 	}
@@ -149,6 +150,9 @@ func (d *DB) AcceptRun(ctx context.Context, permit *scheduler.Permit, p auth.Pri
 		if err != nil {
 			return err
 		}
+		if s.kind != "chat" {
+			return ErrBusinessKind
+		}
 		var deleting bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+d.schema+`.web_session_deletions WHERE session_id=$1 AND tenant_id=$2 AND user_id=$3)`, sid, p.TenantID, p.UserID).Scan(&deleting); err != nil {
 			return err
@@ -179,16 +183,8 @@ func (d *DB) AcceptRun(ctx context.Context, permit *scheduler.Permit, p auth.Pri
 		if s.recovery {
 			return ErrRecoveryRequired
 		}
-		var global, tenant, user, sameSession int64
-		err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE s.tenant_id=$1),count(*) FILTER (WHERE s.tenant_id=$1 AND s.user_id=$2),count(*) FILTER (WHERE r.session_id=$3) FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.status IN ('queued','running','cancel_requested')`, p.TenantID, p.UserID, sid).Scan(&global, &tenant, &user, &sameSession)
-		if err != nil {
+		if err := d.checkQueueCapacity(ctx, tx, p, sid, limits); err != nil {
 			return err
-		}
-		if tenant >= int64(limits.PerTenant) || user >= int64(limits.PerUser) || sameSession >= int64(limits.PerSession) {
-			return ErrQuota
-		}
-		if global >= int64(limits.Global) {
-			return ErrOverload
 		}
 		token, err := auth.RandomToken()
 		if err != nil {
@@ -221,6 +217,21 @@ func (d *DB) AcceptRun(ctx context.Context, permit *scheduler.Permit, p auth.Pri
 	return accepted, nil
 }
 
+func (d *DB) checkQueueCapacity(ctx context.Context, tx *sql.Tx, p auth.Principal, sid string, limits QueueLimits) error {
+	var global, tenant, user, sameSession int
+	err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER (WHERE s.tenant_id=$1),count(*) FILTER (WHERE s.tenant_id=$1 AND s.user_id=$2),count(*) FILTER (WHERE r.session_id=$3) FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.status IN ('queued','running','cancel_requested')`, p.TenantID, p.UserID, sid).Scan(&global, &tenant, &user, &sameSession)
+	if err != nil {
+		return err
+	}
+	if tenant >= limits.PerTenant || user >= limits.PerUser || sameSession >= limits.PerSession {
+		return ErrQuota
+	}
+	if global >= limits.Global {
+		return ErrOverload
+	}
+	return nil
+}
+
 func seqPointer(n sql.NullInt64) *string {
 	if !n.Valid {
 		return nil
@@ -239,32 +250,44 @@ func timePointer(t sql.NullTime) *time.Time {
 
 // GetRun derives the version, interval and usage within the SAME MVCC snapshot.
 func (d *DB) GetRun(ctx context.Context, p auth.Principal, rid string) (platformrun.Snapshot, error) {
-	var snap platformrun.Snapshot
+	snap, _, err := d.getRun(ctx, p, rid, false)
+	return snap, err
+}
+
+func (d *DB) getRun(ctx context.Context, p auth.Principal, rid string, includeResult bool) (platformrun.Snapshot, *BusinessResult, error) {
+	var none platformrun.Snapshot
 	if !p.Valid() || !workspace.ValidRunID(rid) {
-		return snap, workspace.ErrNotFound
+		return none, nil, workspace.ErrNotFound
 	}
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
 	tx, err := d.pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return snap, err
+		return none, nil, err
 	}
 	defer tx.Rollback()
-	snap, err = d.readRunState(ctx, tx, p, rid)
+	snap, err := d.readRunState(ctx, tx, p, rid)
 	if err != nil {
-		return platformrun.Snapshot{}, err
+		return none, nil, err
 	}
 	snap.RecordedUsage, err = d.runUsage(ctx, tx, p, rid)
 	if err != nil {
-		return platformrun.Snapshot{}, err
+		return none, nil, err
 	}
 	if err := snap.Validate(); err != nil {
-		return platformrun.Snapshot{}, errors.Join(session.ErrCorrupt, err)
+		return none, nil, errors.Join(session.ErrCorrupt, err)
+	}
+	var result *BusinessResult
+	if includeResult {
+		result, err = d.readBusinessResult(ctx, tx, p, snap)
+		if err != nil {
+			return none, nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return platformrun.Snapshot{}, err
+		return none, nil, err
 	}
-	return snap, nil
+	return snap, result, nil
 }
 
 // readRunState reads only the owned run row, without walking the event history.
@@ -273,20 +296,27 @@ func (d *DB) readRunState(ctx context.Context, tx *sql.Tx, p auth.Principal, rid
 	return scanRunState(row)
 }
 
-const runStateColumns = `r.id,r.session_id,r.version,r.status,r.reason,r.created_at,r.started_at,r.finished_at,r.before_seq,r.start_seq,r.end_seq`
+const runStateColumns = `r.id,r.session_id,r.version,r.status,r.reason,r.created_at,r.started_at,r.finished_at,r.before_seq,r.start_seq,r.end_seq,r.session_kind,r.business_deadline`
 
 func scanRunState(row interface{ Scan(...any) error }) (platformrun.Snapshot, error) {
 	var snap platformrun.Snapshot
 	var version int64
 	var reason sql.NullString
 	var before, start, end sql.NullInt64
-	var started, finished sql.NullTime
-	err := row.Scan(&snap.ID, &snap.SessionID, &version, &snap.Status, &reason, &snap.CreatedAt, &started, &finished, &before, &start, &end)
+	var kind string
+	var started, finished, deadline sql.NullTime
+	err := row.Scan(&snap.ID, &snap.SessionID, &version, &snap.Status, &reason, &snap.CreatedAt, &started, &finished, &before, &start, &end, &kind, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return snap, workspace.ErrNotFound
 	}
 	if err != nil {
 		return snap, err
+	}
+	// The public Snapshot has no session kind or deadline. Check these here
+	// before accepting an unclaimed failure in GetRun, ListRuns or RunWindow.
+	if snap.Status == platformrun.Failed && !before.Valid &&
+		(kind != "business" || !deadline.Valid || !finished.Valid || finished.Time.Before(deadline.Time)) {
+		return platformrun.Snapshot{}, session.ErrCorrupt
 	}
 	snap.Version = strconv.FormatInt(version, 10)
 	if reason.Valid {

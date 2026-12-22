@@ -94,6 +94,10 @@ func validReason(s string) bool {
 
 func project(sid string, row Row) (data any, wait bool, err error) {
 	ev := row.Event
+	if row.BusinessStage != 0 && ev.Type != session.TypeSessionEnd &&
+		!(row.BusinessStage == run.BusinessRoute && ev.Type == session.TypeUserMessage) {
+		return nil, false, nil // Includes the derived user/prompt event and all model/tool content.
+	}
 	switch ev.Type {
 	case session.TypeUserMessage, session.TypeAssistantMessage, session.TypeToolResult, session.TypeAssistantError, session.TypeTurnStart, session.TypeTurnEnd, session.TypeSessionEnd:
 	default:

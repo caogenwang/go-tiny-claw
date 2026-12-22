@@ -49,6 +49,9 @@ func (d *durableRuns) Submit(ctx context.Context, p auth.Principal, sid, key, pr
 	if err != nil {
 		return storage.AcceptedRun{}, err
 	}
+	if source.Business {
+		return storage.AcceptedRun{}, storage.ErrBusinessKind
+	}
 	if err := currentGrant(d.catalog, p, source.Journal); err != nil {
 		return storage.AcceptedRun{}, err
 	}
@@ -107,6 +110,10 @@ func (p *webPlatform) submitRun(w http.ResponseWriter, r *http.Request, principa
 		writeRunError(w, err)
 		return
 	}
+	writeAcceptedRun(w, accepted)
+}
+
+func writeAcceptedRun(w http.ResponseWriter, accepted storage.AcceptedRun) {
 	// The first durable response bytes are replayed verbatim; never re-encoded.
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Location", accepted.Location())
@@ -117,8 +124,11 @@ func (p *webPlatform) submitRun(w http.ResponseWriter, r *http.Request, principa
 func (p *webPlatform) runSnapshot(w http.ResponseWriter, r *http.Request, principal auth.Principal, rid string, cancel bool) {
 	var snap platformrun.Snapshot
 	var err error
+	var result *storage.BusinessResult
 	if cancel {
 		snap, err = p.runs.Cancel(r.Context(), principal, rid)
+	} else if p.business != nil {
+		snap, result, err = p.business.db.GetRunDetail(r.Context(), principal, rid)
 	} else {
 		snap, err = p.runs.Get(r.Context(), principal, rid)
 	}
@@ -131,7 +141,10 @@ func (p *webPlatform) runSnapshot(w http.ResponseWriter, r *http.Request, princi
 		writeRunError(w, err)
 		return
 	}
-	raw, err := json.Marshal(snap)
+	raw, err := json.Marshal(struct {
+		platformrun.Snapshot
+		BusinessResult *storage.BusinessResult `json:"business_result,omitempty"`
+	}{snap, result})
 	if err != nil {
 		writeRunError(w, err)
 		return
@@ -150,6 +163,12 @@ func writeRunError(w http.ResponseWriter, err error) {
 		writeAPIError(w, 404, "not_found", "资源不存在或不可访问", nil)
 	case errors.Is(err, storage.ErrRecoveryRequired):
 		writeAPIError(w, 409, "recovery_required", "会话已中断，请确认后重开新会话", nil)
+	case errors.Is(err, storage.ErrBusinessContext):
+		writeAPIError(w, 409, "business_context_stale", "补问已失效，请刷新后重新选择", nil)
+	case errors.Is(err, storage.ErrBusinessSessionUsed):
+		writeAPIError(w, 409, "business_session_used", "此业务会话已接收请求", nil)
+	case errors.Is(err, storage.ErrBusinessKind):
+		writeAPIError(w, 409, "session_mode_mismatch", "请求模式与会话不匹配", nil)
 	case errors.Is(err, storage.ErrIdempotencyConflict):
 		writeAPIError(w, 409, "idempotency_conflict", "幂等键已用于不同请求", nil)
 	case errors.Is(err, storage.ErrDeletionInProgress):

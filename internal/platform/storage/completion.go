@@ -38,13 +38,11 @@ func (d *DB) FinalizeRun(ctx context.Context, permit *scheduler.Permit, p auth.P
 		if err != nil {
 			return err
 		}
-		if err := changed(tx.ExecContext(operation, `UPDATE `+d.schema+`.web_runs SET status=$2,reason=$3,finished_at=clock_timestamp(),version=version+1 WHERE id=$1 AND version=$4 AND status=$5`, binding.RunID, locked.terminal, locked.reason, locked.version, locked.current)); err != nil {
-			return err
+		if locked.kind != "chat" {
+			return ErrBusinessKind
 		}
-		if locked.terminal == platformrun.Interrupted {
-			if err := changed(tx.ExecContext(operation, `UPDATE `+d.schema+`.web_sessions SET recovery_required=true WHERE id=$1`, sid)); err != nil {
-				return err
-			}
+		if err := d.persistCompletion(operation, tx, locked); err != nil {
+			return err
 		}
 		return tx.Commit()
 	})
@@ -54,7 +52,18 @@ func (d *DB) FinalizeRun(ctx context.Context, permit *scheduler.Permit, p auth.P
 	return d.GetRun(operation, p, binding.RunID)
 }
 
+func (d *DB) persistCompletion(ctx context.Context, tx *sql.Tx, locked lockedCompletion) error {
+	if err := changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_runs SET status=$2,reason=$3,finished_at=clock_timestamp(),version=version+1 WHERE id=$1 AND version=$4 AND status=$5`, locked.binding.RunID, locked.terminal, locked.reason, locked.version, locked.current)); err != nil {
+		return err
+	}
+	if locked.terminal == platformrun.Interrupted {
+		return changed(tx.ExecContext(ctx, `UPDATE `+d.schema+`.web_sessions SET recovery_required=true WHERE id=$1`, locked.sessionID))
+	}
+	return nil
+}
+
 type lockedCompletion struct {
+	kind                      string
 	owner                     auth.Principal
 	sessionID                 string
 	binding                   RunBinding
@@ -108,5 +117,5 @@ func (d *DB) lockCompletion(ctx context.Context, tx *sql.Tx, id scheduler.Identi
 	if !platformrun.CanTransition(current, status) {
 		return locked, ErrExecution
 	}
-	return lockedCompletion{owner: p, sessionID: sid, binding: binding, version: version, before: before, head: s.head, current: current, terminal: status, reason: reason}, nil
+	return lockedCompletion{kind: s.kind, owner: p, sessionID: sid, binding: binding, version: version, before: before, head: s.head, current: current, terminal: status, reason: reason}, nil
 }

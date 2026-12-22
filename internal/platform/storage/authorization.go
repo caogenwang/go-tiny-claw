@@ -17,9 +17,10 @@ import (
 // request field. It does not authorize execution by itself; permit/run probes
 // and the current catalog/private workspace checks are still mandatory.
 type AuthorizationSource struct {
-	Journal workspace.Journal
-	WorkDir string
-	Model   string
+	Journal  workspace.Journal
+	WorkDir  string
+	Model    string
+	Business bool
 }
 
 // SessionAuthorization reads ownership, provenance and immutable session/start
@@ -30,7 +31,7 @@ func (d *DB) SessionAuthorization(ctx context.Context, p auth.Principal, sid str
 	}
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
-	return d.readAuthorization(ctx, d.pool, p, sid)
+	return d.readAuthorization(ctx, d.pool, p, sid, true)
 }
 
 // OutputAuthorization establishes ownership, a claimed terminal run and the
@@ -58,7 +59,7 @@ func (d *DB) OutputAuthorization(ctx context.Context, p auth.Principal, rid stri
 	if !platformrun.Terminal(snap.Status) || snap.StartedAt == nil {
 		return none, workspace.ErrNotFound
 	}
-	source, err := d.readAuthorization(ctx, tx, p, snap.SessionID)
+	source, err := d.readAuthorization(ctx, tx, p, snap.SessionID, false)
 	if err != nil {
 		return none, err
 	}
@@ -72,16 +73,30 @@ type rowQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func (d *DB) readAuthorization(ctx context.Context, q rowQuerier, p auth.Principal, sid string) (AuthorizationSource, error) {
+func (d *DB) readAuthorization(ctx context.Context, q rowQuerier, p auth.Principal, sid string, allowBusiness bool) (AuthorizationSource, error) {
 	var source AuthorizationSource
 	var raw, start []byte
-	var corpusID, version, digest string
-	err := q.QueryRowContext(ctx, `SELECT s.journal,s.workdir,s.model,s.corpus_id,s.corpus_version,s.corpus_sha256,e.data FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, sid, p.TenantID, p.UserID).Scan(&raw, &source.WorkDir, &source.Model, &corpusID, &version, &digest, &start)
+	var kind, corpusID, version, digest string
+	err := q.QueryRowContext(ctx, `SELECT s.kind,s.journal,COALESCE(s.workdir,s.business_workdir),s.model,COALESCE(s.corpus_id,''),COALESCE(s.corpus_version,''),COALESCE(s.corpus_sha256,''),e.data FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, sid, p.TenantID, p.UserID).Scan(&kind, &raw, &source.WorkDir, &source.Model, &corpusID, &version, &digest, &start)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthorizationSource{}, workspace.ErrNotFound
 	}
 	if err != nil {
 		return AuthorizationSource{}, err
+	}
+	if kind == "business" {
+		if !allowBusiness {
+			return AuthorizationSource{}, workspace.ErrNotFound
+		}
+		var initial session.SessionStart
+		if raw != nil || !filepath.IsAbs(source.WorkDir) || len(start) > 8192 || json.Unmarshal(start, &initial) != nil || initial.ID != sid || initial.WorkDir != source.WorkDir || initial.Model != source.Model || initial.FormatVersion != session.FormatVersion {
+			return AuthorizationSource{}, workspace.ErrReconcile
+		}
+		source.Business = true
+		return source, nil
+	}
+	if kind != "chat" {
+		return AuthorizationSource{}, workspace.ErrReconcile
 	}
 	if err := validateAuthorizationSource(&source, p, sid, raw, start, corpusID, version, digest); err != nil {
 		return AuthorizationSource{}, err

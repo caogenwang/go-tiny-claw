@@ -15,8 +15,10 @@
     "fingerprint": "服务端校验并规范化后的请求 JSON；默认值展开，字段排序，UTF-8 SHA-256；包含原重开 run ID，不包含 Cookie 或 CSRF token",
     "replay": "有效期内相同指纹返回首次持久接收的相同状态码、资源 ID 与响应体；先重新鉴权和验证资源归属，不重新分配工作区或执行任务",
     "conflict": "同范围、同键、不同指纹返回 409 idempotency_conflict；并发未完成创建返回 409 idempotency_in_progress 和 Retry-After",
-    "expiry": "从首次成功持久接收计时；失败且未持久接收不消耗键。过期后相同键是新请求，客户端不得用过期键重试不确定结果"
+    "expiry": "普通聊天从首次成功持久接收计时；失败且未持久接收不消耗键。过期后相同键是新请求，客户端不得用过期键重试不确定结果",
+    "business_auto": "业务创建有独立命名空间；业务提交绑定轻量会话。指纹保留原正文及引用。阶段 1 不按 24 小时回收业务记录；相同键和输入重放已接收响应，不消耗草稿、不重跑。"
   },
+  "x-business-queue-expiry": "仅受信业务队列可在绝对截止后将未领取任务写为 failed/duration_budget；started_at 和事件区间均为空，recorded_usage 为 unknown。不会产生 session/end 或业务结果。业务历史仅公开真实用户路由消息及确认的结束事件；隐藏事件仍推进扫描游标。业务 SSE 不提供 reply_delta，业务任务没有附件。",
   "x-run-transitions": {
     "queued": ["running", "canceled"],
     "running": ["cancel_requested", "succeeded", "failed", "interrupted"],
@@ -32,6 +34,16 @@
     "stream_error": {"schema": "#/components/schemas/ErrorEnvelope", "id": null}
   },
   "paths": {
+    "/auth/session": {
+      "get": {
+        "operationId": "getAuthSession", "summary": "读取当前认证会话的 CSRF token 与可用模式",
+        "description": "business_auto:true 仅表示本部署开放酒店 Mock 入口；未启用则省略。不是新的身份或业务授权凭据。",
+        "responses": {
+          "200": {"description": "当前认证会话", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AuthSession"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"}
+        }
+      }
+    },
     "/api/v1/corpora": {
       "get": {
         "operationId": "listCorpora", "summary": "分页列出当前身份获授权的不可变语料快照",
@@ -48,25 +60,26 @@
     "/api/v1/sessions": {
       "get": {
         "operationId": "listSessions", "summary": "分页列出自己的会话和恢复阻断状态",
-        "description": "按 (created_at,id) 降序；当前租户、用户和固定语料的当前授权均在分页前过滤。空工作区不需语料授权。每页反映读取时的恢复状态，不能用创建时的幂等响应代替。",
-        "parameters": [{"$ref": "#/components/parameters/PageCursor"}, {"$ref": "#/components/parameters/PageLimit"}],
+        "description": "按 (created_at,id) 降序。默认仅列普通会话，语料在分页前校验当前授权；指定 conversation_id 时仅列本人该业务分组的轻量会话，游标不能跨模式、主体或分组使用。不能用创建时的幂等响应代替当前状态。",
+        "parameters": [{"$ref": "#/components/parameters/PageCursor"}, {"$ref": "#/components/parameters/PageLimit"}, {"$ref": "#/components/parameters/ConversationID"}],
         "responses": {
           "200": {"description": "仅列出当前租户内当前用户的会话", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SessionPage"}}}},
-          "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
+          "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/NotFound"},
           "405": {"$ref": "#/components/responses/MethodNotAllowed"}, "429": {"$ref": "#/components/responses/RateLimited"},
           "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}
         }
       },
       "post": {
         "operationId": "createSession", "summary": "创建私有会话，或明确确认中断后重开新会话",
-        "description": "普通创建与重开参数互斥。corpus_id 指向一个已发布的固定版本快照；未提供时为空工作区。重开不复制对话、不自动提交原任务。成功完成工作区和初始化事件持久化后返回 201。",
+        "description": "普通创建与重开参数互斥。corpus_id 指向一个已发布的固定版本快照；未提供时为空工作区。重开不复制对话、不自动提交原任务。显式 mode:business_auto 独立创建轻量会话，可加入自己的已有分组；不得选语料或重开。业务入口默认关闭，未启用返回 503，不回落到聊天。",
         "parameters": [{"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/IdempotencyKey"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateSessionRequest"}, "examples": {
           "empty": {"value": {}}, "corpus": {"value": {"corpus_id": "c_demo0001"}},
-          "restart": {"value": {"restart_from_run_id": "r_demo0001", "acknowledge_uncertainty": true}}
+          "restart": {"value": {"restart_from_run_id": "r_demo0001", "acknowledge_uncertainty": true}},
+          "hotelMock": {"value": {"mode": "business_auto"}}
         }}}},
         "responses": {
-          "201": {"description": "会话及私有工作区已创建；未启动模型任务。返回 Session DTO；本版本无单会话 GET，不虚构 Location。幂等重放保持相同响应", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Session"}}}},
+          "201": {"description": "会话和初始化事件已持久化；普通模式同时创建私有工作区。未启动任务；本版本无单会话 GET。幂等重放保持相同响应", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Session"}}}},
           "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
           "403": {"$ref": "#/components/responses/CSRFRejected"}, "404": {"$ref": "#/components/responses/NotFound"},
           "405": {"$ref": "#/components/responses/MethodNotAllowed"}, "409": {"$ref": "#/components/responses/Conflict"},
@@ -105,9 +118,9 @@
       },
       "post": {
         "operationId": "submitRun", "summary": "持久接收任务并排队，不插入当前 Inbox",
-        "description": "任务与幂等记录同事务提交后才返回 202。相同键的重放返回原 queued 接收快照，最新状态需 GET run；新任务在 recovery_required 会话返回 409。",
+        "description": "任务与幂等记录同事务提交后才返回 202。重放返回原 queued 接收快照，最新状态需 GET run。每个业务轻量会话只接受一次用户提交；补问须在同一分组新建轻量会话，再提交服务端发出的 context_version。草稿失效、已消费或主体/分组不符返回同一 409。阶段 1 不提供可选择真实材料；selection_ref 不授权访问，与 context_version 同传也返回 409。",
         "parameters": [{"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/IdempotencyKey"}],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SubmitRunRequest"}, "example": {"prompt": "检查语料中的配置错误"}}}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SubmitRunRequest"}, "examples": {"chat": {"value": {"prompt": "检查语料中的配置错误"}}, "hotelMock": {"value": {"mode": "business_auto", "prompt": "北京国贸酒店，明天入住后天离店，两人，每晚600元以内"}}}}}},
         "responses": {
           "202": {"description": "仅保证持久接收，不保证已经执行", "headers": {"Location": {"schema": {"type": "string"}, "description": "/api/v1/runs/{id}"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Run"}}}},
           "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"},
@@ -123,7 +136,7 @@
       "get": {
         "operationId": "getRun", "summary": "读取任务当前状态、版本、已提交区间与已记录用量",
         "responses": {
-          "200": {"description": "安全 DTO，不包含执行器标识、启动代次或内部错误", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Run"}}}},
+          "200": {"description": "安全 DTO，不包含执行器标识、启动代次或内部错误。只有此 GET 可返回重验授权的 business_result；列表、SSE 和取消响应均不携带。读取不执行任务。", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunDetail"}}}},
           "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/NotFound"},
           "400": {"$ref": "#/components/responses/BadRequest"}, "405": {"$ref": "#/components/responses/MethodNotAllowed"},
           "429": {"$ref": "#/components/responses/RateLimited"}, "500": {"$ref": "#/components/responses/InternalError"}, "503": {"$ref": "#/components/responses/Unavailable"}
@@ -197,6 +210,7 @@
       "WebSession": {"type": "apiKey", "in": "cookie", "name": "claw_web_session", "description": "不透明、服务端校验的会话 Cookie；HttpOnly、SameSite=Strict，生产 Secure。身份由可信认证适配器签发，不接受用户/租户伪造头；登录流程由部署认证系统提供，不属于 Agent API。"}
     },
     "parameters": {
+      "ConversationID": {"name": "conversation_id", "in": "query", "required": false, "description": "仅用于会话列表的分组过滤，不是授权凭据。", "schema": {"$ref": "#/components/schemas/ConversationID"}},
       "SessionID": {"name": "sid", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/SessionID"}},
       "RunID": {"name": "rid", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/RunID"}},
       "CSRF": {"name": "X-CSRF-Token", "in": "header", "required": true, "description": "与认证会话绑定的同步 token，由同源认证 bootstrap 提供；POST 和 DELETE 同时校验 Origin。示例中不含真实 token。", "schema": {"type": "string", "minLength": 16, "maxLength": 256}},
@@ -217,7 +231,7 @@
       "CSRFRejected": {"description": "403 csrf_rejected；缺失/失效 CSRF 或 Origin 不匹配", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "NotFound": {"description": "404 not_found；不存在和无权访问返回相同受控提示", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}, "example": {"error": {"code": "not_found", "message": "资源不存在或不可访问", "request_id": "req_demo0001"}}}}},
       "MethodNotAllowed": {"description": "405 method_not_allowed；已鉴权请求不支持的方法", "headers": {"Allow": {"$ref": "#/components/headers/Allow"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
-      "Conflict": {"description": "409 recovery_required / idempotency_conflict / idempotency_in_progress / restart_not_interrupted / corpus_unavailable / session_busy / session_not_empty / deletion_in_progress；删除中的会话拒绝新任务，严格非空会话不能删除", "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}, "example": {"error": {"code": "recovery_required", "message": "会话已中断，请确认后重开新会话", "request_id": "req_demo0002"}}}}},
+      "Conflict": {"description": "409 recovery_required / idempotency_conflict / idempotency_in_progress / restart_not_interrupted / corpus_unavailable / session_busy / session_not_empty / deletion_in_progress / business_context_stale / business_session_used / session_mode_mismatch；业务轻量会话不能重复接收或混投聊天", "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}, "example": {"error": {"code": "recovery_required", "message": "会话已中断，请确认后重开新会话", "request_id": "req_demo0002"}}}}},
       "TooLarge": {"description": "413 request_too_large；所有 POST 请求体上限 65536 字节，拒绝压缩请求体", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "UnsupportedMediaType": {"description": "415 unsupported_media_type；有请求体必须 application/json 且 UTF-8，Content-Encoding 仅允许 identity", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
       "RateLimited": {"description": "429 quota_exceeded；用户/租户/SSE/磁盘额度不足，不持久接收任务", "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
@@ -234,18 +248,28 @@
       "NullablePositiveSeq": {"oneOf": [{"$ref": "#/components/schemas/PositiveSeq"}, {"type": "null"}]},
       "Time": {"type": "string", "format": "date-time", "pattern": "Z$", "description": "UTC RFC3339 时间"},
       "NullableTime": {"oneOf": [{"$ref": "#/components/schemas/Time"}, {"type": "null"}]},
+      "AuthSession": {"type": "object", "additionalProperties": false, "required": ["csrf_token"], "properties": {"csrf_token": {"type": "string", "minLength": 16, "maxLength": 256}, "business_auto": {"const": true}}},
+      "ConversationID": {"type": "string", "pattern": "^conv_[A-Za-z0-9_-]{43}$"},
+      "ContextVersion": {"type": "string", "pattern": "^ctx_[A-Za-z0-9_-]{43}$"},
       "CreateSessionRequest": {"oneOf": [
         {"type": "object", "additionalProperties": false, "properties": {"corpus_id": {"$ref": "#/components/schemas/CorpusID"}}},
-        {"type": "object", "additionalProperties": false, "required": ["restart_from_run_id", "acknowledge_uncertainty"], "properties": {"restart_from_run_id": {"$ref": "#/components/schemas/RunID"}, "acknowledge_uncertainty": {"type": "boolean", "const": true}}}
+        {"type": "object", "additionalProperties": false, "required": ["restart_from_run_id", "acknowledge_uncertainty"], "properties": {"restart_from_run_id": {"$ref": "#/components/schemas/RunID"}, "acknowledge_uncertainty": {"type": "boolean", "const": true}}},
+        {"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"mode": {"const": "business_auto"}, "conversation_id": {"$ref": "#/components/schemas/ConversationID"}}}
       ]},
-      "SubmitRunRequest": {"type": "object", "additionalProperties": false, "required": ["prompt"], "properties": {"prompt": {"type": "string", "minLength": 1, "maxLength": 16384, "pattern": "\\S", "x-non-blank": true, "description": "至少一个非空白字符，Unicode 字符数；不裁掉用户正文用于幂等指纹"}}},
+      "SubmitRunRequest": {"oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["prompt"], "properties": {"prompt": {"type": "string", "minLength": 1, "maxLength": 16384, "pattern": "\\S", "x-non-blank": true, "description": "至少一个非空白字符，Unicode 字符数；不裁掉用户正文用于幂等指纹"}}},
+        {"type": "object", "additionalProperties": false, "required": ["mode", "prompt"], "properties": {"mode": {"const": "business_auto"}, "prompt": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S", "x-non-blank": true, "x-max-utf8-bytes": 2048, "description": "实际限制是 2048 UTF-8 字节，不是字符数"}, "context_version": {"$ref": "#/components/schemas/ContextVersion"}, "selection_ref": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"}}}
+      ]},
       "Corpus": {"type": "object", "additionalProperties": false, "required": ["id", "name", "version"], "properties": {"id": {"$ref": "#/components/schemas/CorpusID"}, "name": {"type": "string", "minLength": 1, "maxLength": 200}, "version": {"type": "string", "minLength": 1, "maxLength": 128}}},
       "NullableCorpus": {"oneOf": [{"$ref": "#/components/schemas/Corpus"}, {"type": "null"}]},
       "Session": {"type": "object", "additionalProperties": false, "required": ["id", "created_at", "corpus", "recovery_required", "restart_from_run_id"], "properties": {
         "id": {"$ref": "#/components/schemas/SessionID"}, "created_at": {"$ref": "#/components/schemas/Time"},
         "corpus": {"$ref": "#/components/schemas/NullableCorpus"}, "recovery_required": {"type": "boolean"},
-        "restart_from_run_id": {"oneOf": [{"$ref": "#/components/schemas/RunID"}, {"type": "null"}]}
-      }},
+        "restart_from_run_id": {"oneOf": [{"$ref": "#/components/schemas/RunID"}, {"type": "null"}]}, "mode": {"const": "business_auto"}, "conversation_id": {"$ref": "#/components/schemas/ConversationID"}
+      }, "oneOf": [
+        {"properties": {"mode": false, "conversation_id": false}},
+        {"required": ["mode", "conversation_id"], "properties": {"corpus": {"type": "null"}, "restart_from_run_id": {"type": "null"}}}
+      ]},
       "RunStatus": {"type": "string", "enum": ["queued", "running", "cancel_requested", "succeeded", "failed", "canceled", "interrupted"]},
       "RunReason": {"type": "string", "enum": ["model_stopped", "max_turns", "token_budget", "duration_budget", "budget", "execution_error", "user_canceled", "executor_lost", "persistence_unconfirmed"]},
       "SafeErrorKind": {"type": "string", "enum": ["invalid_args", "not_found", "denied", "timeout", "canceled", "exit_code", "conflict", "rate_limit", "auth", "context_overflow", "network", "internal"]},
@@ -259,7 +283,7 @@
       ]},
       "EventRange": {"type": "object", "additionalProperties": false, "required": ["before_seq", "start_seq", "end_seq"], "properties": {
         "before_seq": {"$ref": "#/components/schemas/NullableSeq"}, "start_seq": {"$ref": "#/components/schemas/NullablePositiveSeq"}, "end_seq": {"$ref": "#/components/schemas/NullablePositiveSeq"}
-      }, "description": "queued/队列取消全 null；领取后 before_seq 已知。尚无本次事件时 start/end 均 null；有事件时 start=before+1，end 是当前已提交前缀末尾，不一定已终止"},
+      }, "description": "queued、未领取即取消或业务排队过期时全 null；领取后 before_seq 已知。尚无本次事件时 start/end 均 null；有事件时 start=before+1，end 是当前已提交前缀末尾，不一定已终止"},
       "Run": {"type": "object", "additionalProperties": false, "required": ["id", "session_id", "version", "status", "reason", "created_at", "started_at", "finished_at", "event_range", "recorded_usage"], "properties": {
         "id": {"$ref": "#/components/schemas/RunID"}, "session_id": {"$ref": "#/components/schemas/SessionID"}, "version": {"$ref": "#/components/schemas/PositiveSeq"},
         "status": {"$ref": "#/components/schemas/RunStatus"}, "reason": {"oneOf": [{"$ref": "#/components/schemas/RunReason"}, {"type": "null"}]},
@@ -268,10 +292,35 @@
       }, "oneOf": [
         {"properties": {"status": {"enum": ["queued", "running", "cancel_requested"]}, "reason": {"type": "null"}, "finished_at": {"type": "null"}}},
         {"properties": {"status": {"const": "succeeded"}, "reason": {"const": "model_stopped"}, "finished_at": {"$ref": "#/components/schemas/Time"}}},
-        {"properties": {"status": {"const": "failed"}, "reason": {"enum": ["max_turns", "token_budget", "duration_budget", "budget", "execution_error"]}, "finished_at": {"$ref": "#/components/schemas/Time"}}},
+        {"properties": {"status": {"const": "failed"}, "reason": {"enum": ["max_turns", "token_budget", "duration_budget", "budget", "execution_error"]}, "started_at": {"$ref": "#/components/schemas/Time"}, "finished_at": {"$ref": "#/components/schemas/Time"}, "event_range": {"properties": {"before_seq": {"$ref": "#/components/schemas/PositiveSeq"}}}}},
+        {"properties": {"status": {"const": "failed"}, "reason": {"const": "duration_budget"}, "started_at": {"type": "null"}, "finished_at": {"$ref": "#/components/schemas/Time"},
+          "event_range": {"properties": {"before_seq": {"type": "null"}, "start_seq": {"type": "null"}, "end_seq": {"type": "null"}}},
+          "recorded_usage": {"properties": {"completeness": {"const": "unknown"}}}}},
         {"properties": {"status": {"const": "canceled"}, "reason": {"const": "user_canceled"}, "finished_at": {"$ref": "#/components/schemas/Time"}}},
         {"properties": {"status": {"const": "interrupted"}, "reason": {"enum": ["executor_lost", "persistence_unconfirmed"]}, "finished_at": {"$ref": "#/components/schemas/Time"}}}
       ], "description": "每次可观察快照发生变化（状态、区间、用量）都在事务内递增 version；终态不可更改。交叉字段和已确认关闭条件见 web-api-contract.md"},
+      "RunDetail": {"oneOf": [
+        {"$ref": "#/components/schemas/Run"},
+        {"type": "object", "additionalProperties": false, "required": ["id", "session_id", "version", "status", "reason", "created_at", "started_at", "finished_at", "event_range", "recorded_usage", "business_result"], "properties": {
+          "id": {"$ref": "#/components/schemas/RunID"}, "session_id": {"$ref": "#/components/schemas/SessionID"}, "version": {"$ref": "#/components/schemas/PositiveSeq"},
+          "status": {"const": "succeeded"}, "reason": {"const": "model_stopped"}, "created_at": {"$ref": "#/components/schemas/Time"}, "started_at": {"$ref": "#/components/schemas/Time"}, "finished_at": {"$ref": "#/components/schemas/Time"},
+          "event_range": {"$ref": "#/components/schemas/EventRange"}, "recorded_usage": {"$ref": "#/components/schemas/RecordedUsage"}, "business_result": {"$ref": "#/components/schemas/BusinessResult"}
+        }}
+      ]},
+      "BusinessResult": {"type": "object", "additionalProperties": false, "required": ["schema_version", "kind", "data"], "properties": {
+        "schema_version": {"const": 1}, "capability": {"const": "hotel"}, "capability_version": {"const": 1}, "kind": {"type": "string"}, "data": {"type": "object"}
+      }, "oneOf": [
+        {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "routed"}, "data": {"type": "object", "additionalProperties": false, "required": ["child_run_id"], "properties": {"child_run_id": {"$ref": "#/components/schemas/RunID"}}}}},
+        {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "needs_input"}, "data": {"type": "object", "additionalProperties": false, "required": ["missing", "context_version"], "properties": {"missing": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"enum": ["city", "check_in", "check_out", "guests", "nightly_budget_fen"]}}, "context_version": {"$ref": "#/components/schemas/ContextVersion"}}}}},
+        {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "hotel_recommendation"}, "data": {"$ref": "#/components/schemas/HotelMockRecommendation"}}},
+        {"required": ["capability", "capability_version"], "properties": {"kind": {"const": "hotel_no_offers"}, "data": {"type": "object", "additionalProperties": false, "required": ["mock"], "properties": {"mock": {"const": true}}}}},
+        {"properties": {"kind": {"const": "unavailable"}, "capability": false, "capability_version": false, "data": {"type": "object", "additionalProperties": false, "required": ["reason"], "properties": {"reason": {"enum": ["canceled", "authorization_changed", "precheck_failed"]}}}}}
+      ]},
+      "HotelMockRecommendation": {"type": "object", "additionalProperties": false, "required": ["mock", "hotel", "room", "city", "area", "check_in", "check_out", "total_fen", "currency", "cancel_terms", "expires_at", "partial"], "properties": {
+        "mock": {"const": true}, "hotel": {"type": "string"}, "room": {"type": "string"}, "city": {"type": "string"}, "area": {"type": "string"},
+        "check_in": {"type": "string", "format": "date"}, "check_out": {"type": "string", "format": "date"}, "total_fen": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}, "currency": {"const": "CNY"},
+        "cancel_terms": {"type": "string"}, "free_cancel_until": {"$ref": "#/components/schemas/Time"}, "expires_at": {"$ref": "#/components/schemas/Time"}, "partial": {"type": "boolean"}
+      }},
       "PageCursor": {"type": ["string", "null"], "minLength": 1, "maxLength": 512},
       "CorpusPage": {"type": "object", "additionalProperties": false, "required": ["items", "next_cursor"], "properties": {"items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/Corpus"}}, "next_cursor": {"$ref": "#/components/schemas/PageCursor"}}},
       "SessionPage": {"type": "object", "additionalProperties": false, "required": ["items", "next_cursor"], "properties": {"items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/Session"}}, "next_cursor": {"$ref": "#/components/schemas/PageCursor"}}},
@@ -311,7 +360,7 @@
         "reset": {"type": "boolean", "description": "首次发送或重连时为 true，用当前全文替换预览。"}, "text": {"type": "string", "minLength": 1}
       }},
       "RunSync": {"type": "object", "additionalProperties": false, "required": ["session_id", "refresh_runs"], "properties": {"session_id": {"$ref": "#/components/schemas/SessionID"}, "refresh_runs": {"const": true}}},
-      "ErrorCode": {"type": "string", "enum": ["invalid_request", "invalid_cursor", "cursor_out_of_range", "cursor_expired", "unauthenticated", "csrf_rejected", "not_found", "method_not_allowed", "recovery_required", "idempotency_conflict", "idempotency_in_progress", "deletion_in_progress", "session_busy", "session_not_empty", "restart_not_interrupted", "corpus_unavailable", "request_too_large", "unsupported_media_type", "quota_exceeded", "internal_error", "service_unavailable"]},
+      "ErrorCode": {"type": "string", "enum": ["invalid_request", "invalid_cursor", "cursor_out_of_range", "cursor_expired", "unauthenticated", "csrf_rejected", "not_found", "method_not_allowed", "recovery_required", "idempotency_conflict", "idempotency_in_progress", "deletion_in_progress", "session_busy", "session_not_empty", "restart_not_interrupted", "corpus_unavailable", "business_context_stale", "business_session_used", "session_mode_mismatch", "request_too_large", "unsupported_media_type", "quota_exceeded", "internal_error", "service_unavailable"]},
       "ErrorEnvelope": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"type": "object", "additionalProperties": false, "required": ["code", "message", "request_id"], "properties": {"code": {"$ref": "#/components/schemas/ErrorCode"}, "message": {"type": "string", "minLength": 1, "maxLength": 300}, "request_id": {"type": "string", "pattern": "^req_[A-Za-z0-9_-]{8,64}$"}}}}}
     }
   }

@@ -103,11 +103,12 @@ func (s Snapshot) Validate() error {
 		}
 	}
 	if Terminal(s.Status) {
-		// Only a canceled queue entry can be terminal without ever being claimed.
-		if s.Status != Canceled && r.BeforeSeq == nil {
+		if s.FinishedAt == nil || s.FinishedAt.IsZero() || s.Reason == nil {
 			return bad
 		}
-		if s.FinishedAt == nil || s.FinishedAt.IsZero() || s.Reason == nil {
+		// The business expiry sweep is the only storage writer allowed to fail
+		// a queued Run without claiming it. CanTransition remains unchanged.
+		if r.BeforeSeq == nil && s.Status != Canceled && (s.Status != Failed || *s.Reason != "duration_budget") {
 			return bad
 		}
 		switch s.Status {

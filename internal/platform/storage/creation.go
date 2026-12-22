@@ -21,6 +21,8 @@ var keyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 // executor identity and raw kernel events cannot enter this type.
 type SessionDTO struct {
 	ID               string                  `json:"id"`
+	Mode             string                  `json:"mode,omitempty"`
+	ConversationID   string                  `json:"conversation_id,omitempty"`
 	CreatedAt        time.Time               `json:"created_at"`
 	Corpus           *workspace.PublicCorpus `json:"corpus"`
 	RecoveryRequired bool                    `json:"recovery_required"`
@@ -267,7 +269,7 @@ var ErrRestartNotInterrupted = errors.New("restart source is not interrupted")
 func (d *DB) restartSource(ctx context.Context, tx *sql.Tx, p auth.Principal, rid string) (workspace.Journal, error) {
 	var raw []byte
 	var status string
-	err := tx.QueryRowContext(ctx, `SELECT s.journal,r.status FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3`, rid, p.TenantID, p.UserID).Scan(&raw, &status)
+	err := tx.QueryRowContext(ctx, `SELECT s.journal,r.status FROM `+d.schema+`.web_runs r JOIN `+d.schema+`.web_sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 AND s.kind='chat'`, rid, p.TenantID, p.UserID).Scan(&raw, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workspace.Journal{}, workspace.ErrNotFound
 	}
@@ -315,8 +317,8 @@ func (d *DB) WorkspaceCommitted(ctx context.Context, j workspace.Journal) (bool,
 	ctx, cancel := d.operation(ctx)
 	defer cancel()
 	var raw, start []byte
-	var workdir, model, tenant, user string
-	err := d.pool.QueryRowContext(ctx, `SELECT s.journal,s.workdir,s.model,s.tenant_id,s.user_id,e.data FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.id=$1`, j.ID).Scan(&raw, &workdir, &model, &tenant, &user, &start)
+	var workdir, model, tenant, user, kind string
+	err := d.pool.QueryRowContext(ctx, `SELECT s.journal,COALESCE(s.workdir,''),s.model,s.tenant_id,s.user_id,s.kind,e.data FROM `+d.schema+`.web_sessions s LEFT JOIN `+d.schema+`.web_events e ON e.session_id=s.id AND e.seq=1 AND e.event_type='session/start' WHERE s.id=$1`, j.ID).Scan(&raw, &workdir, &model, &tenant, &user, &kind, &start)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -325,7 +327,7 @@ func (d *DB) WorkspaceCommitted(ctx context.Context, j workspace.Journal) (bool,
 	}
 	var stored workspace.Journal
 	var initial session.SessionStart
-	if json.Unmarshal(raw, &stored) != nil || !sameJournal(stored, j) || tenant != j.Owner.TenantID || user != j.Owner.UserID || json.Unmarshal(start, &initial) != nil || initial.ID != j.ID || initial.WorkDir != workdir || initial.Model != model || initial.FormatVersion != session.FormatVersion {
+	if kind != "chat" || json.Unmarshal(raw, &stored) != nil || !sameJournal(stored, j) || tenant != j.Owner.TenantID || user != j.Owner.UserID || json.Unmarshal(start, &initial) != nil || initial.ID != j.ID || initial.WorkDir != workdir || initial.Model != model || initial.FormatVersion != session.FormatVersion {
 		return false, workspace.ErrReconcile
 	}
 	// Expired idempotency keys may have been reused. The committed session and

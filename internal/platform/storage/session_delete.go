@@ -77,7 +77,7 @@ func (d *DB) PrepareSessionDeletion(ctx context.Context, p auth.Principal, sid s
 	var recovery bool
 	var restart sql.NullString
 	var head int64
-	err = tx.QueryRowContext(ctx, `SELECT journal,corpus_id,corpus_version,corpus_sha256,recovery_required,restart_from_run_id,head_seq FROM `+d.schema+`.web_sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 FOR UPDATE`, sid, p.TenantID, p.UserID).Scan(&raw, &corpusID, &version, &digest, &recovery, &restart, &head)
+	err = tx.QueryRowContext(ctx, `SELECT journal,corpus_id,corpus_version,corpus_sha256,recovery_required,restart_from_run_id,head_seq FROM `+d.schema+`.web_sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND kind='chat' FOR UPDATE`, sid, p.TenantID, p.UserID).Scan(&raw, &corpusID, &version, &digest, &recovery, &restart, &head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workspace.Journal{}, workspace.ErrNotFound
 	}
@@ -136,7 +136,7 @@ func (d *DB) FinalizeSessionDeletion(ctx context.Context, p auth.Principal, sid 
 	var recovery bool
 	var head int64
 	var restart sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT d.tenant_id,d.user_id,d.session_id,d.journal,s.journal,s.corpus_id,s.corpus_version,s.corpus_sha256,s.recovery_required,s.restart_from_run_id,s.head_seq FROM `+d.schema+`.web_session_deletions d JOIN `+d.schema+`.web_sessions s ON s.id=d.session_id WHERE d.session_id=$1 AND d.tenant_id=$2 AND d.user_id=$3 AND s.tenant_id=$2 AND s.user_id=$3 FOR UPDATE`, sid, p.TenantID, p.UserID).Scan(&deletionTenant, &deletionUser, &deletionSID, &raw, &sessionRaw, &corpusID, &corpusVersion, &corpusSHA256, &recovery, &restart, &head)
+	err = tx.QueryRowContext(ctx, `SELECT d.tenant_id,d.user_id,d.session_id,d.journal,s.journal,s.corpus_id,s.corpus_version,s.corpus_sha256,s.recovery_required,s.restart_from_run_id,s.head_seq FROM `+d.schema+`.web_session_deletions d JOIN `+d.schema+`.web_sessions s ON s.id=d.session_id WHERE d.session_id=$1 AND d.tenant_id=$2 AND d.user_id=$3 AND s.tenant_id=$2 AND s.user_id=$3 AND s.kind='chat' FOR UPDATE`, sid, p.TenantID, p.UserID).Scan(&deletionTenant, &deletionUser, &deletionSID, &raw, &sessionRaw, &corpusID, &corpusVersion, &corpusSHA256, &recovery, &restart, &head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workspace.ErrNotFound
 	}

@@ -117,6 +117,85 @@ func TestWorkerCapacityBeforeClaimAndExclusiveExecutor(t *testing.T) {
 	}
 }
 
+type expiringQueueFixture struct {
+	queueFixture
+	sweep func(context.Context) error
+}
+
+func (q *expiringQueueFixture) ExpireBusinessQueue(ctx context.Context) error {
+	return q.sweep(ctx)
+}
+
+func TestWorkerBusinessExpiryWithoutFreeExecutor(t *testing.T) {
+	entered, swept := make(chan struct{}), make(chan struct{})
+	b := &backendFixture{attempt: func(ctx context.Context, _ []schema.Message, _ []schema.ToolDefinition, _ int) (modelcall.Reply, error) {
+		close(entered)
+		<-ctx.Done()
+		return modelcall.Reply{ResourcesClosed: true}, ctx.Err()
+	}}
+	e, r, slots := executorFixture(t, b, nil)
+	var once sync.Once
+	q := &expiringQueueFixture{queueFixture: queueFixture{claims: []storage.ClaimedRun{r.claim}}, sweep: func(context.Context) error {
+		select {
+		case <-entered:
+			once.Do(func() { close(swept) })
+		default:
+		}
+		return nil
+	}}
+	c := workerConfigFixture()
+	c.PollInterval = 10 * time.Millisecond
+	w, err := NewWorker(t.Context(), e, q, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	waitFixture(t, swept)
+	if q.calls.Load() != 1 || slots.State().Active != 1 || r.finals.Load() != 0 {
+		t.Fatal("expiry claimed work or altered the active execution")
+	}
+}
+
+func TestWorkerUnconfirmedBusinessExpiryStopsAdmission(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "error", true: "late ACK"}[late], func(t *testing.T) {
+			e, r, _ := executorFixture(t, &backendFixture{}, nil)
+			var sweeps, claimsAtSweep atomic.Int32
+			q := &expiringQueueFixture{}
+			failure := errors.New("ambiguous expiry commit")
+			q.sweep = func(ctx context.Context) error {
+				sweeps.Add(1)
+				claimsAtSweep.Store(q.calls.Load())
+				if late {
+					<-ctx.Done()
+					return nil
+				}
+				return failure
+			}
+			c := workerConfigFixture()
+			c.PollInterval, c.OperationTimeout = 10*time.Millisecond, 50*time.Millisecond
+			w, err := NewWorker(t.Context(), e, q, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { w.Close() })
+			waitFixture(t, w.Done())
+			w.Notify()
+			err = w.Close()
+			want := failure
+			if late {
+				want = context.DeadlineExceeded
+			}
+			if !errors.Is(err, errBusinessExpiryUnconfirmed) || !errors.Is(err, want) || errors.Is(err, ErrClaimUnconfirmed) {
+				t.Fatal("lost expiry failure", err)
+			}
+			if sweeps.Load() != 1 || claimsAtSweep.Load() != q.calls.Load() || r.opens.Load() != 0 {
+				t.Fatal("worker continued after unconfirmed expiry")
+			}
+		})
+	}
+}
+
 func TestWorkerNotifyAndPollingAreWakeupsNotQueueFacts(t *testing.T) {
 	for _, notify := range []bool{true, false} {
 		t.Run(map[bool]string{true: "notify", false: "poll compensation"}[notify], func(t *testing.T) {

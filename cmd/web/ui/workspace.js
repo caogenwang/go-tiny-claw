@@ -12,6 +12,11 @@ let runsByID = new Map(), runsCursor = null, runsLoading = false;
 let eventSource = null, reconnectTimer = null, reconnectAttempt = 0;
 let streamStatus = '未连接', streamError = '';
 let preview = null;
+let businessEnabled = false, businessMode = false, businessConversation = '';
+let businessPending = null, businessContext = '', businessCard = null, businessReady = false;
+let businessFetch = 0;
+const conversationPattern = /^conv_[A-Za-z0-9_-]{43}$/;
+const contextPattern = /^ctx_[A-Za-z0-9_-]{43}$/;
 const queuedMessages = [];
 const toolStates = new Map();
 const pendingRuns = new Map();
@@ -32,7 +37,7 @@ function decimal(value, allowZero = true) {
 function greaterDecimal(a, b) { return decimal(a) > decimal(b); }
 function currentPendingRun() { return selectedSessionID ? pendingRuns.get(selectedSessionID) : null; }
 function rememberSession(id) {
-  const hash = id ? `#session=${encodeURIComponent(id)}` : '';
+  const hash = businessConversation ? `#conversation=${encodeURIComponent(businessConversation)}` : id ? `#session=${encodeURIComponent(id)}` : '';
   if (location.hash !== hash) history.replaceState(null, '', `${location.pathname}${location.search}${hash}`);
 }
 function rememberedSession() {
@@ -66,6 +71,7 @@ function resetWorkspace() {
   runsByID = new Map(); runsCursor = null;
   streamError = '';
   pendingRuns.clear();
+  businessFetch++; businessContext = ''; businessCard = null; businessReady = false;
   renderConversation();
 }
 function renderSessionNav() {
@@ -80,12 +86,12 @@ function renderSessionNav() {
     button.className = 'session-row';
     button.dataset.sessionId = session.id;
     button.setAttribute('aria-current', session.id === selectedSessionID ? 'page' : 'false');
-    const source = session.corpus ? `${session.corpus.name} · ${session.corpus.version}` : '空工作区';
+    const source = session.mode === 'business_auto' ? '酒店 Mock' : session.corpus ? `${session.corpus.name} · ${session.corpus.version}` : '空工作区';
     appendText(button, source, 'session-row-title');
     appendText(button, session.id, 'session-row-meta');
     if (session.recovery_required) appendText(button, '中断待处理', 'session-row-status');
     item.append(button);
-    if (!session.corpus) {
+    if (!session.corpus && session.mode !== 'business_auto') {
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'session-delete';
@@ -120,6 +126,10 @@ function display(message = '') {
   el('refresh').disabled = busy || !!pending;
   el('create').disabled = busy || !listed || !!pending?.blocked;
   el('create').textContent = pending?.blocked ? '请先核对创建结果' : pending ? '用原请求重试创建' : '创建私有会话';
+  el('start-business').hidden = !businessEnabled || businessMode;
+  el('start-business').disabled = busy || !!pending || pendingRuns.size > 0;
+  el('back-to-chat').hidden = !businessMode;
+  el('back-to-chat').disabled = busy || !!businessPending;
   el('logout').disabled = busy;
   el('first-sessions').disabled = busy;
   el('next-sessions').disabled = busy || !nextSessions;
@@ -127,6 +137,7 @@ function display(message = '') {
   renderConversation();
 }
 function clearSession(clearRemembered = true) {
+  businessEnabled = false; businessMode = false; businessConversation = ''; businessPending = null;
   csrf = ''; pending = null; listed = false; resetSessionPage(); resetWorkspace();
   if (clearRemembered) rememberSession('');
   el('created').textContent = ''; el('token').value = '';
@@ -172,14 +183,17 @@ async function listCorpora() {
   throw new Error('invalid catalog pagination');
 }
 async function readSessionPage(cursor = null) {
-  const q = new URLSearchParams({limit:'20'}); if (cursor) q.set('cursor', cursor);
-  const page = await api('/api/v1/sessions?' + q);
-  if (!Array.isArray(page.items) || page.items.length > 20 || !(page.next_cursor === null ||
+  const limit = businessMode ? 64 : 20;
+  const q = new URLSearchParams({limit:String(limit)}); if (cursor) q.set('cursor', cursor);
+  if (businessMode && businessConversation) q.set('conversation_id', businessConversation);
+  const page = businessMode && !businessConversation ? {items:[], next_cursor:null} : await api('/api/v1/sessions?' + q);
+  if (!Array.isArray(page.items) || page.items.length > limit || !(page.next_cursor === null ||
       (typeof page.next_cursor === 'string' && page.next_cursor.length && page.next_cursor.length <= 512 && page.next_cursor !== cursor))) throw new Error('invalid session page');
   const entries = new Map(), options = [];
   for (const s of page.items) {
-    if (!sessionPattern.test(s.id) || entries.has(s.id) || typeof s.recovery_required !== 'boolean') throw new Error('invalid session');
-    const source = s.corpus ? `${s.corpus.name} · ${s.corpus.version}` : '空工作区';
+    if (!sessionPattern.test(s.id) || entries.has(s.id) || typeof s.recovery_required !== 'boolean' ||
+        (businessMode ? s.mode !== 'business_auto' || s.conversation_id !== businessConversation : !!s.mode)) throw new Error('invalid session');
+    const source = businessMode ? '酒店 Mock' : s.corpus ? `${s.corpus.name} · ${s.corpus.version}` : '空工作区';
     options.push(new Option(`${s.created_at} · ${source} · ${s.id}${s.recovery_required ? '（中断待处理）' : ''}`, s.id));
     entries.set(s.id, s);
   }
@@ -193,10 +207,20 @@ async function readSessionPage(cursor = null) {
   return '会话列表已更新。';
 }
 async function verifyLogin() {
-  if ((await api('/auth/session')).csrf_token !== csrf) throw Object.assign(new Error(), {status:401});
+  const session = await api('/auth/session');
+  if (session.csrf_token !== csrf) throw Object.assign(new Error(), {status:401});
+  businessEnabled = session.business_auto === true;
 }
 async function loadWorkspace() {
   const notice = await listCorpora();
+  const group = location.hash.slice('#conversation='.length);
+  if (location.hash.startsWith('#conversation=') && conversationPattern.test(group)) {
+    businessMode = true; businessConversation = group;
+    await readSessionPage();
+    const newest = sessionPage.keys().next().value;
+    if (newest) await selectSession(newest, false);
+    return '已读取酒店 Mock 对话，不会重新提交任务。';
+  }
   await readSessionPage();
   const remembered = rememberedSession();
   if (remembered && sessionPage.has(remembered)) await selectSession(remembered);
@@ -265,6 +289,7 @@ async function loadRuns(generation, cursor = null) {
     for (const snapshot of page.items) mergeRun(snapshot);
     runsCursor = page.next_cursor;
     streamError = '';
+    if (businessMode) refreshBusiness(generation);
   } finally {
     if (generation === workspaceGeneration) { runsLoading = false; renderConversation(); }
   }
@@ -432,6 +457,7 @@ function handleContent(frame, generation) {
 function handleRunState(frame, generation) {
   const snapshot = JSON.parse(frame.data); if (generation !== workspaceGeneration) return;
   mergeRun(snapshot); renderConversation();
+  if (businessMode) refreshBusiness(generation);
 }
 function scheduleReconnect(generation) {
   if (generation !== workspaceGeneration || reconnectTimer !== null || !selectedSessionID) return;
@@ -525,14 +551,15 @@ async function deleteSession(id) {
     renderSessionNav();
   }
 }
-async function selectSession(id) {
+async function selectSession(id, reload = true) {
   if (!id) { resetWorkspace(); rememberSession(''); return '请选择本页会话。'; }
   if (!sessionPattern.test(id)) return '会话 ID 无效。';
-  await readSessionPage(currentPageCursor);
+  if (reload) await readSessionPage(currentPageCursor);
   const selected = sessionPage.get(id);
   if (!selected) { resetWorkspace(); rememberSession(''); return '会话已不在本页或不可见，请从列表重新选择。'; }
   closeStream(); workspaceGeneration++;
   selectedSessionID = id; selectedSession = selected; rememberSession(id);
+  businessFetch++; businessContext = ''; businessCard = null; businessReady = false;
   preview = null; queuedMessages.length = 0; toolStates.clear(); el('messages').replaceChildren();
   runsLoading = false;
   historyAfterSeq = '0';
@@ -547,7 +574,103 @@ async function selectSession(id) {
   connectStream(generation);
   return selected.recovery_required ? '会话已加载。该会话已中断，不能提交新任务。' : '会话已加载，可以提交任务。';
 }
+async function refreshBusiness(generation) {
+  const serial = ++businessFetch;
+  const current = () => businessMode && generation === workspaceGeneration && serial === businessFetch;
+  const terminal = new Set(['succeeded', 'failed', 'interrupted', 'canceled']);
+  const [parent] = [...runsByID.values()].sort((a,b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  businessReady = !parent; businessContext = ''; businessCard = null;
+  if (!parent || !terminal.has(parent.status)) { renderConversation(); return; }
+  try {
+    let detail = validateRun(await api(`/api/v1/runs/${parent.id}`));
+    if (!current()) return;
+    if (detail.id !== parent.id) throw new Error('wrong route');
+    let result = detail.status === 'succeeded' ? detail.business_result : null;
+    if (result?.kind === 'routed' && result.schema_version === 1 && result.capability === 'hotel' && result.capability_version === 1) {
+      const child = result.data?.child_run_id;
+      if (!runPattern.test(child) || child === parent.id) throw new Error('wrong derived run');
+      detail = validateRun(await api(`/api/v1/runs/${child}`));
+      if (!current()) return;
+      if (detail.id !== child) throw new Error('wrong run');
+      result = detail.status === 'succeeded' ? detail.business_result : null;
+    }
+    businessReady = terminal.has(detail.status);
+    if (result?.schema_version === 1) {
+      const hotel = result.capability === 'hotel' && result.capability_version === 1;
+      if (hotel && result.kind === 'needs_input' && contextPattern.test(result.data?.context_version)) {
+        businessContext = result.data.context_version; businessCard = result;
+      } else if ((hotel && result.data?.mock === true && ['hotel_recommendation','hotel_no_offers'].includes(result.kind)) || result.kind === 'unavailable') {
+        businessCard = result;
+      }
+    }
+    if (businessReady && !businessCard) businessCard = {kind:'unavailable'};
+    if (!businessReady) businessCard = {kind:'waiting'};
+  } catch (_) {
+    if (!current()) return;
+    businessCard = {kind:'read_error'};
+  }
+  renderConversation();
+}
+function renderBusinessCard() {
+  const card = el('business-card');
+  card.hidden = !businessMode || !businessCard; card.replaceChildren();
+  if (card.hidden) return;
+  const {kind, data} = businessCard;
+  appendText(card, '酒店 Mock · 仅供演示', 'section-note');
+  switch (kind) {
+    case 'needs_input': {
+      const fields = {city:'城市', check_in:'入住日期', check_out:'离店日期', guests:'人数', nightly_budget_fen:'每晚预算'};
+      const missing = Array.isArray(data?.missing) ? data.missing.map(k => Object.hasOwn(fields,k) ? fields[k] : '').filter(Boolean) : [];
+      appendText(card, `请在同一个输入框补充：${missing.join('、') || '所缺条件'}`); break;
+    }
+    case 'hotel_recommendation':
+      for (const [label, value] of [['酒店',data.hotel],['房型',data.room],['地点',[data.city,data.area].filter(x => typeof x === 'string').join(' ')],['入住',data.check_in],['离店',data.check_out],['价格',Number.isSafeInteger(data.total_fen) && data.currency === 'CNY' ? `¥${(data.total_fen / 100).toFixed(2)}` : ''],['取消条件',data.cancel_terms],['免费取消截止',formatTime(data.free_cancel_until)],['报价有效期',formatTime(data.expires_at)]]) {
+        if (typeof value === 'string' && value) appendText(card, `${label}：${value}`);
+      }
+      if (data.partial === true) appendText(card, '仅返回部分报价。');
+      break;
+    case 'hotel_no_offers': appendText(card, '没有满足条件的 Mock 报价。'); break;
+    case 'waiting': appendText(card, '正在等待已接受的只读查询。'); break;
+    case 'read_error': appendText(card, '暂无法读取业务结果，请刷新页面；不会重新运行。'); break;
+    default: appendText(card, data?.reason === 'authorization_changed' ? '所选资料不可用，请刷新后重新选择。' : data?.reason === 'canceled' ? '请求已停止，不展示业务结果。' : '没有可展示的业务结果。');
+  }
+}
+async function submitBusiness() {
+  if (!businessEnabled) return '此部署未开启酒店 Mock。';
+  const prompt = el('prompt').value;
+  if (!businessPending) {
+    if (!businessReady || !prompt.trim()) return '请等待本轮处理完成，并输入条件。';
+    if (new TextEncoder().encode(prompt).length > 2048) return '业务正文最多 2048 字节。';
+    businessPending = {create:crypto.randomUUID(), submit:crypto.randomUUID(), conversation:businessConversation,
+      body:{mode:'business_auto',prompt,...(businessContext ? {context_version:businessContext} : {})}};
+  }
+  const request = businessPending;
+  const headers = key => ({'X-CSRF-Token':csrf,'Idempotency-Key':key});
+  try {
+    if (!request.session) {
+      const row = await api('/api/v1/sessions','POST',{mode:'business_auto',...(request.conversation ? {conversation_id:request.conversation} : {})},headers(request.create));
+      if (row?.mode !== 'business_auto' || !sessionPattern.test(row.id) || !conversationPattern.test(row.conversation_id) || request.conversation && row.conversation_id !== request.conversation) throw new Error('invalid business session');
+      request.session = row.id; businessConversation = row.conversation_id; rememberSession('');
+    }
+    const accepted = await api(`/api/v1/sessions/${request.session}/runs`,'POST',request.body,headers(request.submit));
+    if (!runPattern.test(accepted?.id) || accepted.session_id !== request.session || accepted.status !== 'queued') throw new Error('invalid accepted business run');
+    businessPending = null; businessReady = false; el('prompt').value = '';
+    await readSessionPage(); await selectSession(request.session, false);
+    return '酒店 Mock 请求已持久接收。';
+  } catch (error) {
+    if (error.code === 'business_context_stale') {
+      businessPending = null; businessContext = ''; businessReady = false;
+      return '补问已失效；请刷新核对，或另开新的酒店 Mock 对话。';
+    }
+    if (error.status === 409 || error.status === 404) {
+      businessPending = null; businessReady = false;
+      return '未确认接收，请核对业务对话，不要重复提交。';
+    }
+    throw error;
+  }
+}
 async function submitRun() {
+  if (businessMode) return submitBusiness();
   if (!selectedSessionID || !selectedSession) return '请先选择会话。';
   if (selectedSession.recovery_required) return '该会话已中断，不能提交新任务。';
   const prompt = el('prompt').value;
@@ -581,22 +704,24 @@ async function cancelRun(id) {
   return snapshot.status === 'cancel_requested' ? '停止请求已持久化，等待任务最终状态。' : '停止请求已持久化。';
 }
 function renderConversation() {
-  const active = !!selectedSession;
+  const active = !!selectedSession || businessMode;
   el('conversation').hidden = !active;
+  renderBusinessCard();
   if (!active) {
     el('messages').replaceChildren();
     el('runs').replaceChildren();
     return;
   }
-  const source = selectedSession.corpus ? `${selectedSession.corpus.name} · ${selectedSession.corpus.version}` : '空工作区';
-  el('conversation-session').textContent = `${selectedSession.id} · ${source}${selectedSession.recovery_required ? ' · 中断待处理' : ''}`;
+  const source = businessMode ? '酒店 Mock · 只读' : selectedSession.corpus ? `${selectedSession.corpus.name} · ${selectedSession.corpus.version}` : '空工作区';
+  el('conversation-session').textContent = selectedSession ? `${selectedSession.id} · ${source}${selectedSession.recovery_required ? ' · 中断待处理' : ''}` : source;
   el('stream-status').textContent = streamStatus;
   el('conversation-error').textContent = streamError;
   renderMessages(); renderRuns();
-  const blocked = selectedSession.recovery_required;
+  const blocked = businessMode ? !businessEnabled || !businessReady || !!businessPending : selectedSession.recovery_required;
   el('prompt').disabled = busy || blocked;
-  el('submit-prompt').disabled = busy || blocked || !selectedSessionID;
-  const request = currentPendingRun();
+  el('submit-prompt').disabled = busy || blocked || (!businessMode && !selectedSessionID);
+  el('prompt').placeholder = businessMode ? '例如：北京国贸酒店，明天入住后天离店，两人，每晚600元以内' : '告诉模型你想完成什么…';
+  const request = businessMode ? businessPending : currentPendingRun();
   el('pending-run').hidden = !request;
   el('pending-run').textContent = request ? '上一次任务提交结果尚未确认。请核对任务列表后，再使用原请求重试。' : '';
   el('retry-run').hidden = !request;
@@ -608,11 +733,22 @@ async function action(fn) {
   try { message = await fn(); }
   catch (e) {
     if (e.status === 401 || e.status === 403) { clearSession(); message = '请重新登录；不会自动重发之前的操作。'; }
-    else if (currentPendingRun()) message = '任务提交结果尚未确认。请稍后用原请求重试，不要刷新后换键提交。';
+    else if (currentPendingRun() || businessPending) message = '任务提交结果尚未确认。请稍后用原请求重试，不要刷新后换键提交。';
     else if (pending) message = '创建结果尚未确认。请稍后用原请求重试，不要刷新后重新创建。';
     else message = '操作未完成，请检查服务或授权后重试。';
   } finally { busy = false; display(message); }
 }
+el('start-business').addEventListener('click', () => action(async () => {
+  if (!businessEnabled || pending || pendingRuns.size) return '';
+  businessMode = true; businessConversation = ''; resetWorkspace(); rememberSession('');
+  await readSessionPage(); businessReady = true;
+  return '请在原输入框填写酒店条件。不会产生真实预订。';
+}));
+el('back-to-chat').addEventListener('click', () => action(async () => {
+  if (businessPending) return '请先核对业务提交。';
+  businessMode = false; businessConversation = ''; resetWorkspace(); rememberSession('');
+  return readSessionPage();
+}));
 el('first-sessions').addEventListener('click', () => action(() => readSessionPage()));
 el('next-sessions').addEventListener('click', () => action(() => readSessionPage(nextSessions)));
 el('sessions').addEventListener('change', () => action(() => selectSession(el('sessions').value)));
